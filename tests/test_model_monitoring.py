@@ -23,6 +23,7 @@ from fraudlens.storage import (
     User,
     append_transaction_label,
     init_database,
+    record_realtime_transaction,
 )
 
 
@@ -312,3 +313,55 @@ def test_promotion_automatically_ends_shadow_assignment(tmp_path):
         deployment = session.get(ModelDeployment, "testing")
         assert assignment is not None and not assignment.active
         assert deployment.active_model_version_id == challenger
+
+
+
+def test_realtime_persists_champion_and_shadow_scores_in_one_commit(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    now = datetime.now(UTC)
+    with sessions() as session:
+        event, case = record_realtime_transaction(
+            session,
+            transaction_ref="t1:p" + "f" * 16 + ":atomic-shadow-score",
+            scored_row={
+                "model_name": "baseline",
+                "model_score": 0.77,
+                "score_kind": "calibrated_fraud_probability",
+                "decision_threshold": 0.5,
+                "risk_percentile": 95.0,
+                "risk_tier": "HIGH",
+                "payload": {"Amount": 77.0},
+            },
+            tenant_id=ids["tenant"],
+            producer_id="f" * 16,
+            event_time=now.isoformat(),
+            schema_version="monitoring-v1",
+            model_version_id=champion,
+            shadow_predictions=[
+                {
+                    "model_version_id": challenger,
+                    "prediction_status": "SCORED",
+                    "model_score": 0.62,
+                    "score_kind": "calibrated_fraud_probability",
+                    "decision_threshold": 0.5,
+                    "risk_tier": "HIGH",
+                }
+            ],
+        )
+        assert case is not None
+        event_id = event.id
+
+    with sessions() as session:
+        stored = session.get(TransactionEvent, event_id)
+        shadow = session.scalar(
+            select(ModelShadowPrediction).where(
+                ModelShadowPrediction.transaction_event_id == event_id,
+                ModelShadowPrediction.model_version_id == challenger,
+            )
+        )
+        assert stored.model_version_id == champion
+        assert stored.score_kind == "calibrated_fraud_probability"
+        assert stored.decision_threshold == 0.5
+        assert shadow is not None
+        assert shadow.prediction_status == "SCORED"
+        assert shadow.model_score == 0.62
