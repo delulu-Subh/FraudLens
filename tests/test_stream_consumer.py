@@ -56,6 +56,7 @@ class FakeRedisConsumer:
         self.deliveries = deliveries
         self.acks: list[str] = []
         self.dead_letters: list[tuple[str, dict]] = []
+        self.dead_letter_options: list[dict] = []
         self.groups: set[tuple[str, str]] = set()
 
     def xgroup_create(self, stream, group, id="0-0", mkstream=True):
@@ -97,6 +98,7 @@ class FakeRedisConsumer:
 
     def xadd(self, stream, fields, **kwargs):
         self.dead_letters.append((stream, fields))
+        self.dead_letter_options.append(kwargs)
         return f"{len(self.dead_letters)}-0"
 
 
@@ -279,6 +281,7 @@ def test_failed_handler_stays_pending_then_moves_to_consumer_dlq():
     assert redis.dead_letters[0][1]["error_type"] == "RuntimeError"
     assert redis.dead_letters[0][1]["consumer_group"] == "fraudlens-workers"
     assert redis.dead_letters[0][1]["consumer_name"] == "consumer-b"
+    assert redis.dead_letter_options == [{}]
 
 
 def test_malformed_stream_message_is_dead_lettered_before_ack():
@@ -304,4 +307,5 @@ def test_malformed_stream_message_is_dead_lettered_before_ack():
     assert redis.dead_letters[0][1]["event_id"] == fields["event_id"]
     assert redis.dead_letters[0][1]["consumer_group"] == "fraudlens-workers"
     assert redis.dead_letters[0][1]["consumer_name"] == "consumer-a"
+    assert redis.dead_letter_options == [{}]
     assert handler.calls == []
