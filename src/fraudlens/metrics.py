@@ -95,7 +95,7 @@ def bootstrap_metric_intervals(
     random_state: int = 42,
     confidence_level: float = 0.95,
     groups=None,
-) -> dict[str, dict[str, float | int | str | dict[str, int]]]:
+) -> dict[str, dict[str, float | int | bool | str | dict[str, int]]]:
     """Estimate percentile intervals on a held-out test set.
 
     Without groups, this is a stratified row bootstrap that conditions on the
@@ -237,10 +237,10 @@ def bootstrap_metric_intervals(
 
     point = evaluate_scores(y, values, threshold, false_positive_cost, false_negative_cost)
     alpha = (1.0 - confidence_level) / 2.0
-    intervals: dict[str, dict[str, float | int | str | dict[str, int]]] = {}
+    intervals: dict[str, dict[str, float | int | bool | str | dict[str, int]]] = {}
     for name, observations in samples.items():
         lower, upper = np.quantile(observations, [alpha, 1.0 - alpha])
-        interval: dict[str, float | int | str | dict[str, int]] = {
+        interval: dict[str, float | int | bool | str | dict[str, int]] = {
             "estimate": float(point[name]),
             "lower": float(lower),
             "upper": float(upper),
