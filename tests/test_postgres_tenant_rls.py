@@ -341,13 +341,13 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
     deploy_approved_model(
         sessions,
         candidate_a,
-        environment="testing",
+        environment="development",
         actor_user_id=admin_id,
         rationale="Deploy the approved model through the audited PostgreSQL service path.",
     )
 
     with sessions() as session:
-        deployment = session.get(ModelDeployment, "testing")
+        deployment = session.get(ModelDeployment, "development")
         deployment.active_model_version_id = candidate_b
         with pytest.raises(DBAPIError):
             session.commit()
