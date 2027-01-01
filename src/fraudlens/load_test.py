@@ -17,9 +17,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.error import HTTPError, URLError
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
 from uuid import uuid4
 
 
@@ -89,28 +88,37 @@ def _post_one(
         include_development_features=include_development_features,
     )
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    request = Request(
-        endpoint,
-        data=body,
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-    )
+    parsed = urlparse(endpoint)
+    connection_type = HTTPSConnection if parsed.scheme == "https" else HTTPConnection
+    connection = None
     started = time.perf_counter()
     status: int | None = None
     error_type: str | None = None
     try:
-        with urlopen(request, timeout=timeout_seconds) as response:
-            response.read()
-            status = response.status
-    except HTTPError as exc:
-        status = exc.code
-        exc.read()
-    except (URLError, TimeoutError, OSError) as exc:
+        if not parsed.hostname:
+            raise ValueError("Load-test endpoint must include a hostname.")
+        connection = connection_type(parsed.hostname, parsed.port, timeout=timeout_seconds)
+        request_path = parsed.path or "/"
+        if parsed.query:
+            request_path = f"{request_path}?{parsed.query}"
+        connection.request(
+            "POST",
+            request_path,
+            body=body,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        response = connection.getresponse()
+        response.read()
+        status = response.status
+    except (HTTPException, OSError, TimeoutError, ValueError) as exc:
         error_type = type(exc).__name__
+    finally:
+        if connection is not None:
+            connection.close()
     elapsed_ms = (time.perf_counter() - started) * 1000
     return {
         "status": status,
