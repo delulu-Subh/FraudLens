@@ -86,3 +86,43 @@ def require_producer(view):
         g.producer = producer
         return view(*args, **kwargs)
     return wrapped
+
+
+
+def bind_oidc_identity(
+    session_factory,
+    *,
+    username: str,
+    issuer: str,
+    subject: str,
+) -> None:
+    """Bind an existing local account to one verified OIDC issuer/subject pair."""
+    username = username.strip().lower()
+    issuer = issuer.strip()
+    subject = subject.strip()
+    if not re.fullmatch(r"https://[^\\s]{1,247}", issuer):
+        raise ValueError("OIDC issuer must be an HTTPS issuer URL.")
+    if not subject or len(subject) > 255:
+        raise ValueError("OIDC subject must be 1-255 characters.")
+    with session_factory() as session:
+        user = session.scalar(select(User).where(User.username == username))
+        if user is None:
+            raise ValueError("The investigator account must exist before linking OIDC.")
+        existing = session.scalar(
+            select(User).where(
+                User.oidc_issuer == issuer,
+                User.oidc_subject == subject,
+            )
+        )
+        if existing is not None and existing.id != user.id:
+            raise ValueError("That OIDC identity is already linked to another investigator.")
+        if user.oidc_issuer or user.oidc_subject:
+            if user.oidc_issuer != issuer or user.oidc_subject != subject:
+                raise ValueError("The investigator account is already linked to a different OIDC identity.")
+        user.oidc_issuer = issuer
+        user.oidc_subject = subject
+        try:
+            session.commit()
+        except IntegrityError as exc:
+            session.rollback()
+            raise ValueError("That OIDC identity is already linked to another investigator.") from exc
