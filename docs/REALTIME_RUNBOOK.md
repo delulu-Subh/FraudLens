@@ -199,6 +199,52 @@ The all-tenant command writes one JSON file per tenant using a `.tenant-{id}` su
 
 Configure the same command as a dedicated Cron Job on the hosting platform when using managed application services. Do not expose the database to a public runner merely to enable scheduling; run inside the private network or use a private connector.
 
+### Linux systemd scheduling templates
+
+The repository includes hardened oneshot services and persistent timers under `deploy/systemd/`:
+
+- `fraudlens-monitoring-evaluate.timer` starts matured-label evaluation daily at 02:15.
+- `fraudlens-monitoring-dispatch.timer` retries due webhook deliveries every five minutes.
+
+Both services use the dedicated `fraudlens` OS account, `/opt/fraudlens/.venv`, the restricted runtime database URL and a root-managed environment file. The units do not contain credentials and do not expose the migration database URL.
+
+Install on a Linux host after deploying the application into `/opt/fraudlens` and creating the `fraudlens` user/group:
+
+~~~bash
+sudo install -d -o root -g root -m 0750 /etc/fraudlens
+sudo install -o root -g root -m 0600 /dev/null /etc/fraudlens/monitoring.env
+sudoedit /etc/fraudlens/monitoring.env
+~~~
+
+Populate that file from the deployment's approved production runtime environment. It must include `FRAUDLENS_ENV=production`, the runtime-only `FRAUDLENS_DATABASE_URL` and all other production-required settings. For webhook delivery, also add `FRAUDLENS_MONITORING_WEBHOOK_URL` and `FRAUDLENS_MONITORING_WEBHOOK_SECRET`. Do **not** include `FRAUDLENS_MIGRATION_DATABASE_URL` in this file; the scheduled processes use the DML-only runtime role. Keep the file root-owned with mode 0600.
+
+Install and enable the evaluation timer:
+
+~~~bash
+sudo install -o root -g root -m 0644 deploy/systemd/*.service /etc/systemd/system/
+sudo install -o root -g root -m 0644 deploy/systemd/*.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now fraudlens-monitoring-evaluate.timer
+~~~
+
+Only after the sender URL/secret and the receiver endpoint have been configured and tested, enable the retry timer:
+
+~~~bash
+sudo systemctl enable --now fraudlens-monitoring-dispatch.timer
+~~~
+
+Set the host timezone to UTC for predictable scheduling. Validate each oneshot manually before enabling timers:
+
+~~~bash
+sudo systemctl start fraudlens-monitoring-evaluate.service
+sudo journalctl -u fraudlens-monitoring-evaluate.service --no-pager
+sudo systemctl start fraudlens-monitoring-dispatch.service
+sudo journalctl -u fraudlens-monitoring-dispatch.service --no-pager
+systemctl list-timers 'fraudlens-monitoring-*'
+~~~
+
+A systemd oneshot service is not started again while its previous invocation is still active. Monitor failures and non-zero exits through journald/host monitoring. The templates do not provision a host, set its firewall, provision the database, install OIDC/issuer credentials or create an on-call rotation.
+
 ### Optional signed webhook delivery
 
 External notification is disabled when the following variables are absent. Configure both in the scheduled job's secret store, not in the repository or application request environment:
