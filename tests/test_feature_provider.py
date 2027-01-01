@@ -118,6 +118,7 @@ def test_signed_issuer_adapter_verifies_signature_mtls_and_returns_lineage(tmp_p
     assert kwargs["cert"][0].endswith("client.crt")
     assert kwargs["verify"].endswith("issuer-ca.pem")
     assert kwargs["timeout"] == (3.0, 4.0)
+    assert kwargs["allow_redirects"] is False
     assert kwargs["stream"] is True
 
 
