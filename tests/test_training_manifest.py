@@ -37,6 +37,7 @@ def test_training_writes_manifest_and_test_intervals(tmp_path, monkeypatch):
     )
 
     frame = generate_demo_transactions(rows=1_500, fraud_rate=0.05)
+    frame["entity_id"] = np.repeat(np.arange(750), 2)
     source = tmp_path / "transactions.csv"
     frame.to_csv(source, index=False)
     bundle_path = tmp_path / "artifacts" / "model_bundle.joblib"
@@ -49,6 +50,7 @@ def test_training_writes_manifest_and_test_intervals(tmp_path, monkeypatch):
         random_state=19,
         bootstrap_replicates=12,
         source_path=source,
+        entity_column="entity_id",
     )
 
     manifest_path = bundle_path.with_name("training_manifest.json")
@@ -65,6 +67,11 @@ def test_training_writes_manifest_and_test_intervals(tmp_path, monkeypatch):
     assert manifest["class_counts"]["calibration"]["0"] > 0
     assert manifest["class_counts"]["calibration"]["1"] > 0
     assert manifest["calibration"]["method"] == "platt_sigmoid"
+    assert manifest["bootstrap"]["method"] == "stratified_entity_cluster_percentile_bootstrap"
+    assert manifest["bootstrap"]["resampling_unit"] == "entity_cluster"
+    assert manifest["bootstrap"]["entity_column"] == "entity_id"
+    assert manifest["bootstrap"]["test_entity_count"] >= 10
+    assert "entity_id" not in manifest["feature_columns"]
     assert manifest["split_boundaries"]["calibration"]["rows"] > 0
     assert set(manifest["model_parameters"]) == {"tiny_supervised", "isolation_forest"}
     assert len(training_report["models"][0]["confidence_intervals"]) == 6
