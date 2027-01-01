@@ -1,0 +1,237 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import select
+
+from fraudlens.storage import ConsumedEventReceipt, init_database
+from fraudlens.stream_consumer import (
+    ConsumerEventError,
+    consume_once,
+    process_stream_event,
+)
+
+
+def _message(message_id: str = "1700000000000-0", *, tenant_id: int = 1, payload=None):
+    data = payload or {
+        "event_id": 123,
+        "transaction_ref": "t1:producer:txn-1",
+        "risk_tier": "HIGH",
+        "case_id": 7,
+        "schema_version": "issuer-v1",
+        "provenance_verified": True,
+    }
+    return message_id, {
+        "event_id": message_id,
+        "tenant_id": str(tenant_id),
+        "event_type": "transaction.scored",
+        "payload": json.dumps(data, separators=(",", ":")),
+        "created_at": datetime.now(UTC).isoformat(),
+    }
+
+
+class RecordingHandler:
+    def __init__(self, fail: bool = False):
+        self.fail = fail
+        self.calls: list[str] = []
+
+    def handle_event(self, session, event: dict) -> None:
+        self.calls.append(event["event_id"])
+        if self.fail:
+            raise RuntimeError("temporary handler failure")
+
+
+class FakeRedisConsumer:
+    def __init__(self, messages=None, *, deliveries: int = 1):
+        self.messages = list(messages or [])
+        self.pending_messages = []
+        self.deliveries = deliveries
+        self.acks: list[str] = []
+        self.dead_letters: list[tuple[str, dict]] = []
+        self.groups: set[tuple[str, str]] = set()
+
+    def xgroup_create(self, stream, group, id="0-0", mkstream=True):
+        key = (stream, group)
+        if key in self.groups:
+            raise RuntimeError("BUSYGROUP Consumer Group name already exists")
+        self.groups.add(key)
+
+    def xautoclaim(
+        self,
+        stream,
+        group,
+        consumer,
+        min_idle_time,
+        start_id="0-0",
+        count=100,
+    ):
+        messages = self.pending_messages[:count]
+        self.pending_messages = self.pending_messages[count:]
+        return ("0-0", messages, [])
+
+    def xreadgroup(self, group, consumer, streams, count=100, block=None):
+        if not self.messages:
+            return []
+        messages = self.messages[:count]
+        self.messages = self.messages[count:]
+        self.pending_messages.extend(messages)
+        return [[next(iter(streams)), messages]]
+
+    def xpending_range(self, stream, group, min, max, count=1):
+        return [{"times_delivered": self.deliveries}]
+
+    def xack(self, stream, group, message_id):
+        self.acks.append(message_id)
+        self.pending_messages = [
+            item for item in self.pending_messages if item[0] != message_id
+        ]
+        return 1
+
+    def xadd(self, stream, fields, **kwargs):
+        self.dead_letters.append((stream, fields))
+        return f"{len(self.dead_letters)}-0"
+
+
+def test_consumer_receipt_deduplicates_repeated_delivery():
+    sessions = init_database("sqlite:///:memory:")
+    handler = RecordingHandler()
+    message_id, fields = _message()
+
+    first = process_stream_event(
+        sessions,
+        consumer_name="consumer-test",
+        message_id=message_id,
+        fields=fields,
+        handler=handler,
+    )
+    second = process_stream_event(
+        sessions,
+        consumer_name="consumer-test",
+        message_id=message_id,
+        fields=fields,
+        handler=handler,
+    )
+
+    assert first == "processed"
+    assert second == "duplicate"
+    assert handler.calls == [message_id]
+    with sessions() as session:
+        receipts = session.scalars(select(ConsumedEventReceipt)).all()
+        assert len(receipts) == 1
+        assert receipts[0].consumer_name == "consumer-test"
+        assert receipts[0].event_id == message_id
+        assert receipts[0].payload_hash
+
+
+def test_consumer_rejects_event_id_reuse_with_different_payload():
+    sessions = init_database("sqlite:///:memory:")
+    handler = RecordingHandler()
+    message_id, fields = _message()
+    process_stream_event(
+        sessions,
+        consumer_name="consumer-test",
+        message_id=message_id,
+        fields=fields,
+        handler=handler,
+    )
+
+    _same_id, tampered = _message(
+        message_id,
+        payload={"event_id": 999, "risk_tier": "LOW"},
+    )
+    with pytest.raises(ConsumerEventError, match="reused with different content"):
+        process_stream_event(
+            sessions,
+            consumer_name="consumer-test",
+            message_id=message_id,
+            fields=tampered,
+            handler=handler,
+        )
+    assert handler.calls == [message_id]
+
+
+def test_consumer_acknowledges_only_after_handler_and_receipt_commit():
+    sessions = init_database("sqlite:///:memory:")
+    message = _message()
+    redis = FakeRedisConsumer([message])
+    handler = RecordingHandler()
+
+    result = consume_once(
+        sessions,
+        redis,
+        handler,
+        consumer_name="consumer-a",
+        block_ms=0,
+    )
+
+    assert result == {
+        "received": 1,
+        "processed": 1,
+        "duplicates": 0,
+        "acknowledged": 1,
+        "dead_lettered": 0,
+        "failed": 0,
+    }
+    assert redis.acks == [message[0]]
+    assert handler.calls == [message[0]]
+
+
+def test_failed_handler_stays_pending_then_moves_to_consumer_dlq():
+    sessions = init_database("sqlite:///:memory:")
+    message = _message()
+    redis = FakeRedisConsumer([message], deliveries=1)
+    handler = RecordingHandler(fail=True)
+
+    first = consume_once(
+        sessions,
+        redis,
+        handler,
+        consumer_name="consumer-a",
+        block_ms=0,
+        max_delivery_attempts=2,
+    )
+    assert first["failed"] == 1
+    assert first["acknowledged"] == 0
+    assert redis.acks == []
+    assert redis.dead_letters == []
+    with sessions() as session:
+        assert session.scalar(select(ConsumedEventReceipt)) is None
+
+    redis.deliveries = 2
+    second = consume_once(
+        sessions,
+        redis,
+        handler,
+        consumer_name="consumer-b",
+        block_ms=0,
+        max_delivery_attempts=2,
+    )
+    assert second["dead_lettered"] == 1
+    assert second["acknowledged"] == 1
+    assert redis.acks == [message[0]]
+    assert redis.dead_letters[0][0] == "fraudlens:events:consumer-dead"
+    assert redis.dead_letters[0][1]["error_type"] == "RuntimeError"
+
+
+def test_malformed_stream_message_is_dead_lettered_before_ack():
+    sessions = init_database("sqlite:///:memory:")
+    message_id, fields = _message()
+    fields["payload"] = "not-json"
+    redis = FakeRedisConsumer([(message_id, fields)])
+    handler = RecordingHandler()
+
+    result = consume_once(
+        sessions,
+        redis,
+        handler,
+        consumer_name="consumer-a",
+        block_ms=0,
+    )
+
+    assert result["dead_lettered"] == 1
+    assert result["acknowledged"] == 1
+    assert redis.acks == [message_id]
+    assert redis.dead_letters[0][1]["error_type"] == "ConsumerEventError"
+    assert handler.calls == []
