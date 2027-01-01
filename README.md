@@ -9,7 +9,7 @@ FraudLens is a portfolio-grade starter application for rare-event transaction mo
 - Rare-event modelling where the fraud class is a tiny fraction of observations.
 - Logistic Regression, Random Forest, optional XGBoost, Isolation Forest, and a reconstruction-based MLP autoencoder.
 - PR-AUC / average precision, precision, recall, F1, ROC-AUC, confusion counts, alert volume, and explicit false-positive / false-negative operating costs.
-- Chronological train / validation / test splitting when a `Time` column is present. The validation partition selects the decision threshold; the test partition is reserved for final reporting.
+- Leakage-aware chronological train / calibration / validation / test splitting when a `Time` column is present. A dedicated calibration partition fits sigmoid probability mappings; validation selects the decision threshold; the final test partition is reserved for one-time reporting.
 - Transaction risk ranking and HIGH / MEDIUM / LOW work-queue bands.
 - Optional SHAP-based local feature attributions.
 - Population Stability Index (PSI) feature drift checks.
@@ -84,7 +84,7 @@ Optional review-capacity constraint (maximum number of alerts allowed in the val
 fraudlens train --data data/raw/creditcard.csv --review-capacity 150
 ```
 
-The cost values are **illustrative assumptions**, not measured bank economics. Run sensitivity experiments with multiple cost ratios and review capacities. The selected threshold is chosen on validation data and evaluated once on the held-out test period. Equal `Time` values are kept within a single partition. Do not tune the threshold on test results.
+The cost values are **illustrative assumptions**, not measured bank economics. Run sensitivity experiments with multiple cost ratios and review capacities. The default chronological split uses 50% training, 10% calibration, 20% validation and 20% final test data. Equal `Time` values stay within one partition. Each model is fitted only on training rows; a Platt-style sigmoid calibrator is fitted on the separate calibration partition without class reweighting; the operating threshold is selected on validation probabilities; and the final test period is evaluated once. Do not tune the threshold or calibrator on test results. Datasets with very few fraud events may not contain both classes in every period and will be rejected rather than silently falling back to a random split.
 
 By default the pipeline trains Logistic Regression, Random Forest, XGBoost if installed, Isolation Forest, and an MLP reconstruction model trained on legitimate training rows only. Skip the autoencoder when testing faster baselines:
 
@@ -103,7 +103,7 @@ Create held-out test PR curves and a champion confusion matrix:
 fraudlens plot --bundle artifacts/model_bundle.joblib --output-dir reports
 ```
 
-Training is reproducible with `--random-seed` and `--bootstrap-replicates`. The default 200-replicate stratified row bootstrap produces 95% percentile intervals for average precision, operating precision/recall, estimated cost and top-1% capture. It conditions on observed class counts and does not account for temporal or card/customer dependence.
+Training is reproducible with `--random-seed` and `--bootstrap-replicates`. The default 200-replicate stratified row bootstrap produces 95% percentile intervals for average precision, operating precision/recall, estimated cost and top-1% capture. The training report also includes held-out Brier score, log loss, expected/max calibration error and reliability bins for each calibrated model. It conditions on observed class counts and does not account for temporal or card/customer dependence.
 
 Additional training outputs:
 
@@ -132,7 +132,7 @@ fraudlens score --data data/raw/new_transactions.csv --bundle artifacts/model_bu
 
 Choose a specific model with `--model logistic_regression`, `--model random_forest`, `--model xgboost`, `--model isolation_forest`, or `--model mlp_autoencoder` (only models present in the bundle are selectable).
 
-`model_score` is the estimator's raw score, not a calibrated fraud probability for all model families. `risk_percentile` is the score's empirical percentile against validation scores. HIGH is at or above the validation-optimized operating threshold; MEDIUM is at/above the 90th validation-score percentile but below the decision threshold; LOW is below that. These bands are for queue ordering, not fraud certainty.
+For new training bundles, `model_score` and `fraud_probability` are sigmoid-calibrated fraud-risk estimates fitted on the dedicated calibration partition; `raw_model_score` preserves the estimator's original score for audit. Legacy bundles without a calibrator retain their uncalibrated `model_score` and are labelled `uncalibrated_model_score`. `risk_percentile` is the score's empirical percentile against calibrated validation scores. HIGH is at or above the validation-optimized operating threshold; MEDIUM is at/above the 90th validation-score percentile but below the decision threshold; LOW is below that. These bands are for queue ordering, not fraud certainty.
 
 ## 7. Investigator workspace, producer credentials and tenants
 

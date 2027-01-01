@@ -5,8 +5,10 @@ from __future__ import annotations
 import numpy as np
 from sklearn.metrics import (
     average_precision_score,
+    brier_score_loss,
     confusion_matrix,
     f1_score,
+    log_loss,
     precision_score,
     recall_score,
     roc_auc_score,
@@ -232,3 +234,49 @@ def choose_cost_threshold(
         false_negative_cost,
     )
     return threshold, metrics
+
+
+def evaluate_calibration(y_true, probabilities, *, n_bins: int = 10) -> dict:
+    """Report proper scoring rules and equal-width reliability-bin diagnostics."""
+    y = np.asarray(y_true, dtype=int)
+    values = np.asarray(probabilities, dtype=float)
+    if y.ndim != 1 or values.ndim != 1 or len(y) != len(values) or len(y) == 0:
+        raise ValueError("Calibration labels and probabilities must be equal-length non-empty vectors.")
+    if not np.isin(y, [0, 1]).all() or len(np.unique(y)) != 2:
+        raise ValueError("Calibration evaluation requires both binary classes 0 and 1.")
+    if not np.isfinite(values).all() or np.any(values < 0.0) or np.any(values > 1.0):
+        raise ValueError("Calibration probabilities must be finite and within [0, 1].")
+    if not isinstance(n_bins, int) or n_bins < 2 or n_bins > 100:
+        raise ValueError("n_bins must be an integer between 2 and 100.")
+
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    assignments = np.clip(np.searchsorted(edges, values, side="right") - 1, 0, n_bins - 1)
+    bins = []
+    weighted_error = 0.0
+    maximum_error = 0.0
+    for index in range(n_bins):
+        selected = assignments == index
+        count = int(selected.sum())
+        if count == 0:
+            continue
+        mean_probability = float(values[selected].mean())
+        observed_rate = float(y[selected].mean())
+        absolute_error = abs(mean_probability - observed_rate)
+        weighted_error += count / len(y) * absolute_error
+        maximum_error = max(maximum_error, absolute_error)
+        bins.append({
+            "lower": float(edges[index]),
+            "upper": float(edges[index + 1]),
+            "count": count,
+            "mean_probability": mean_probability,
+            "observed_rate": observed_rate,
+        })
+    return {
+        "brier_score": float(brier_score_loss(y, values)),
+        "log_loss": float(log_loss(y, values, labels=[0, 1])),
+        "expected_calibration_error": float(weighted_error),
+        "max_calibration_error": float(maximum_error),
+        "class_prevalence": float(y.mean()),
+        "n_bins": int(n_bins),
+        "calibration_bins": bins,
+    }

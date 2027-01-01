@@ -6,13 +6,16 @@ Fraud detection is a rare-event decision problem with a finite investigator capa
 
 ## Data partitioning
 
-The pipeline uses chronological splits when `Time` is present:
+The pipeline uses four disjoint chronological partitions when `Time` is present:
 
-- 60% earliest rows: training.
-- Next 20%: validation and threshold selection.
+- 50% earliest rows: estimator training.
+- Next 10%: probability calibration.
+- Next 20%: validation and operating-threshold selection.
 - Latest 20%: final test evaluation.
 
-For datasets without a time field, a stratified random split is used and clearly labelled as a fallback. A production evaluation should use entity-aware and time-aware backtesting, preserve label-maturation windows, and prevent the same card/account/customer from leaking across partitions where applicable.
+Each timestamp group remains wholly inside one partition. The estimator is fitted only on training rows. A per-model Platt-style sigmoid calibrator is fitted on the independent calibration partition without class reweighting. The validation partition selects the operating threshold using calibrated probabilities. The final test period is not used to fit the estimator, calibrator or threshold.
+
+For datasets without a time field, a stratified four-way random split is used and clearly labelled as a fallback. This is a research fallback, not a substitute for production time/entity holdouts. A production evaluation should use entity-aware and time-aware backtesting, preserve label-maturation windows, and prevent the same card/account/customer from leaking across partitions where applicable.
 
 ## Primary and secondary measures
 
@@ -52,3 +55,10 @@ The supplied costs are assumptions, not empirically estimated loss. Run a sensit
 5. Never state raw anomaly outputs are calibrated probabilities.
 6. Record random seeds, feature list, library versions, data hash, and split boundaries for reproducibility.
 7. Do not promote the best test score after trying many configurations; use validation for model choice and reserve test data for a final estimate.
+
+
+## Probability calibration
+
+Every supervised and anomaly baseline receives a per-model sigmoid score calibrator. The calibrator learns a one-dimensional mapping from the model's raw score to an estimated fraud probability using only the dedicated calibration partition. Calibration preserves the observed calibration prevalence; it does not use class weights or rebalance the calibration sample. The estimator is not refitted using calibration rows.
+
+Report Brier score and log loss as proper scoring rules, plus expected and maximum absolute calibration error across equal-width probability bins. Reliability-bin counts, mean predicted probability and observed fraud rate are retained in the training report. Evaluate calibration quality on the final test partition only after calibration and threshold selection are frozen. Reassess it when prevalence, feature distributions or label-maturation patterns change. A probability estimate is not a guarantee of fraud and must not be treated as authorization to decline a transaction.

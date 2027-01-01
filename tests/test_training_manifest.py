@@ -62,6 +62,12 @@ def test_training_writes_manifest_and_test_intervals(tmp_path, monkeypatch):
     assert manifest["random_state"] == 19
     assert manifest["class_counts"]["test"]["0"] > 0
     assert manifest["class_counts"]["test"]["1"] > 0
+    assert manifest["class_counts"]["calibration"]["0"] > 0
+    assert manifest["class_counts"]["calibration"]["1"] > 0
+    assert manifest["calibration"]["method"] == "platt_sigmoid"
+    assert manifest["split_boundaries"]["calibration"]["rows"] > 0
     assert set(manifest["model_parameters"]) == {"tiny_supervised", "isolation_forest"}
     assert len(training_report["models"][0]["confidence_intervals"]) == 6
     assert "precision_at_100" in training_report["models"][0]
+    assert 0.0 <= training_report["models"][0]["calibration"]["brier_score"] <= 1.0
+    assert "expected_calibration_error" in training_report["models"][0]["calibration"]

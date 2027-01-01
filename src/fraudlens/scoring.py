@@ -11,6 +11,7 @@ import pandas as pd
 
 from fraudlens.artifact_security import read_verified_model_artifact
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
+from fraudlens.models.calibration import apply_score_calibrator
 
 
 def load_bundle(
@@ -75,7 +76,9 @@ def score_dataframe(
     if X.isna().any().any() or not np.isfinite(X.to_numpy(dtype=float)).all():
         raise ValueError("Scoring features contain missing, non-numeric, or infinite values.")
 
-    scores = _raw_scores(bundle["models"][chosen], chosen, X)
+    raw_scores = _raw_scores(bundle["models"][chosen], chosen, X)
+    calibrator = bundle.get("calibrators", {}).get(chosen)
+    scores = apply_score_calibrator(calibrator, raw_scores) if calibrator is not None else raw_scores
     reference = np.sort(np.asarray(bundle["validation_scores"][chosen], dtype=float))
     percentile = np.searchsorted(reference, scores, side="right") / max(len(reference), 1) * 100
     threshold = float(bundle["thresholds"][chosen])
@@ -85,6 +88,12 @@ def score_dataframe(
     result = frame.drop(columns=[target_column], errors="ignore").copy() if target_column else frame.copy()
     result["model_name"] = chosen
     result["model_score"] = scores
+    result["raw_model_score"] = raw_scores
+    result["score_kind"] = (
+        "calibrated_fraud_probability" if calibrator is not None else "uncalibrated_model_score"
+    )
+    if calibrator is not None:
+        result["fraud_probability"] = scores
     result["risk_percentile"] = np.round(percentile, 2)
     result["risk_tier"] = tiers
     result["decision_threshold"] = threshold

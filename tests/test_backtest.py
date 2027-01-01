@@ -80,6 +80,7 @@ def test_walk_forward_backtest_reports_fold_metrics_and_stability(monkeypatch):
     )
 
     assert report["configuration"]["method"] == "expanding_window_walk_forward"
+    assert report["configuration"]["probability_calibration"] == "platt_sigmoid_on_separate_calibration_block"
     assert report["configuration"]["random_state"] == 29
     assert len(report["fold_results"]) == 3
     assert len(report["model_summary"]) == 1
@@ -94,7 +95,10 @@ def test_walk_forward_backtest_reports_fold_metrics_and_stability(monkeypatch):
     )
     for fold in report["fold_results"]:
         assert fold["threshold_selected_on_validation"] == fold["threshold"]
+        assert fold["calibration_period"]["time_max"] < fold["validation_period"]["time_min"]
         assert fold["test_period"]["time_min"] > fold["validation_period"]["time_max"]
+        assert fold["calibration_class_counts"]["1"] > 0
+        assert 0.0 <= fold["brier_score"] <= 1.0
 
 
 def test_backtest_rejects_unavailable_model(monkeypatch):

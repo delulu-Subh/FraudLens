@@ -12,11 +12,16 @@ import pandas as pd
 
 from fraudlens.data.schema import validate_binary_dataset
 from fraudlens.data.split import rolling_origin_splits
-from fraudlens.metrics import choose_cost_threshold, evaluate_scores
+from fraudlens.metrics import choose_cost_threshold, evaluate_calibration, evaluate_scores
+from fraudlens.models.calibration import apply_score_calibrator, fit_score_calibrator
 from fraudlens.models.factory import build_isolation_forest, build_supervised_models
 
 SUMMARY_METRICS = (
     "average_precision",
+    "brier_score",
+    "log_loss",
+    "expected_calibration_error",
+    "max_calibration_error",
     "roc_auc",
     "precision",
     "recall",
@@ -101,11 +106,12 @@ def run_walk_forward_backtest(
     review_capacity: int | None = None,
     random_state: int = 42,
 ) -> dict:
-    """Fit models on expanding historical windows and evaluate later unseen windows.
+    """Fit, calibrate, threshold and evaluate on four separate chronological blocks.
 
-    Thresholds are selected independently on each fold's validation segment. No
-    threshold, model-selection decision, or calibration parameter is chosen from
-    that fold's future test segment.
+    Each fold fits its estimator on historical training rows, fits a sigmoid
+    calibrator on a later calibration block, selects the operating threshold on
+    the following validation block and evaluates once on the still-later test block.
+    No model, calibration parameter or threshold is selected using future test labels.
     """
     if false_positive_cost < 0 or false_negative_cost < 0:
         raise ValueError("Misclassification costs must be non-negative.")
@@ -166,19 +172,21 @@ def run_walk_forward_backtest(
         for model_name, model in fold_models.items():
             if model_name == "isolation_forest":
                 model.fit(legitimate_train)
-                validation_scores = -np.asarray(
-                    model.decision_function(split.X_valid),
-                    dtype=float,
-                )
-                test_scores = -np.asarray(
-                    model.decision_function(split.X_test),
-                    dtype=float,
-                )
+                calibration_raw = -np.asarray(model.decision_function(split.X_calibration), dtype=float)
             else:
                 model.fit(split.X_train, split.y_train)
-                validation_scores = _model_scores(model, split.X_valid)
-                test_scores = _model_scores(model, split.X_test)
-
+                calibration_raw = _model_scores(model, split.X_calibration)
+            calibrator = fit_score_calibrator(
+                split.y_calibration, calibration_raw, random_state=random_state + fold_index
+            )
+            if model_name == "isolation_forest":
+                valid_raw = -np.asarray(model.decision_function(split.X_valid), dtype=float)
+                test_raw = -np.asarray(model.decision_function(split.X_test), dtype=float)
+            else:
+                valid_raw = _model_scores(model, split.X_valid)
+                test_raw = _model_scores(model, split.X_test)
+            validation_scores = apply_score_calibrator(calibrator, valid_raw)
+            test_scores = apply_score_calibrator(calibrator, test_raw)
             threshold, validation_metrics = choose_cost_threshold(
                 split.y_valid,
                 validation_scores,
@@ -193,6 +201,7 @@ def run_walk_forward_backtest(
                 false_positive_cost,
                 false_negative_cost,
             )
+            calibration_metrics = evaluate_calibration(split.y_test, test_scores)
             available_model_names.add(model_name)
             time_ranges = split.time_ranges or {}
             fold_results.append(
@@ -203,6 +212,9 @@ def run_walk_forward_backtest(
                     "train_period": _period_summary(
                         split.X_train, time_column, time_ranges.get("train")
                     ),
+                    "calibration_period": _period_summary(
+                        split.X_calibration, time_column, time_ranges.get("calibration")
+                    ),
                     "validation_period": _period_summary(
                         split.X_valid, time_column, time_ranges.get("validation")
                     ),
@@ -210,6 +222,7 @@ def run_walk_forward_backtest(
                         split.X_test, time_column, time_ranges.get("test")
                     ),
                     "train_class_counts": _class_counts(split.y_train),
+                    "calibration_class_counts": _class_counts(split.y_calibration),
                     "validation_class_counts": _class_counts(split.y_valid),
                     "test_class_counts": _class_counts(split.y_test),
                     "threshold_selected_on_validation": float(threshold),
@@ -219,6 +232,11 @@ def run_walk_forward_backtest(
                     "validation_alerts": int(validation_metrics["alerts"]),
                     "test_rows": int(len(split.y_test)),
                     "test_fraud_count": int(split.y_test.sum()),
+                    "brier_score": calibration_metrics["brier_score"],
+                    "log_loss": calibration_metrics["log_loss"],
+                    "expected_calibration_error": calibration_metrics["expected_calibration_error"],
+                    "max_calibration_error": calibration_metrics["max_calibration_error"],
+                    "test_calibration": calibration_metrics,
                     **test_metrics,
                 }
             )
@@ -250,6 +268,7 @@ def run_walk_forward_backtest(
             "false_negative_cost": float(false_negative_cost),
             "review_capacity": review_capacity,
             "random_state": int(random_state),
+            "probability_calibration": "platt_sigmoid_on_separate_calibration_block",
             "threshold_policy": "minimum_validation_cost_per_fold",
         },
         "fold_results": fold_results,

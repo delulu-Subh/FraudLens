@@ -16,7 +16,13 @@ import pandas as pd
 
 from fraudlens.data.schema import validate_binary_dataset
 from fraudlens.data.split import split_dataset
-from fraudlens.metrics import bootstrap_metric_intervals, choose_cost_threshold, evaluate_scores
+from fraudlens.metrics import (
+    bootstrap_metric_intervals,
+    choose_cost_threshold,
+    evaluate_calibration,
+    evaluate_scores,
+)
+from fraudlens.models.calibration import apply_score_calibrator, fit_score_calibrator
 from fraudlens.models.factory import (
     build_isolation_forest,
     build_reconstruction_model,
@@ -41,7 +47,12 @@ def _package_version(package: str) -> str | None:
 
 def _split_window(split, time_column: str = "Time") -> dict:
     result = {}
-    for name, X in (("train", split.X_train), ("validation", split.X_valid), ("test", split.X_test)):
+    for name, X in (
+        ("train", split.X_train),
+        ("calibration", split.X_calibration),
+        ("validation", split.X_valid),
+        ("test", split.X_test),
+    ):
         period = {"rows": int(len(X))}
         if time_column in X.columns:
             period["time_min"] = float(X[time_column].min())
@@ -149,22 +160,26 @@ def train_and_evaluate(
     fitted: dict[str, object] = {}
     result_rows: list[dict] = []
     validation_scores: dict[str, np.ndarray] = {}
+    validation_raw_scores: dict[str, np.ndarray] = {}
     thresholds: dict[str, float] = {}
     metrics_by_model: dict[str, dict] = {}
+    calibration_metrics_by_model: dict[str, dict] = {}
     test_scores: dict[str, np.ndarray] = {}
+    test_raw_scores: dict[str, np.ndarray] = {}
+    calibrators: dict[str, object] = {}
     validation_quantiles: dict[str, list[float]] = {}
     confidence_intervals: dict[str, dict] = {}
     y_train = split.y_train
     bootstrap_seed = random_state + 1000
 
-    def evaluate_candidate(name: str, valid_scores, test_values, threshold: float) -> None:
+    def evaluate_candidate(
+        name: str, valid_scores, valid_raw_values, test_values, test_raw_values, threshold: float
+    ) -> None:
         test_metrics = evaluate_scores(
-            split.y_test,
-            test_values,
-            threshold,
-            false_positive_cost,
-            false_negative_cost,
+            split.y_test, test_values, threshold, false_positive_cost, false_negative_cost
         )
+        calibration_metrics = evaluate_calibration(split.y_test, test_values)
+        calibration_metrics_by_model[name] = calibration_metrics
         intervals = (
             bootstrap_metric_intervals(
                 split.y_test,
@@ -179,7 +194,9 @@ def train_and_evaluate(
             else {}
         )
         validation_scores[name] = np.asarray(valid_scores, dtype=float)
+        validation_raw_scores[name] = np.asarray(valid_raw_values, dtype=float)
         test_scores[name] = np.asarray(test_values, dtype=float)
+        test_raw_scores[name] = np.asarray(test_raw_values, dtype=float)
         thresholds[name] = float(threshold)
         metrics_by_model[name] = test_metrics
         confidence_intervals[name] = intervals
@@ -187,23 +204,31 @@ def train_and_evaluate(
             float(x) for x in np.quantile(valid_scores, [0.50, 0.90, 0.99])
         ]
         result_rows.append(
-            {"model": name, **test_metrics, "confidence_intervals": intervals}
+            {
+                "model": name,
+                **test_metrics,
+                "calibration": calibration_metrics,
+                "confidence_intervals": intervals,
+            }
         )
 
     candidates = build_supervised_models(y_train, random_state=random_state)
     for name, model in candidates.items():
         model.fit(split.X_train, y_train)
-        valid_scores = _model_scores(model, split.X_valid)
-        threshold, _ = choose_cost_threshold(
-            split.y_valid,
-            valid_scores,
-            false_positive_cost,
-            false_negative_cost,
-            review_capacity,
+        calibration_raw = _model_scores(model, split.X_calibration)
+        calibrator = fit_score_calibrator(
+            split.y_calibration, calibration_raw, random_state=random_state
         )
-        model_test_scores = _model_scores(model, split.X_test)
+        valid_raw = _model_scores(model, split.X_valid)
+        valid_scores = apply_score_calibrator(calibrator, valid_raw)
+        threshold, _ = choose_cost_threshold(
+            split.y_valid, valid_scores, false_positive_cost, false_negative_cost, review_capacity
+        )
+        model_test_raw = _model_scores(model, split.X_test)
+        model_test_scores = apply_score_calibrator(calibrator, model_test_raw)
         fitted[name] = model
-        evaluate_candidate(name, valid_scores, model_test_scores, threshold)
+        calibrators[name] = calibrator
+        evaluate_candidate(name, valid_scores, valid_raw, model_test_scores, model_test_raw, threshold)
 
     # Unsupervised models are trained only on transactions labelled legitimate in the training window.
     legitimate_train = split.X_train.loc[y_train == 0]
@@ -215,32 +240,43 @@ def train_and_evaluate(
         contamination=min(max(train_fraud_rate, 0.001), 0.5), random_state=random_state
     )
     isolation.fit(legitimate_train)
-    isolation_valid = -isolation.decision_function(split.X_valid)
-    isolation_threshold, _ = choose_cost_threshold(
-        split.y_valid,
-        isolation_valid,
-        false_positive_cost,
-        false_negative_cost,
-        review_capacity,
+    isolation_calibration_raw = -isolation.decision_function(split.X_calibration)
+    isolation_calibrator = fit_score_calibrator(
+        split.y_calibration, isolation_calibration_raw, random_state=random_state
     )
-    isolation_test = -isolation.decision_function(split.X_test)
+    isolation_valid_raw = -isolation.decision_function(split.X_valid)
+    isolation_valid = apply_score_calibrator(isolation_calibrator, isolation_valid_raw)
+    isolation_threshold, _ = choose_cost_threshold(
+        split.y_valid, isolation_valid, false_positive_cost, false_negative_cost, review_capacity
+    )
+    isolation_test_raw = -isolation.decision_function(split.X_test)
+    isolation_test = apply_score_calibrator(isolation_calibrator, isolation_test_raw)
     fitted["isolation_forest"] = isolation
-    evaluate_candidate("isolation_forest", isolation_valid, isolation_test, isolation_threshold)
+    calibrators["isolation_forest"] = isolation_calibrator
+    evaluate_candidate(
+        "isolation_forest", isolation_valid, isolation_valid_raw,
+        isolation_test, isolation_test_raw, isolation_threshold
+    )
 
     if include_autoencoder:
         autoencoder = build_reconstruction_model(random_state=random_state)
         autoencoder.fit(legitimate_train)
-        ae_valid = autoencoder.reconstruction_error(split.X_valid)
-        ae_threshold, _ = choose_cost_threshold(
-            split.y_valid,
-            ae_valid,
-            false_positive_cost,
-            false_negative_cost,
-            review_capacity,
+        ae_calibration_raw = autoencoder.reconstruction_error(split.X_calibration)
+        ae_calibrator = fit_score_calibrator(
+            split.y_calibration, ae_calibration_raw, random_state=random_state
         )
-        ae_test = autoencoder.reconstruction_error(split.X_test)
+        ae_valid_raw = autoencoder.reconstruction_error(split.X_valid)
+        ae_valid = apply_score_calibrator(ae_calibrator, ae_valid_raw)
+        ae_threshold, _ = choose_cost_threshold(
+            split.y_valid, ae_valid, false_positive_cost, false_negative_cost, review_capacity
+        )
+        ae_test_raw = autoencoder.reconstruction_error(split.X_test)
+        ae_test = apply_score_calibrator(ae_calibrator, ae_test_raw)
         fitted["mlp_autoencoder"] = autoencoder
-        evaluate_candidate("mlp_autoencoder", ae_valid, ae_test, ae_threshold)
+        calibrators["mlp_autoencoder"] = ae_calibrator
+        evaluate_candidate(
+            "mlp_autoencoder", ae_valid, ae_valid_raw, ae_test, ae_test_raw, ae_threshold
+        )
 
     # Select the champion by validation operating cost, not by test performance.
     validation_costs = {}
@@ -279,6 +315,7 @@ def train_and_evaluate(
         "row_count": int(len(clean)),
         "class_counts": {
             "train": _class_counts(split.y_train),
+            "calibration": _class_counts(split.y_calibration),
             "validation": _class_counts(split.y_valid),
             "test": _class_counts(split.y_test),
         },
@@ -288,6 +325,14 @@ def train_and_evaluate(
         "split_strategy": split.strategy,
         "split_boundaries": _split_window(split),
         "random_state": int(random_state),
+        "calibration": {
+            "method": "platt_sigmoid",
+            "partition": "dedicated_calibration",
+            "rows": int(len(split.y_calibration)),
+            "class_counts": _class_counts(split.y_calibration),
+            "class_reweighting": False,
+            "calibration_metrics_reported_on": "final_test",
+        },
         "bootstrap": {
             "method": "stratified_row_percentile_bootstrap",
             "replicates": int(bootstrap_replicates),
@@ -305,6 +350,8 @@ def train_and_evaluate(
             "Bootstrap intervals condition on the observed test class counts.",
             "Row bootstrap does not account for temporal or entity-level dependence.",
             "Cost inputs are illustrative assumptions unless externally validated.",
+            "Each raw model is calibrated with a sigmoid fitted only on the dedicated calibration partition.",
+            "Calibration quality may deteriorate under prevalence or feature drift and must be reassessed on matured labels.",
         ],
     }
 
@@ -317,6 +364,9 @@ def train_and_evaluate(
         "split_boundaries": _split_window(split),
         "test_labels": split.y_test.to_numpy(dtype=int),
         "test_scores": test_scores,
+        "test_raw_scores": test_raw_scores,
+        "validation_raw_scores": validation_raw_scores,
+        "calibrators": calibrators,
         "champion": champion,
         "models": fitted,
         "feature_columns": list(profile.feature_columns),
@@ -355,9 +405,10 @@ def train_and_evaluate(
         "thresholds": thresholds,
         "training_manifest": training_manifest,
         "note": (
-            "Thresholds were optimized on validation data. Test metrics are a one-time holdout estimate. "
-            "Bootstrap intervals are stratified row-bootstrap diagnostics and do not account for temporal "
-            "or entity-level dependence."
+            "Models were fitted on the training partition; sigmoid calibrators were fitted on the separate "
+            "calibration partition; operating thresholds were selected on validation data; and test metrics "
+            "are a one-time final holdout estimate. Bootstrap intervals are stratified row-bootstrap "
+            "diagnostics and do not account for temporal or entity-level dependence."
         ),
     }
     report_path = out.with_name("training_report.json")
