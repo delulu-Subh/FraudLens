@@ -147,6 +147,21 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
 
     ensure_project_dirs(cfg)
     app = Flask(__name__)
+    app.config.update(
+        SECRET_KEY=cfg.secret_key or secrets.token_urlsafe(48),
+        MAX_CONTENT_LENGTH=cfg.max_upload_mb * 1024 * 1024,
+        JSON_SORT_KEYS=False,
+        FRAUDLENS_SETTINGS=cfg,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SECURE=cfg.environment == "production",
+        SESSION_COOKIE_SAMESITE="Lax",
+        PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
+        REMEMBER_COOKIE_HTTPONLY=True,
+        REMEMBER_COOKIE_SECURE=cfg.environment == "production",
+        WTF_CSRF_TIME_LIMIT=7200,
+        WTF_CSRF_SSL_STRICT=cfg.environment == "production",
+    )
+
     oidc_values = (
         cfg.oidc_issuer,
         cfg.oidc_client_id,
@@ -170,21 +185,6 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             client_kwargs={"scope": "openid profile email"},
         )
     app.extensions["fraudlens_oidc_client"] = oidc_client
-
-    app.config.update(
-        SECRET_KEY=cfg.secret_key or secrets.token_urlsafe(48),
-        MAX_CONTENT_LENGTH=cfg.max_upload_mb * 1024 * 1024,
-        JSON_SORT_KEYS=False,
-        FRAUDLENS_SETTINGS=cfg,
-        SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SECURE=cfg.environment == "production",
-        SESSION_COOKIE_SAMESITE="Lax",
-        PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
-        REMEMBER_COOKIE_HTTPONLY=True,
-        REMEMBER_COOKIE_SECURE=cfg.environment == "production",
-        WTF_CSRF_TIME_LIMIT=7200,
-        WTF_CSRF_SSL_STRICT=cfg.environment == "production",
-    )
 
     session_factory = init_database(cfg.database_url)
     if cfg.environment == "production":
