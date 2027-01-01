@@ -853,6 +853,13 @@ def test_monitoring_alert_state_cannot_change_without_append_only_audit_event(tm
     alert_id = persisted["alert_ids"][0]
     with sessions() as session:
         alert = session.get(ModelMonitoringAlert, alert_id)
+        alert.occurrence_count = 7
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+    with sessions() as session:
+        alert = session.get(ModelMonitoringAlert, alert_id)
         alert.status = "RESOLVED"
         with pytest.raises(IntegrityError):
             session.commit()
