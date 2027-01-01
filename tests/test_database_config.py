@@ -96,3 +96,14 @@ def test_production_requires_a_positive_outbox_backpressure_limit():
     settings = Settings(environment="production", max_pending_outbox_events=0)
     with pytest.raises(RuntimeError, match="FRAUDLENS_MAX_PENDING_OUTBOX_EVENTS must be positive"):
         settings.validate_production()
+
+
+
+def test_production_rejects_development_producer_token():
+    settings = Settings(
+        environment="production",
+        secret_key="s" * 48,
+        producer_token="legacy-development-token",
+    )
+    with pytest.raises(RuntimeError, match="FRAUDLENS_PRODUCER_TOKEN is development-only"):
+        settings.validate_production()
