@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from scripts.load_test import build_event_payload, percentile
+from scripts.load_test import build_event_payload, percentile, run_load_test
 
 
 def test_load_payload_never_includes_development_features_by_default():
@@ -37,3 +37,47 @@ def test_nearest_rank_percentiles():
     assert percentile(values, 50) == 30.0
     assert percentile(values, 95) == 50.0
     assert percentile([], 50) is None
+
+
+
+def test_load_runner_aggregates_http_successes_without_retry(monkeypatch):
+    received = []
+
+    class FakeResponse:
+        status = 202
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def read(self):
+            return b"{}"
+
+    def fake_urlopen(request, timeout):
+        import json
+
+        received.append(json.loads(request.data))
+        assert request.get_header("Authorization") == "Bearer test-token"
+        assert timeout == 2.0
+        return FakeResponse()
+
+    monkeypatch.setattr("scripts.load_test.urlopen", fake_urlopen)
+    report = run_load_test(
+        base_url="http://127.0.0.1:5000/",
+        token="test-token",
+        template={"schema_version": "issuer-v1", "features": {"amount": 1.0}},
+        requests=25,
+        concurrency=5,
+        timeout_seconds=2.0,
+    )
+
+    assert report["requests"] == 25
+    assert report["successful_requests"] == 25
+    assert report["failed_requests"] == 0
+    assert report["status_counts"] == {"202": 25}
+    assert report["latency_ms"]["p50"] is not None
+    assert report["latency_ms"]["p95"] is not None
+    assert len({event["transaction_id"] for event in received}) == 25
+    assert all("features" not in event and "facts" not in event for event in received)
