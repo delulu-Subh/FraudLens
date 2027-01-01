@@ -333,7 +333,7 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
     )
 
     with sessions() as session:
-        deployment = session.get(ModelDeployment, f"pg-test-{suffix}")
+        deployment = session.get(ModelDeployment, "testing")
         deployment.active_model_version_id = candidate_b
         with pytest.raises(DBAPIError):
             session.commit()
