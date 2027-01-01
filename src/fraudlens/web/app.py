@@ -1019,7 +1019,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                 response.headers["Retry-After"] = "5"
         return response
 
-    # Append after Flask-Limiter so the explicit queue retry hint has the
-    # final say over the generic limiter header in this deployed Flask stack.
-    app.after_request_funcs.setdefault(None, []).append(preserve_backpressure_retry_after)
+    # Flask executes after_request callbacks in reverse registration order;
+    # insert first so this policy runs after Flask-Limiter's generic header hook.
+    app.after_request_funcs.setdefault(None, []).insert(0, preserve_backpressure_retry_after)
     return app
