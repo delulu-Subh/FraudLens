@@ -22,6 +22,7 @@ class Settings:
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'instance' / 'fraudlens.db').as_posix()}"
     migration_database_url: str | None = None
     broker_url: str | None = None
+    event_handler: str | None = None
     secret_key: str | None = None
     producer_token: str | None = None
     feature_provider: str | None = None
@@ -63,6 +64,7 @@ class Settings:
             ),
             migration_database_url=os.getenv("FRAUDLENS_MIGRATION_DATABASE_URL"),
             broker_url=os.getenv("FRAUDLENS_BROKER_URL"),
+            event_handler=os.getenv("FRAUDLENS_EVENT_HANDLER"),
             secret_key=os.getenv("FRAUDLENS_SECRET_KEY"),
             producer_token=os.getenv("FRAUDLENS_PRODUCER_TOKEN"),
             feature_provider=os.getenv("FRAUDLENS_FEATURE_PROVIDER"),
