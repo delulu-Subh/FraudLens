@@ -315,7 +315,7 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
     with sessions() as session:
         session.add(
             ModelDeployment(
-                environment=f"unapproved-{suffix}",
+                environment=f"deny-{suffix}",
                 active_model_version_id=candidate_a,
                 updated_by_user_id=admin_id,
             )
