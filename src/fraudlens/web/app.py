@@ -44,6 +44,10 @@ from fraudlens.feature_provider import (
 from fraudlens.model_monitoring import (
     evaluate_delayed_label_performance,
     evaluate_matured_label_drift,
+    list_matured_label_monitoring_alert_events,
+    list_matured_label_monitoring_alerts,
+    list_matured_label_monitoring_runs,
+    transition_matured_label_monitoring_alert,
 )
 from fraudlens.model_registry import (
     ModelRegistryConflictError,
@@ -889,6 +893,95 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify(result)
+
+    @app.get("/api/models/monitoring/runs")
+    @login_required
+    @require_roles("platform_ml_engineer", "platform_security_admin")
+    @limiter.limit("30 per hour")
+    def model_monitoring_runs():
+        try:
+            result = list_matured_label_monitoring_runs(
+                session_factory,
+                tenant_id=current_user.tenant_id,
+                limit=int(request.args.get("limit", "20")),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"runs": result})
+
+    @app.get("/api/models/monitoring/alerts")
+    @login_required
+    @require_roles("platform_ml_engineer", "platform_security_admin")
+    @limiter.limit("30 per hour")
+    def model_monitoring_alerts():
+        try:
+            result = list_matured_label_monitoring_alerts(
+                session_factory,
+                tenant_id=current_user.tenant_id,
+                status=request.args.get("status"),
+                limit=int(request.args.get("limit", "100")),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"alerts": result})
+
+    @app.get("/api/models/monitoring/alerts/<int:alert_id>/events")
+    @login_required
+    @require_roles("platform_ml_engineer", "platform_security_admin")
+    @limiter.limit("30 per hour")
+    def model_monitoring_alert_events(alert_id: int):
+        try:
+            result = list_matured_label_monitoring_alert_events(
+                session_factory,
+                tenant_id=current_user.tenant_id,
+                alert_id=alert_id,
+            )
+        except ValueError as exc:
+            code = 404 if "not found" in str(exc).lower() else 400
+            return jsonify({"error": str(exc)}), code
+        return jsonify({"events": result})
+
+    @app.post("/api/models/monitoring/alerts/<int:alert_id>/acknowledge")
+    @login_required
+    @require_roles("platform_ml_engineer", "platform_security_admin")
+    @limiter.limit("20 per hour")
+    def model_monitoring_alert_acknowledge(alert_id: int):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = transition_matured_label_monitoring_alert(
+                session_factory,
+                tenant_id=current_user.tenant_id,
+                alert_id=alert_id,
+                actor_user_id=current_user.id,
+                action="ACKNOWLEDGED",
+                rationale=body.get("rationale", ""),
+            )
+        except ValueError as exc:
+            message = str(exc)
+            code = 404 if "not found" in message.lower() else 409 if "must be" in message.lower() else 400
+            return jsonify({"error": message}), code
+        return jsonify({"alert": result})
+
+    @app.post("/api/models/monitoring/alerts/<int:alert_id>/resolve")
+    @login_required
+    @require_roles("platform_ml_engineer", "platform_security_admin")
+    @limiter.limit("20 per hour")
+    def model_monitoring_alert_resolve(alert_id: int):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = transition_matured_label_monitoring_alert(
+                session_factory,
+                tenant_id=current_user.tenant_id,
+                alert_id=alert_id,
+                actor_user_id=current_user.id,
+                action="RESOLVED",
+                rationale=body.get("rationale", ""),
+            )
+        except ValueError as exc:
+            message = str(exc)
+            code = 404 if "not found" in message.lower() else 409 if "must be" in message.lower() else 400
+            return jsonify({"error": message}), code
+        return jsonify({"alert": result})
 
     @app.post("/api/models/<model_version>/evaluation/evidence")
     @login_required
