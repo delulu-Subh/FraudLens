@@ -191,7 +191,7 @@ def _broker_metrics(broker_url: str | None) -> dict:
             try:
                 client.close()
             except Exception:
-                pass
+                current_app.logger.debug("Redis diagnostics client close failed.")
 
 
 def create_app(settings: Settings | None = None, feature_provider=None) -> Flask:
