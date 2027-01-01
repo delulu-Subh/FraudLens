@@ -14,7 +14,7 @@
 
 ## Milestone 2 — Make the evaluation credible
 
-- [ ] Add rolling / expanding-window backtests across multiple chronological windows.
+- [x] Add expanding-window walk-forward backtests with timestamp-group boundaries, per-fold validation thresholds, and fold stability summaries.
 - [x] Add top-k precision, recall, and fraud capture at fixed percentage and absolute alert budgets (cost at selected operating thresholds remains in the main metrics).
 - [ ] Add calibrated probability support (e.g., calibration curves and calibration fitted on a dedicated calibration partition).
 - [x] Add stratified row-bootstrap confidence intervals for AP, operating precision/recall, cost, and top-1% capture (temporal/entity block bootstrap remains future work).
