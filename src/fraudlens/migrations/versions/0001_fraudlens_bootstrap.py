@@ -244,6 +244,23 @@ def upgrade() -> None:
             for column_name in oidc_columns:
                 if column_name in table.c:
                     table._columns.remove(table.c[column_name])
+        if table.name == "transaction_events":
+            source_columns = {
+                "source_system",
+                "source_record_id",
+                "source_version",
+                "source_key_id",
+                "provenance_verified",
+                "provenance",
+            }
+            for constraint in tuple(table.constraints):
+                if isinstance(constraint, UniqueConstraint) and {
+                    column.name for column in constraint.columns
+                } & source_columns:
+                    table.constraints.remove(constraint)
+            for column_name in source_columns:
+                if column_name in table.c:
+                    table._columns.remove(table.c[column_name])
     baseline_metadata.create_all(bind=connection, checkfirst=True)
     _add_legacy_columns(connection)
     _backfill_tenant_and_event_contract(connection)
