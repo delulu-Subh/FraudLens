@@ -19,7 +19,7 @@ from fraudlens.web.app import create_app
 
 
 def _basic_header(client_id: str, client_secret: str) -> str:
-    value = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("ascii")
+    value = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode("ascii")
     return f"Basic {value}"
 
 
