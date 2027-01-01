@@ -100,6 +100,25 @@ Create held-out test PR curves and a champion confusion matrix:
 fraudlens plot --bundle artifacts/model_bundle.joblib --output-dir reports
 ```
 
+Training is reproducible with `--random-seed` and `--bootstrap-replicates`. The default 200-replicate stratified row bootstrap produces 95% percentile intervals for average precision, operating precision/recall, estimated cost and top-1% capture. It conditions on observed class counts and does not account for temporal or card/customer dependence.
+
+Additional training outputs:
+
+- `artifacts/training_manifest.json` — run ID, source-file SHA-256 when training from a file, canonical dataset hash, class counts, feature contract/schema version, split boundaries, estimator parameters, package versions, random seed, cost assumptions and bootstrap settings.
+- `artifacts/training_report.json` — model metrics and confidence intervals, thresholds and validation operating costs.
+
+### Walk-forward backtesting
+
+Use expanding chronological windows to test stability across future periods. Each fold fits on historical rows, selects its threshold on the later validation window, and reports metrics on a still-later test window. Timestamp groups are kept intact. There is no random-split fallback for this command.
+
+```powershell
+fraudlens backtest --data data/raw/creditcard.csv --target-column Class --folds 3 --min-train-fraction 0.50 --models logistic_regression,random_forest --random-seed 42
+```
+
+The command writes `reports/walk_forward_backtest.json` with fold windows, class counts, selected validation thresholds and held-out metrics, plus `reports/walk_forward_backtest_summary.csv` with mean, standard deviation, minimum and maximum metrics by model. Add `--include-isolation-forest` to evaluate the anomaly baseline. Optional XGBoost is available when its dependency is installed.
+
+Walk-forward folds are dependent because later training windows include earlier history; their standard deviation is a stability diagnostic, not an independent-sample confidence interval. The public ULB/Kaggle benchmark spans only about two days, so it cannot establish long-term generalization. Row-bootstrap intervals likewise do not model temporal or entity dependence. See [`docs/EVALUATION_PROTOCOL.md`](docs/EVALUATION_PROTOCOL.md).
+
 ## 6. Score and rank transactions
 
 The scoring file must contain all training feature columns, with compatible units and transformations. The target column is not required. During training on your own dataset, pass `--exclude-columns "transaction_id,chargeback_outcome,analyst_disposition"` for identifiers or any fields created after the transaction decision (for example, chargeback outcome, analyst disposition, or post-investigation reason). Known target aliases and common ID names are excluded automatically, but the project cannot infer every form of target leakage.
@@ -356,4 +375,4 @@ fraudlens/
 
 ## 13. What is not implemented yet
 
-This codebase includes a local near-real-time simulation and generic integration infrastructure, not a production payment-control platform. The next milestones are listed in [`docs/ROADMAP.md`](docs/ROADMAP.md). Remaining gaps include a live issuer/processor sandbox integration, a deployment-specific event handler, externally immutable audit storage, production model registry/approval and rollback, calibrated probabilities, delayed-label performance monitoring, investigator feedback retraining, full rolling-window backtesting, load/latency testing and an independent penetration test. PostgreSQL 16 CI exercises Alembic with separate migration/runtime roles, tenant RLS, a pg_dump/pg_restore round-trip and tenant isolation after restore. This is not a substitute for deployment-specific review, backup retention/failover testing or an independent security assessment.
+This codebase includes a local near-real-time simulation and reusable production-integration primitives, not a production payment-control platform. The next milestones are listed in [`docs/ROADMAP.md`](docs/ROADMAP.md). Remaining gaps include a live issuer/processor sandbox integration, a deployment-specific event handler, externally immutable audit storage, production model registry/approval and rollback, calibrated probabilities, delayed-label performance monitoring, investigator feedback retraining, multi-year/entity-aware evaluation, load/latency testing and an independent penetration test. PostgreSQL 16 CI exercises Alembic with separate migration/runtime roles, tenant RLS, a pg_dump/pg_restore round-trip and tenant isolation after restore. This is not a substitute for deployment-specific review, backup retention/failover testing or an independent security assessment.
