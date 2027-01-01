@@ -25,6 +25,16 @@ class Settings:
     secret_key: str | None = None
     producer_token: str | None = None
     feature_provider: str | None = None
+    issuer_api_base_url: str | None = None
+    issuer_api_token: str | None = None
+    issuer_source_system: str | None = None
+    issuer_response_public_key_file: Path | None = None
+    issuer_response_key_id: str | None = None
+    issuer_feature_map_json: str | None = None
+    issuer_client_certificate_file: Path | None = None
+    issuer_client_key_file: Path | None = None
+    issuer_ca_file: Path | None = None
+    issuer_timeout_seconds: float = 5.0
     oidc_issuer: str | None = None
     oidc_client_id: str | None = None
     oidc_client_secret: str | None = None
@@ -56,6 +66,28 @@ class Settings:
             secret_key=os.getenv("FRAUDLENS_SECRET_KEY"),
             producer_token=os.getenv("FRAUDLENS_PRODUCER_TOKEN"),
             feature_provider=os.getenv("FRAUDLENS_FEATURE_PROVIDER"),
+            issuer_api_base_url=os.getenv("FRAUDLENS_ISSUER_API_BASE_URL"),
+            issuer_api_token=os.getenv("FRAUDLENS_ISSUER_API_TOKEN"),
+            issuer_source_system=os.getenv("FRAUDLENS_ISSUER_SOURCE_SYSTEM"),
+            issuer_response_public_key_file=(
+                Path(os.environ["FRAUDLENS_ISSUER_RESPONSE_PUBLIC_KEY_FILE"])
+                if os.getenv("FRAUDLENS_ISSUER_RESPONSE_PUBLIC_KEY_FILE") else None
+            ),
+            issuer_response_key_id=os.getenv("FRAUDLENS_ISSUER_RESPONSE_KEY_ID"),
+            issuer_feature_map_json=os.getenv("FRAUDLENS_ISSUER_FEATURE_MAP_JSON"),
+            issuer_client_certificate_file=(
+                Path(os.environ["FRAUDLENS_ISSUER_CLIENT_CERT_FILE"])
+                if os.getenv("FRAUDLENS_ISSUER_CLIENT_CERT_FILE") else None
+            ),
+            issuer_client_key_file=(
+                Path(os.environ["FRAUDLENS_ISSUER_CLIENT_KEY_FILE"])
+                if os.getenv("FRAUDLENS_ISSUER_CLIENT_KEY_FILE") else None
+            ),
+            issuer_ca_file=(
+                Path(os.environ["FRAUDLENS_ISSUER_CA_FILE"])
+                if os.getenv("FRAUDLENS_ISSUER_CA_FILE") else None
+            ),
+            issuer_timeout_seconds=float(os.getenv("FRAUDLENS_ISSUER_API_TIMEOUT_SECONDS", "5")),
             oidc_issuer=os.getenv("FRAUDLENS_OIDC_ISSUER"),
             oidc_client_id=os.getenv("FRAUDLENS_OIDC_CLIENT_ID"),
             oidc_client_secret=os.getenv("FRAUDLENS_OIDC_CLIENT_SECRET"),
@@ -91,6 +123,61 @@ class Settings:
             raise RuntimeError("Production PostgreSQL connections must use sslmode=verify-full.")
         if not self.feature_provider or ":" not in self.feature_provider:
             raise RuntimeError("FRAUDLENS_FEATURE_PROVIDER must be module:factory in production.")
+        if self.feature_provider == "fraudlens.feature_provider:create_issuer_feature_provider":
+            required_issuer_values = (
+                self.issuer_api_base_url,
+                self.issuer_api_token,
+                self.issuer_source_system,
+                self.issuer_response_public_key_file,
+                self.issuer_response_key_id,
+                self.issuer_feature_map_json,
+                self.issuer_client_certificate_file,
+                self.issuer_client_key_file,
+                self.issuer_ca_file,
+            )
+            if not all(required_issuer_values):
+                raise RuntimeError(
+                    "The signed issuer adapter requires FRAUDLENS_ISSUER_API_BASE_URL, "
+                    "FRAUDLENS_ISSUER_API_TOKEN, FRAUDLENS_ISSUER_SOURCE_SYSTEM, "
+                    "FRAUDLENS_ISSUER_RESPONSE_PUBLIC_KEY_FILE, "
+                    "FRAUDLENS_ISSUER_RESPONSE_KEY_ID, "
+                    "FRAUDLENS_ISSUER_FEATURE_MAP_JSON, FRAUDLENS_ISSUER_CLIENT_CERT_FILE, "
+                    "FRAUDLENS_ISSUER_CLIENT_KEY_FILE and FRAUDLENS_ISSUER_CA_FILE."
+                )
+            issuer_url = urlsplit(self.issuer_api_base_url or "")
+            if (
+                issuer_url.scheme != "https"
+                or not issuer_url.hostname
+                or issuer_url.username
+                or issuer_url.password
+                or issuer_url.query
+                or issuer_url.fragment
+            ):
+                raise RuntimeError("FRAUDLENS_ISSUER_API_BASE_URL must be HTTPS without embedded credentials.")
+            if len(self.issuer_api_token or "") < 32:
+                raise RuntimeError("FRAUDLENS_ISSUER_API_TOKEN must contain at least 32 characters.")
+            if not 0.5 <= self.issuer_timeout_seconds <= 15:
+                raise RuntimeError("FRAUDLENS_ISSUER_API_TIMEOUT_SECONDS must be between 0.5 and 15.")
+            if not self.issuer_source_system or len(self.issuer_source_system) > 80:
+                raise RuntimeError("FRAUDLENS_ISSUER_SOURCE_SYSTEM must contain 1-80 characters.")
+            if not self.issuer_response_key_id or len(self.issuer_response_key_id) > 80:
+                raise RuntimeError("FRAUDLENS_ISSUER_RESPONSE_KEY_ID must contain 1-80 characters.")
+            try:
+                import json
+                feature_map = json.loads(self.issuer_feature_map_json or "")
+            except json.JSONDecodeError:
+                raise RuntimeError("FRAUDLENS_ISSUER_FEATURE_MAP_JSON must be valid JSON.") from None
+            if not isinstance(feature_map, dict) or not feature_map:
+                raise RuntimeError("FRAUDLENS_ISSUER_FEATURE_MAP_JSON must be a non-empty JSON object.")
+            for path in (
+                self.issuer_response_public_key_file,
+                self.issuer_client_certificate_file,
+                self.issuer_client_key_file,
+                self.issuer_ca_file,
+            ):
+                if not path or not path.is_file():
+                    raise RuntimeError("An issuer public key, mTLS certificate, key or CA file is missing.")
+
         if (
             not self.rate_limit_storage_uri.startswith("rediss://")
             or "ssl_cert_reqs=required" not in self.rate_limit_storage_uri
