@@ -210,6 +210,8 @@ def create_monitoring_receiver_app(
             return jsonify({"error": "JSON_REQUIRED"}), 415
         if request.headers.get("Content-Encoding", "identity").lower() != "identity":
             return jsonify({"error": "CONTENT_ENCODING_UNSUPPORTED"}), 415
+        if request.content_length is not None and request.content_length > MAX_RECEIVER_BODY_BYTES:
+            return jsonify({"error": "PAYLOAD_TOO_LARGE"}), 413
 
         timestamp_text = request.headers.get("X-FraudLens-Timestamp", "")
         signature_text = request.headers.get("X-FraudLens-Signature", "")
