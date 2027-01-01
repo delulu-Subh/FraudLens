@@ -68,7 +68,9 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Security-admin-only tenant operations summary with pending/processing/dead counts, oldest unpublished age, Redis stream depth, consumer-group pending counts and DLQ lengths.
 - [x] Disable persistent SSE on production web workers and use bounded five-second tenant polling; retain SSE for local development.
 - [x] Remove automatic Redis Stream/DLQ trimming so unacknowledged records are not discarded by MAXLEN policies.
-- [ ] Broker failover, consumer-group claim-age metrics, alert routing and production retention automation.
+- [x] Bounded consumer-group pending-age sampling (messages idle for at least five minutes) and security-admin alert codes for outbox saturation, dead rows, broker failure, DLQ growth and stalled consumers.
+- [x] Guarded single-record replay from publisher and consumer DLQs, with envelope and persisted-outbox validation.
+- [ ] Broker failover, external alert routing/on-call integration and production retention automation.
 - [ ] Replay procedures, circuit breakers for all upstream dependencies and graceful degradation under broker/provider outages.
 - [ ] Online/offline feature store, trusted entity history and cold-start policies.
 - [ ] Production model registry, approvals, rollback and champion/challenger deployment.
