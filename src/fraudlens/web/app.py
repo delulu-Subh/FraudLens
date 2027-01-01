@@ -601,7 +601,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
 
     @app.get("/api/models")
     @login_required
-    @require_roles("ml_engineer", "security_admin", "auditor")
+    @require_roles("platform_ml_engineer", "platform_security_admin")
     def model_registry_list():
         versions = list_model_versions(session_factory)
         deployment = get_active_model_deployment(session_factory, cfg.environment)
@@ -616,7 +616,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
 
     @app.post("/api/models/register")
     @login_required
-    @require_roles("ml_engineer")
+    @require_roles("platform_ml_engineer")
     @limiter.limit("10 per hour")
     def model_registry_register():
         if cfg.model_public_key_file is None or not cfg.model_public_key_file.is_file():
@@ -655,7 +655,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
 
     @app.post("/api/models/<model_version>/approve")
     @login_required
-    @require_roles("security_admin")
+    @require_roles("platform_security_admin")
     def model_registry_approve(model_version: str):
         try:
             result = approve_model_version(
@@ -676,7 +676,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
 
     @app.post("/api/models/<model_version>/reject")
     @login_required
-    @require_roles("security_admin")
+    @require_roles("platform_security_admin")
     def model_registry_reject(model_version: str):
         try:
             result = reject_model_version(
@@ -697,7 +697,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
 
     @app.post("/api/models/<model_version>/promote")
     @login_required
-    @require_roles("security_admin")
+    @require_roles("platform_security_admin")
     def model_registry_promote(model_version: str):
         try:
             result = deploy_approved_model(
@@ -720,7 +720,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
 
     @app.post("/api/models/rollback")
     @login_required
-    @require_roles("security_admin")
+    @require_roles("platform_security_admin")
     def model_registry_rollback():
         body = request.get_json(silent=True) or {}
         try:
@@ -744,7 +744,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
 
     @app.get("/api/ops/summary")
     @login_required
-    @require_roles("security_admin")
+    @require_roles("platform_security_admin")
     def operations_summary():
         tenant_id = current_user.tenant_id
         now = datetime.now(UTC)

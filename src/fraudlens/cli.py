@@ -88,7 +88,13 @@ def build_parser() -> argparse.ArgumentParser:
     user = sub.add_parser("create-user", help="Create a local investigator account")
     user.add_argument("--username", required=True)
     user.add_argument("--role", required=True, choices=[
-        "fraud_analyst", "senior_investigator", "ml_engineer", "security_admin", "auditor"
+        "fraud_analyst",
+        "senior_investigator",
+        "ml_engineer",
+        "security_admin",
+        "auditor",
+        "platform_ml_engineer",
+        "platform_security_admin",
     ])
     user.add_argument("--tenant", default="default")
 

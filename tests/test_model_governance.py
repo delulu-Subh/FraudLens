@@ -94,13 +94,13 @@ def database(tmp_path: Path):
         sessions,
         username="registry-engineer",
         password="registry-engineer-strong-password",
-        role="ml_engineer",
+        role="platform_ml_engineer",
     )
     create_local_user(
         sessions,
         username="registry-admin",
         password="registry-admin-strong-password",
-        role="security_admin",
+        role="platform_security_admin",
     )
     with sessions() as session:
         from fraudlens.storage import User
@@ -264,13 +264,13 @@ def make_web_app(tmp_path: Path, public_key: Path):
         app.extensions["fraudlens_session_factory"],
         username="web-registry-engineer",
         password="web-registry-engineer-password",
-        role="ml_engineer",
+        role="platform_ml_engineer",
     )
     create_local_user(
         app.extensions["fraudlens_session_factory"],
         username="web-registry-admin",
         password="web-registry-admin-password",
-        role="security_admin",
+        role="platform_security_admin",
     )
     return app
 

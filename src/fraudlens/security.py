@@ -20,7 +20,13 @@ from fraudlens.storage import (
 )
 
 ROLE_NAMES = {
-    "fraud_analyst", "senior_investigator", "ml_engineer", "security_admin", "auditor"
+    "fraud_analyst",
+    "senior_investigator",
+    "ml_engineer",
+    "security_admin",
+    "auditor",
+    "platform_ml_engineer",
+    "platform_security_admin",
 }
 DASHBOARD_ROLES = ROLE_NAMES
 CASE_READ_ROLES = {"fraud_analyst", "senior_investigator", "security_admin", "auditor"}

@@ -188,7 +188,7 @@ def register_signed_model_bundle(
         raise ModelRegistryError("The detached signature manifest is missing or oversized.")
 
     with session_factory() as session:
-        _actor(session, actor_user_id, {"ml_engineer"})
+        _actor(session, actor_user_id, {"platform_ml_engineer"})
         if not verify_model_governance_chain(session_factory)["valid"]:
             raise ModelRegistryConflictError("The model governance event chain is invalid; registration is blocked.")
 
@@ -238,7 +238,7 @@ def register_signed_model_bundle(
         dataset_sha = training.get("canonical_dataset_sha256") or bundle.get("dataset_sha256")
         training_run_id = training.get("training_run_id")
         with session_factory() as session:
-            actor = _actor(session, actor_user_id, {"ml_engineer"})
+            actor = _actor(session, actor_user_id, {"platform_ml_engineer"})
             if session.get(ModelVersion, version) is not None:
                 raise ModelRegistryConflictError("This model artifact is already registered.")
             row = ModelVersion(
@@ -282,7 +282,7 @@ def approve_model_version(
 ) -> dict:
     clean_reason = _reason(rationale)
     with session_factory() as session:
-        actor = _actor(session, actor_user_id, {"security_admin"})
+        actor = _actor(session, actor_user_id, {"platform_security_admin"})
         row = session.get(ModelVersion, model_version)
         if row is None:
             raise ModelRegistryNotFoundError("Model version was not found.")
@@ -315,7 +315,7 @@ def reject_model_version(
 ) -> dict:
     clean_reason = _reason(rationale)
     with session_factory() as session:
-        actor = _actor(session, actor_user_id, {"security_admin"})
+        actor = _actor(session, actor_user_id, {"platform_security_admin"})
         row = session.get(ModelVersion, model_version)
         if row is None:
             raise ModelRegistryNotFoundError("Model version was not found.")
@@ -353,7 +353,7 @@ def deploy_approved_model(
         raise ModelRegistryError("Unsupported model deployment action.")
 
     with session_factory() as session:
-        actor = _actor(session, actor_user_id, {"security_admin"})
+        actor = _actor(session, actor_user_id, {"platform_security_admin"})
         row = session.get(ModelVersion, model_version)
         if row is None:
             raise ModelRegistryNotFoundError("Model version was not found.")
