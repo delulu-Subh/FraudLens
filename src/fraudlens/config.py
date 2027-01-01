@@ -47,6 +47,9 @@ class Settings:
     max_upload_rows: int = 100_000
     max_upload_columns: int = 256
     max_pending_outbox_events: int = 10_000
+    monitoring_webhook_url: str | None = None
+    monitoring_webhook_secret: str | None = None
+    monitoring_webhook_timeout_seconds: float = 5.0
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -102,7 +105,26 @@ class Settings:
             max_upload_rows=int(os.getenv("FRAUDLENS_MAX_UPLOAD_ROWS", "100000")),
             max_upload_columns=int(os.getenv("FRAUDLENS_MAX_UPLOAD_COLUMNS", "256")),
             max_pending_outbox_events=int(os.getenv("FRAUDLENS_MAX_PENDING_OUTBOX_EVENTS", "10000")),
+            monitoring_webhook_url=os.getenv("FRAUDLENS_MONITORING_WEBHOOK_URL"),
+            monitoring_webhook_secret=os.getenv("FRAUDLENS_MONITORING_WEBHOOK_SECRET"),
+            monitoring_webhook_timeout_seconds=float(
+                os.getenv("FRAUDLENS_MONITORING_WEBHOOK_TIMEOUT_SECONDS", "5")
+            ),
         )
+
+    def validate_monitoring_notifications(self) -> bool:
+        """Validate the optional external monitoring notification destination."""
+        from fraudlens.monitoring_notifications import validate_monitoring_webhook
+
+        enabled = validate_monitoring_webhook(
+            self.monitoring_webhook_url,
+            self.monitoring_webhook_secret,
+        )
+        if not 0.5 <= self.monitoring_webhook_timeout_seconds <= 15:
+            raise RuntimeError(
+                "FRAUDLENS_MONITORING_WEBHOOK_TIMEOUT_SECONDS must be between 0.5 and 15."
+            )
+        return enabled
 
     def validate_production(self) -> None:
         if self.environment != "production":
