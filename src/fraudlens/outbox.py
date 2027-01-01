@@ -113,7 +113,7 @@ def dispatch_once(
             redis_client.xadd(stream_name, fields, maxlen=stream_maxlen, approximate=True)
         except Exception as exc:
             counters["errors"] += 1
-            _record_failure(
+            current_state = _record_failure(
                 session_factory,
                 redis_client,
                 item,
@@ -126,11 +126,6 @@ def dispatch_once(
                 dead_letter_stream=dead_letter_stream,
                 stream_maxlen=stream_maxlen,
             )
-            with tenant_session(session_factory, tenant_id) as session:
-                current = session.get(OutboxEvent, item["id"])
-                if current is not None and current.lease_token != item["lease_token"]:
-                    continue
-                current_state = current.status if current is not None else None
             if current_state == "dead":
                 counters["dead_lettered"] += 1
             elif current_state == "pending":
@@ -177,7 +172,7 @@ def _record_failure(
     max_backoff_seconds: float,
     dead_letter_stream: str,
     stream_maxlen: int,
-) -> None:
+) -> str | None:
     # Never persist arbitrary connector exception text; it can contain endpoints or credentials.
     message = type(error).__name__[:1000]
     should_dead_letter = item["attempts"] >= max_attempts
@@ -229,7 +224,8 @@ def _record_failure(
         session.commit()
         if result.rowcount != 1:
             # Another worker owns a newer lease. Its delivery result takes precedence.
-            return
+            return None
+    return "dead" if dead_letter_published else "pending"
 
 
 def run_worker(
