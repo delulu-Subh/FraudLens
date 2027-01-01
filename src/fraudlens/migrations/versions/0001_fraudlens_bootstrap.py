@@ -10,7 +10,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from alembic import op
-from sqlalchemy import MetaData, UniqueConstraint, inspect, text
+from sqlalchemy import ForeignKeyConstraint, MetaData, UniqueConstraint, inspect, text
 
 revision = "0001_fraudlens_bootstrap"
 down_revision = None
@@ -271,6 +271,8 @@ def upgrade() -> None:
                 if isinstance(constraint, UniqueConstraint) and {
                     column.name for column in constraint.columns
                 } & source_columns:
+                    table.constraints.remove(constraint)
+                elif isinstance(constraint, ForeignKeyConstraint) and set(constraint.column_keys) & source_columns:
                     table.constraints.remove(constraint)
             for column_name in source_columns:
                 if column_name in table.c:
