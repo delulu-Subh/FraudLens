@@ -55,3 +55,19 @@ def test_monitor_label_drift_cli_accepts_multiple_explicit_tenants():
     )
     assert args.all_active_tenants is False
     assert args.tenant_id == [3, 8]
+
+
+
+def test_monitoring_notification_dispatch_cli_is_separate_from_evaluation():
+    args = build_parser().parse_args(
+        [
+            "dispatch-monitoring-notifications",
+            "--all-active-tenants",
+            "--batch-size",
+            "40",
+        ]
+    )
+    assert args.command == "dispatch-monitoring-notifications"
+    assert args.all_active_tenants is True
+    assert args.tenant_id is None
+    assert args.batch_size == 40
