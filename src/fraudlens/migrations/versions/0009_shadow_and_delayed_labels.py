@@ -25,13 +25,38 @@ def upgrade() -> None:
         "transaction_events",
         sa.Column("model_version_id", sa.String(64), nullable=True),
     )
-    op.create_foreign_key(
-        "fk_transaction_events_model_version_id",
-        "transaction_events",
-        "model_versions",
-        ["model_version_id"],
-        ["model_version"],
-    )
+    connection = op.get_bind()
+    if connection.dialect.name == "sqlite":
+        with op.batch_alter_table("transaction_events") as batch:
+            batch.create_foreign_key(
+                "fk_transaction_events_model_version_id",
+                "model_versions",
+                ["model_version_id"],
+                ["model_version"],
+            )
+        # SQLite batch table recreation drops triggers; restore the event immutability guards.
+        connection.execute(
+            text(
+                "CREATE TRIGGER IF NOT EXISTS fraudlens_events_no_update "
+                "BEFORE UPDATE ON transaction_events "
+                "BEGIN SELECT RAISE(ABORT, 'transaction_events are append-only'); END"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE TRIGGER IF NOT EXISTS fraudlens_events_no_delete "
+                "BEFORE DELETE ON transaction_events "
+                "BEGIN SELECT RAISE(ABORT, 'transaction_events are append-only'); END"
+            )
+        )
+    else:
+        op.create_foreign_key(
+            "fk_transaction_events_model_version_id",
+            "transaction_events",
+            "model_versions",
+            ["model_version_id"],
+            ["model_version"],
+        )
     op.add_column(
         "transaction_events",
         sa.Column("score_kind", sa.String(40), nullable=False, server_default="uncalibrated_model_score"),
@@ -46,7 +71,6 @@ def upgrade() -> None:
         ["model_version_id"],
     )
 
-    connection = op.get_bind()
     for model in (ModelShadowAssignment, ModelShadowPrediction, TransactionLabelEvent):
         model.__table__.create(bind=connection, checkfirst=True)
 
