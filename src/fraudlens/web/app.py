@@ -165,13 +165,24 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         with session_factory() as session:
             role_flags = session.execute(
                 text(
-                    "SELECT rolsuper, rolbypassrls FROM pg_roles "
-                    "WHERE rolname = current_user"
+                    "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, "
+                    "has_schema_privilege(current_user, 'public', 'CREATE'), "
+                    "EXISTS ("
+                    "SELECT 1 FROM pg_class c "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' "
+                    "AND c.relname IN ('cases', 'transaction_events', 'audit_events') "
+                    "AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)"
+                    ") "
+                    "FROM pg_roles WHERE rolname = current_user"
                 )
             ).one()
-            if bool(role_flags[0]) or bool(role_flags[1]):
+            if any(bool(flag) for flag in role_flags):
                 raise RuntimeError(
-                    "The FraudLens PostgreSQL role must not be SUPERUSER or BYPASSRLS."
+                    "The FraudLens runtime PostgreSQL role must not be SUPERUSER, BYPASSRLS, "
+                    "CREATEROLE, CREATEDB, public-schema CREATE, or owner of protected tables. "
+                    "Apply migrations with FRAUDLENS_MIGRATION_DATABASE_URL and run the app "
+                    "with a separate DML-only role."
                 )
     app.extensions["fraudlens_session_factory"] = session_factory
     if feature_provider is not None:
