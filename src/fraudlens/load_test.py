@@ -16,11 +16,11 @@ import statistics
 import threading
 import time
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
-from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode, urlparse
 from uuid import uuid4
