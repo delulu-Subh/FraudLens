@@ -242,8 +242,7 @@ def upgrade() -> None:
                     JOIN model_monitoring_runs r ON r.id = NEW.run_id
                     WHERE a.id = NEW.alert_id
                       AND a.tenant_id = NEW.tenant_id
-                      AND a.latest_run_id = NEW.run_id
-                      AND r.tenant_id = NEW.tenant_id
+                                            AND r.tenant_id = NEW.tenant_id
                       AND r.environment = a.environment
                       AND r.champion_model_version_id = a.champion_model_version_id
                 ) THEN
@@ -317,6 +316,25 @@ def upgrade() -> None:
                          AND r.champion_model_version_id = NEW.champion_model_version_id
                    ) THEN
                     RAISE EXCEPTION 'monitoring alert identity and counters are protected';
+                END IF;
+                IF (
+                    NEW.latest_run_id IS DISTINCT FROM OLD.latest_run_id
+                    OR NEW.details::text IS DISTINCT FROM OLD.details::text
+                    OR NEW.occurrence_count <> OLD.occurrence_count
+                    OR NEW.last_seen_at IS DISTINCT FROM OLD.last_seen_at
+                ) AND (
+                    NEW.latest_run_id IS NOT DISTINCT FROM OLD.latest_run_id
+                    OR NEW.occurrence_count <> OLD.occurrence_count + 1
+                    OR NOT EXISTS (
+                        SELECT 1 FROM model_monitoring_alert_events e
+                        WHERE e.alert_id = OLD.id
+                          AND e.tenant_id = OLD.tenant_id
+                          AND e.action = 'REPEATED'
+                          AND e.run_id = NEW.latest_run_id
+                          AND e.actor_user_id IS NULL
+                    )
+                ) THEN
+                    RAISE EXCEPTION 'monitoring incident recurrence requires matching immutable REPEATED evidence';
                 END IF;
                 IF NEW.status IS DISTINCT FROM OLD.status THEN
                     IF OLD.status = 'OPEN' AND NEW.status = 'ACKNOWLEDGED' THEN
@@ -401,7 +419,7 @@ def upgrade() -> None:
                 IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
                    OR NEW.alert_id IS DISTINCT FROM OLD.alert_id
                    OR NEW.run_id IS DISTINCT FROM OLD.run_id
-                   OR NEW.payload IS DISTINCT FROM OLD.payload
+                   OR NEW.payload::text IS DISTINCT FROM OLD.payload::text
                    OR NEW.created_at IS DISTINCT FROM OLD.created_at
                    OR NEW.attempts < OLD.attempts
                    OR NEW.status NOT IN ('PENDING', 'PROCESSING', 'SENT', 'DEAD')
@@ -535,6 +553,26 @@ def upgrade() -> None:
              OR NEW.first_seen_at IS NOT OLD.first_seen_at
              OR NEW.occurrence_count < OLD.occurrence_count
              OR NEW.last_seen_at < OLD.last_seen_at
+             OR (
+                (
+                    NEW.latest_run_id IS NOT OLD.latest_run_id
+                    OR NEW.details IS NOT OLD.details
+                    OR NEW.occurrence_count != OLD.occurrence_count
+                    OR NEW.last_seen_at IS NOT OLD.last_seen_at
+                )
+                AND (
+                    NEW.latest_run_id IS OLD.latest_run_id
+                    OR NEW.occurrence_count != OLD.occurrence_count + 1
+                    OR NOT EXISTS (
+                        SELECT 1 FROM model_monitoring_alert_events e
+                        WHERE e.alert_id = OLD.id
+                          AND e.tenant_id = OLD.tenant_id
+                          AND e.action = 'REPEATED'
+                          AND e.run_id = NEW.latest_run_id
+                          AND e.actor_user_id IS NULL
+                    )
+                )
+             )
              OR (
                 NEW.status IS NOT OLD.status
                 AND NOT (
