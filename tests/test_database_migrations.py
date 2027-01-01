@@ -36,7 +36,7 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
         outbox_indexes_at_0002 = {
             item["name"] for item in inspect(engine).get_indexes("outbox_events")
         }
-        assert "ix_outbox_tenant_status" not in outbox_indexes_at_0002
+        assert "ix_outbox_tenant_status_available" not in outbox_indexes_at_0002
         users_at_0002 = {column["name"] for column in inspect(engine).get_columns("users")}
         assert "oidc_issuer" not in users_at_0002
         assert "oidc_subject" not in users_at_0002
@@ -87,7 +87,7 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
     engine = create_engine(database_url)
     try:
         assert "consumed_event_receipts" in set(inspect(engine).get_table_names())
-        assert "ix_outbox_tenant_status" not in {
+        assert "ix_outbox_tenant_status_available" not in {
             item["name"] for item in inspect(engine).get_indexes("outbox_events")
         }
         receipt_constraints = {
@@ -98,16 +98,16 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
     finally:
         engine.dispose()
 
-    command.upgrade(config, "0007_outbox_tenant_status_index")
+    command.upgrade(config, "0007_outbox_backpressure_index")
     engine = create_engine(database_url)
     try:
         outbox_indexes_at_0007 = {
             item["name"] for item in inspect(engine).get_indexes("outbox_events")
         }
-        assert "ix_outbox_tenant_status" in outbox_indexes_at_0007
+        assert "ix_outbox_tenant_status_available" in outbox_indexes_at_0007
         outbox_index = next(
             item for item in inspect(engine).get_indexes("outbox_events")
-            if item["name"] == "ix_outbox_tenant_status"
+            if item["name"] == "ix_outbox_tenant_status_available"
         )
         assert outbox_index["column_names"] == ["tenant_id", "status", "available_at"]
     finally:
@@ -131,7 +131,7 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
         assert "uq_transaction_source_record" in {
             item["name"] for item in inspect(engine).get_indexes("transaction_events")
         }
-        assert "ix_outbox_tenant_status" in {
+        assert "ix_outbox_tenant_status_available" in {
             item["name"] for item in inspect(engine).get_indexes("outbox_events")
         }
         assert {
