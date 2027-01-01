@@ -65,6 +65,10 @@ def test_production_requires_a_tls_redis_streams_broker():
     settings = Settings(
         environment="production",
         secret_key="s" * 48,
+        oidc_issuer="https://identity.example/issuer",
+        oidc_client_id="fraudlens-test",
+        oidc_client_secret="not-a-real-secret",
+        oidc_redirect_uri="https://fraudlens.example/auth/oidc/callback",
         database_url=(
             "postgresql+psycopg://runtime:secret@db.example:5432/fraudlens"
             "?sslmode=verify-full"
