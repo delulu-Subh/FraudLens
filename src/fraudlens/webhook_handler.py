@@ -134,11 +134,7 @@ class SignedWebhookEventHandler:
             raise WebhookDeliveryError("Downstream webhook delivery failed.") from None
         finally:
             if response is not None:
-                try:
-                    response.close()
-                except Exception:
-                    # A close failure does not change a confirmed 2xx delivery.
-                    pass
+                response.close()
 
 
 def create_webhook_event_handler() -> SignedWebhookEventHandler:
