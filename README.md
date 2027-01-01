@@ -2,7 +2,7 @@
 
 FraudLens is a portfolio-grade starter application for rare-event transaction monitoring. It trains supervised and anomaly-detection baselines, selects an operating threshold against explicit review costs, ranks incoming transactions, and gives investigators a queue in which to record review outcomes.
 
-> **Important:** FraudLens remains a prototype/research platform, not a production payment-control product. The investigator workspace has local accounts and role checks; transaction producers have individual hashed/revocable credentials and tenant-scoped records. Production additionally requires PostgreSQL RLS, TLS rate-limit storage, a signed model artifact and an installed trusted feature-provider adapter. OIDC/mTLS, a validated issuer integration, durable event processing, deployment-specific disaster-recovery evidence and regulatory controls are still outstanding. Do not connect it to live cardholder data or automatically decline transactions. Human review is required.
+> **Important:** FraudLens remains a prototype/research platform, not a production payment-control product. The investigator workspace has local accounts and role checks; transaction producers have individual hashed/revocable credentials and tenant-scoped records. Production additionally requires PostgreSQL RLS, TLS rate-limit storage and Redis Streams broker, a signed model artifact and an installed trusted feature-provider adapter. OIDC/mTLS, a validated issuer integration, durable event processing, deployment-specific disaster-recovery evidence and regulatory controls are still outstanding. Do not connect it to live cardholder data or automatically decline transactions. Human review is required.
 
 ## 1. What the project demonstrates
 
@@ -231,6 +231,7 @@ FRAUDLENS_SECRET_KEY=<random secret, 32+ characters>
 FRAUDLENS_DATABASE_URL=postgresql+psycopg://fraudlens_runtime:<password>@<host>:5432/fraudlens?sslmode=verify-full&sslrootcert=/path/to/db-root.pem
 FRAUDLENS_MIGRATION_DATABASE_URL=postgresql+psycopg://fraudlens_migrator:<password>@<host>:5432/fraudlens?sslmode=verify-full&sslrootcert=/path/to/db-root.pem
 FRAUDLENS_RATE_LIMIT_STORAGE_URI=rediss://<host>:6379/0?ssl_cert_reqs=required
+FRAUDLENS_BROKER_URL=rediss://<broker-host>:6379/1?ssl_cert_reqs=required
 FRAUDLENS_MODEL_PUBLIC_KEY_FILE=artifacts/model_signing_public.pem
 FRAUDLENS_FEATURE_PROVIDER=<installed_module>:<factory>
 ~~~
