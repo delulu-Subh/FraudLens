@@ -389,6 +389,7 @@ fraudlens/
 │   ├── drift.py               # PSI
 │   ├── explain.py             # optional SHAP integration
 │   ├── metrics.py             # rare-event metrics, bootstrap intervals and cost thresholds
+│   ├── model_monitoring.py    # shadow comparison and matured-label multi-cohort monitoring
 │   ├── outbox.py               # tenant-scoped transactional outbox publisher
 │   ├── stream_consumer.py      # Redis consumer groups, idempotency and DLQ handling
 │   ├── scoring.py             # batch risk scoring and ranking
