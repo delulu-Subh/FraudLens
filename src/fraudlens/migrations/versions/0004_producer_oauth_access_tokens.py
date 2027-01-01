@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0004_producer_oauth_access_tokens"
+revision = "0004_producer_oauth"
 down_revision = "0003_oidc_investigator_identity"
 branch_labels = None
 depends_on = None
