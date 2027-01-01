@@ -21,10 +21,10 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
-    event as sqlalchemy_event,
     select,
     text,
 )
+from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 

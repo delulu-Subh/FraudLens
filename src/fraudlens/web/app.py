@@ -11,8 +11,15 @@ from urllib.parse import urlsplit
 
 import pandas as pd
 from flask import (
-    Flask, Response, flash, jsonify, redirect, render_template, request,
-    stream_with_context, url_for,
+    Flask,
+    Response,
+    flash,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    stream_with_context,
+    url_for,
 )
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -23,11 +30,19 @@ from werkzeug.security import check_password_hash
 
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.explain import explain_with_shap
-from fraudlens.realtime import TransactionValidationError, score_transaction, validate_transaction_payload
+from fraudlens.realtime import (
+    TransactionValidationError,
+    score_transaction,
+    validate_transaction_payload,
+)
 from fraudlens.scoring import load_bundle, score_dataframe
 from fraudlens.security import (
-    BATCH_SCORE_ROLES, CASE_READ_ROLES, CASE_REVIEW_ROLES, DASHBOARD_ROLES,
-    require_api_token, require_roles,
+    BATCH_SCORE_ROLES,
+    CASE_READ_ROLES,
+    CASE_REVIEW_ROLES,
+    DASHBOARD_ROLES,
+    require_api_token,
+    require_roles,
 )
 from fraudlens.storage import (
     AuditEvent,

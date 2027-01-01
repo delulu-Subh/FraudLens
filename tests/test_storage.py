@@ -95,6 +95,7 @@ def test_realtime_event_rejects_duplicate_reference():
 
 def test_duplicate_flagged_transaction_is_converted_to_idempotency_conflict():
     import pytest
+
     from fraudlens.storage import DuplicateTransactionError, record_realtime_transaction
 
     sessions = init_database("sqlite:///:memory:")
