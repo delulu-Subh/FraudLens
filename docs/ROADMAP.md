@@ -38,15 +38,18 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Production rejects SQLite and PostgreSQL roles with SUPERUSER/BYPASSRLS.
 - [x] Production rejects caller-supplied model-feature vectors and requires a configured feature-provider adapter.
 - [x] Event-time/schema-version contract and persisted metadata.
-- [ ] Include and validate a real issuer/processor feature-provider adapter, source authentication and lineage.
-- [ ] Add OIDC/SSO for investigators and mTLS or scoped OAuth client credentials for producer identity.
+- [x] Add a generic HTTPS+mTLS issuer REST feature provider with Ed25519-signed response verification, schema/tenant/producer/event-time binding, freshness checks and safe JSON field mapping.
+- [x] Persist verified source provenance and enforce tenant/producer-scoped upstream source-record replay uniqueness.
+- [x] Add OIDC/SSO investigator authorization-code flow with exact issuer/sub account linking and no automatic user provisioning.
+- [x] Add OAuth2 client_credentials for producers with 15-minute hashed opaque access tokens, transactions:write scope, token revocation and parent-client revocation.
+- [ ] Connect the generic issuer adapter to a real issuer/processor sandbox; validate data definitions, signature-key exchange, field semantics and training-serving parity.
 - [x] Exercise PostgreSQL 16 RLS in CI under a non-superuser, non-BYPASSRLS database owner, including cross-tenant SELECT and rejected INSERT.
 - [x] Add Alembic bootstrap migration for fresh and pre-Alembic PostgreSQL databases; PostgreSQL startup performs no DDL.
 - [x] Separate migration and DML-only runtime identities; CI asserts runtime has no schema CREATE or protected-table ownership privileges.
 - [x] Add PostgreSQL 16 CI backup/restore round-trip and rerun tenant RLS integration against the restored database.
 - [ ] Validate backup retention, point-in-time recovery, failover and restore RTO/RPO in the deployment environment.
 
-## Milestone 5 — Durable event and production operations (not implemented)
+## Milestone 5 — Durable event and production operations (partially implemented)
 
 - [x] Tenant-scoped transactional outbox committed atomically with scored events/cases.
 - [x] Separate Redis Streams publisher worker with leased claims, exponential retry and publisher dead-letter stream.
