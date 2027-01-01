@@ -33,6 +33,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
+
 class Base(DeclarativeBase):
     pass
 

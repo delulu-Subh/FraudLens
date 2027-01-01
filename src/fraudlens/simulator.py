@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import numpy as np
 import pandas as pd
 
+
 def build_simulated_transaction(bundle: dict, *, anomaly: bool, rng: np.random.Generator, sequence: int) -> dict[str, Any]:
     features = list(bundle["feature_columns"])
     background = bundle.get("background_features")

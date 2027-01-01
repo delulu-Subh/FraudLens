@@ -38,8 +38,8 @@ from fraudlens.feature_provider import (
 )
 from fraudlens.realtime import (
     TransactionValidationError,
-    score_transaction,
     scoped_transaction_reference,
+    score_transaction,
     validate_provider_features,
     validate_transaction_envelope,
 )
