@@ -211,7 +211,7 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
                 for item in inspect(engine).get_indexes("model_monitoring_alerts")
                 if item["name"] == "uq_monitoring_alert_active_incident"
             )
-            assert active_alert_index["unique"] is True
+            assert bool(active_alert_index["unique"])
             assert (
                 "status IN ('OPEN', 'ACKNOWLEDGED')"
                 in str(active_alert_index["dialect_options"]["sqlite_where"])
