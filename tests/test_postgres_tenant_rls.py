@@ -18,6 +18,7 @@ from fraudlens.storage import (
     AuditEvent,
     Case,
     TransactionEvent,
+    OutboxEvent,
     create_tenant,
     init_database,
     record_realtime_transaction,
@@ -53,7 +54,7 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
                 "SELECT 1 FROM pg_class c "
                 "JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname = 'public' "
-                "AND c.relname IN ('cases', 'transaction_events', 'audit_events') "
+                "AND c.relname IN ('cases', 'transaction_events', 'audit_events', 'outbox_events') "
                 "AND (c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user) OR pg_has_role(current_user, c.relowner, 'MEMBER'))"
                 ") "
                 "FROM pg_roles WHERE rolname = current_user"
@@ -105,6 +106,10 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         cases = session.scalars(select(Case)).all()
         events = session.scalars(select(TransactionEvent)).all()
         audits = session.scalars(select(AuditEvent)).all()
+        outbox = session.scalars(select(OutboxEvent)).all()
+        assert {item.id for item in outbox} == {
+            session.scalar(select(OutboxEvent.id).where(OutboxEvent.payload["event_id"].as_integer() == event_a.id))
+        }
         assert {item.id for item in cases} == {case_a.id}
         assert {item.id for item in events} == {event_a.id}
         assert {item.case_id for item in audits} == {case_a.id}
@@ -135,6 +140,9 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         cases = session.scalars(select(Case)).all()
         events = session.scalars(select(TransactionEvent)).all()
         audits = session.scalars(select(AuditEvent)).all()
+        outbox = session.scalars(select(OutboxEvent)).all()
+        assert len(outbox) == 1
+        assert outbox[0].tenant_id == tenant_b_id
         assert {item.id for item in cases} == {case_b.id}
         assert {item.id for item in events} == {event_b.id}
         assert {item.case_id for item in audits} == {case_b.id}
