@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from alembic import op
-from sqlalchemy import text
+from sqlalchemy import MetaData, text
 
 revision = "0002_transactional_outbox"
 down_revision = "0001_fraudlens_bootstrap"
@@ -18,7 +18,14 @@ def upgrade() -> None:
     # install. Older databases at revision 0001 will create it here.
     from fraudlens.storage import OutboxEvent
 
-    OutboxEvent.__table__.create(bind=connection, checkfirst=True)
+    # Keep revision 0002's table shape stable; the composite queue-depth index
+    # belongs to the later revision 0007.
+    outbox_metadata = MetaData()
+    outbox_table = OutboxEvent.__table__.to_metadata(outbox_metadata)
+    for index in tuple(outbox_table.indexes):
+        if index.name == "ix_outbox_tenant_status":
+            outbox_table.indexes.remove(index)
+    outbox_table.create(bind=connection, checkfirst=True)
 
     if connection.dialect.name == "postgresql":
         connection.execute(text("ALTER TABLE outbox_events ENABLE ROW LEVEL SECURITY"))
