@@ -110,7 +110,7 @@ def create_app(settings: Settings | None = None) -> Flask:
         PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
         REMEMBER_COOKIE_HTTPONLY=True,
         REMEMBER_COOKIE_SECURE=cfg.environment == "production",
-        WTF_CSRF_TIME_LIMIT=timedelta(hours=2),
+        WTF_CSRF_TIME_LIMIT=7200,
         WTF_CSRF_SSL_STRICT=cfg.environment == "production",
     )
 
