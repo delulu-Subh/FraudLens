@@ -71,6 +71,8 @@ def replay_dead_letter(
             raise DeadLetterReplayError("Consumer DLQ original message is invalid JSON.") from None
         if not isinstance(original_fields, dict):
             raise DeadLetterReplayError("Consumer DLQ original message must be an object.")
+        if dead_fields.get("source_stream") != TARGET_STREAM:
+            raise DeadLetterReplayError("Consumer DLQ source stream is not the FraudLens main event stream.")
         if str(original_fields.get("event_id", "")) != str(dead_fields.get("event_id", "")):
             raise DeadLetterReplayError("Consumer DLQ stable event ID does not match original fields.")
         try:
@@ -104,12 +106,18 @@ def replay_dead_letter(
                 raise DeadLetterReplayError(
                     "The source outbox row is missing or no longer marked dead."
                 )
+            stored_created_at = row.created_at
+            if stored_created_at.tzinfo is None:
+                stored_created_at = stored_created_at.replace(tzinfo=UTC)
+            else:
+                stored_created_at = stored_created_at.astimezone(UTC)
             if (
                 row.event_type != event["event_type"]
                 or row.payload != event["payload"]
+                or stored_created_at.isoformat() != event["created_at"]
             ):
                 raise DeadLetterReplayError(
-                    "Publisher DLQ payload does not match the persisted outbox record."
+                    "Publisher DLQ payload or timestamp does not match the persisted outbox record."
                 )
             new_stream_id = redis_client.xadd(TARGET_STREAM, original_fields)
             row.status = "published"
