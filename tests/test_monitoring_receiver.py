@@ -28,7 +28,7 @@ def notification_payload(*, occurrence_count: int = 1) -> dict:
         "alert": {
             "id": 42,
             "code": "AP_DEGRADATION",
-            "severity": "HIGH",
+            "severity": "critical",
             "status": "OPEN",
             "occurrence_count": occurrence_count,
             "first_seen_at": "2027-01-01T00:00:00+00:00",
