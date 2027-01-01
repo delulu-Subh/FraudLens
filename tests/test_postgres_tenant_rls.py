@@ -17,6 +17,7 @@ from sqlalchemy.exc import DBAPIError
 from fraudlens.storage import (
     AuditEvent,
     Case,
+    ConsumedEventReceipt,
     DuplicateTransactionError,
     OutboxEvent,
     TransactionEvent,
@@ -143,8 +144,10 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         events = session.scalars(select(TransactionEvent)).all()
         audits = session.scalars(select(AuditEvent)).all()
         outbox = session.scalars(select(OutboxEvent)).all()
+        receipts = session.scalars(select(ConsumedEventReceipt)).all()
         assert len(outbox) == 1
         assert outbox[0].tenant_id == tenant_a_id
+        assert receipts == []
         assert {item.id for item in cases} == {case_a.id}
         assert {item.id for item in events} == {event_a.id}
         assert {item.case_id for item in audits} == {case_a.id}
@@ -154,6 +157,21 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         assert stored_event.event_time is not None
         assert stored_event.provenance_verified is True
         assert stored_event.source_record_id == f"source-record-{suffix}"
+
+    # Consumer receipts are also protected by database-enforced tenant RLS.
+    with tenant_session(sessions, tenant_a_id) as session:
+        session.add(
+            ConsumedEventReceipt(
+                tenant_id=tenant_b_id,
+                consumer_name="rls-test",
+                event_id=f"cross-{suffix}",
+                event_type="transaction.scored",
+                payload_hash="f" * 64,
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.flush()
+        session.rollback()
 
     # A tenant-A transaction must not be able to write a tenant-B case.
     with tenant_session(sessions, tenant_a_id) as session:
@@ -192,8 +210,10 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         events = session.scalars(select(TransactionEvent)).all()
         audits = session.scalars(select(AuditEvent)).all()
         outbox = session.scalars(select(OutboxEvent)).all()
+        receipts = session.scalars(select(ConsumedEventReceipt)).all()
         assert len(outbox) == 1
         assert outbox[0].tenant_id == tenant_b_id
+        assert receipts == []
         assert {item.id for item in cases} == {case_b.id}
         assert {item.id for item in events} == {event_b.id}
         assert {item.case_id for item in audits} == {case_b.id}
