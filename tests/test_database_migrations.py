@@ -182,6 +182,16 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
                 text("SELECT version_num FROM alembic_version")
             ).scalar_one()
             assert revision == CURRENT_SCHEMA_REVISION
+            trigger_names = {
+                row[0]
+                for row in connection.execute(
+                    text("SELECT name FROM sqlite_master WHERE type='trigger'")
+                ).all()
+            }
+            assert {
+                "fraudlens_governance_bootstrap_metrics_guard",
+                "fraudlens_governance_rollback_insert_guard",
+            }.issubset(trigger_names)
             tenant_slug = connection.execute(
                 text("SELECT slug FROM tenants WHERE id = 1")
             ).scalar_one()

@@ -213,6 +213,15 @@ def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path
         actor_user_id=admin_id,
         rationale="Promote the first independently approved model to the testing environment.",
     )
+    with pytest.raises(ModelRegistryConflictError, match="current deployment"):
+        deploy_approved_model(
+            sessions,
+            candidate_a["model_version"],
+            environment="development",
+            actor_user_id=admin_id,
+            rationale="Cross-environment rollback must not reuse another environment's history.",
+            action="ROLLBACK",
+        )
     start_model_shadow(
         sessions,
         candidate_b["model_version"],
@@ -486,6 +495,62 @@ def test_database_prevents_unlogged_model_state_and_deployment_changes(tmp_path)
     with sessions() as session:
         model = session.get(ModelVersion, candidate_a["model_version"])
         model.artifact_sha256 = "f" * 64
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+    invalid_bootstrap = "9" * 64
+    with sessions() as session:
+        session.add(
+            ModelVersion(
+                model_version=invalid_bootstrap,
+                artifact_sha256="8" * 64,
+                manifest_sha256="7" * 64,
+                artifact_relative_path=f"registry/{invalid_bootstrap}/model_bundle.joblib",
+                artifact_size_bytes=1024,
+                training_run_id="invalid-bootstrap-metrics",
+                dataset_sha256="6" * 64,
+                feature_schema_version="invalid-bootstrap-v1",
+                champion_model="baseline",
+                test_metrics={},
+                status="CANDIDATE",
+                registered_by_user_id=engineer_id,
+                registration_reason="Negative control for missing signed held-out metrics.",
+            )
+        )
+        session.commit()
+    approve_model_version(
+        sessions,
+        invalid_bootstrap,
+        actor_user_id=admin_id,
+        rationale="Approval does not waive the signed held-out bootstrap metrics requirement.",
+    )
+    with sessions() as session:
+        _append_event(
+            session,
+            action="BOOTSTRAP",
+            model_version_id=invalid_bootstrap,
+            actor_user_id=admin_id,
+            rationale="Direct SQL-style bootstrap attempt with no held-out metrics.",
+            environment="development",
+            previous_model_version_id=None,
+            new_model_version_id=invalid_bootstrap,
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+    with sessions() as session:
+        _append_event(
+            session,
+            action="ROLLBACK",
+            model_version_id=candidate_a["model_version"],
+            actor_user_id=admin_id,
+            rationale="Direct rollback without a current predecessor must be rejected.",
+            environment="testing",
+            previous_model_version_id=None,
+            new_model_version_id=candidate_a["model_version"],
+        )
         with pytest.raises(IntegrityError):
             session.commit()
         session.rollback()

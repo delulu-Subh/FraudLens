@@ -37,7 +37,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0010_promotion_evidence_gate"
+CURRENT_SCHEMA_REVISION = "0011_bootstrap_rollback_guards"
 
 
 logger = logging.getLogger(__name__)

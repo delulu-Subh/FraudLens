@@ -696,14 +696,21 @@ def deploy_approved_model(
                 raise ModelRegistryError("The promotion rationale must be 450 characters or fewer.")
 
         if action == "ROLLBACK":
+            if previous is None:
+                raise ModelRegistryConflictError(
+                    "Rollback requires a current deployment in the target environment."
+                )
             previously_deployed = session.scalar(
                 select(ModelGovernanceEvent.id).where(
                     ModelGovernanceEvent.new_model_version_id == model_version,
+                    ModelGovernanceEvent.environment == environment,
                     ModelGovernanceEvent.action.in_(("BOOTSTRAP", "PROMOTE", "ROLLBACK")),
                 ).limit(1)
             )
             if previously_deployed is None:
-                raise ModelRegistryConflictError("Rollback target has no prior deployment history.")
+                raise ModelRegistryConflictError(
+                    "Rollback target has no prior deployment history in the target environment."
+                )
 
         shadow_assignment = session.get(
             ModelShadowAssignment,

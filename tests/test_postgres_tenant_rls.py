@@ -224,7 +224,11 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
 
     from sqlalchemy.exc import DBAPIError
 
-    from fraudlens.model_registry import approve_model_version, deploy_approved_model
+    from fraudlens.model_registry import (
+        _append_event,
+        approve_model_version,
+        deploy_approved_model,
+    )
     from fraudlens.security import create_local_user
     from fraudlens.storage import ModelDeployment, ModelVersion, User
 
@@ -326,6 +330,47 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
         rationale="PostgreSQL integration approval uses the audited governance service.",
     )
 
+    bad_metrics_version = f"{uuid4().hex}{uuid4().hex}"
+    with sessions() as session:
+        session.add(
+            ModelVersion(
+                model_version=bad_metrics_version,
+                artifact_sha256=bad_metrics_version,
+                manifest_sha256="f" * 64,
+                artifact_relative_path=f"registry/{bad_metrics_version}/model_bundle.joblib",
+                artifact_size_bytes=1024,
+                training_run_id=f"run-{suffix}-bad",
+                dataset_sha256="e" * 64,
+                feature_schema_version="postgres-test-v1",
+                champion_model="test_model",
+                test_metrics={},
+                status="CANDIDATE",
+                registered_by_user_id=engineer_id,
+                registration_reason="PostgreSQL negative control missing held-out bootstrap metrics.",
+            )
+        )
+        session.commit()
+    approve_model_version(
+        sessions,
+        bad_metrics_version,
+        actor_user_id=admin_id,
+        rationale="Approval must not bypass the signed held-out bootstrap metric requirement.",
+    )
+    with sessions() as session:
+        _append_event(
+            session,
+            action="BOOTSTRAP",
+            model_version_id=bad_metrics_version,
+            actor_user_id=admin_id,
+            rationale="Direct bootstrap attempt without signed held-out metrics.",
+            environment=f"bad-{suffix}",
+            previous_model_version_id=None,
+            new_model_version_id=bad_metrics_version,
+        )
+        with pytest.raises(DBAPIError):
+            session.commit()
+        session.rollback()
+
     with sessions() as session:
         session.add(
             ModelDeployment(
@@ -356,6 +401,21 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
         actor_user_id=admin_id,
         rationale="Deploy the approved model through the audited PostgreSQL service path.",
     )
+
+    with sessions() as session:
+        _append_event(
+            session,
+            action="ROLLBACK",
+            model_version_id=candidate_a,
+            actor_user_id=admin_id,
+            rationale="Direct rollback attempt omits the active predecessor.",
+            environment=environment,
+            previous_model_version_id=None,
+            new_model_version_id=candidate_a,
+        )
+        with pytest.raises(DBAPIError):
+            session.commit()
+        session.rollback()
 
     with sessions() as session:
         deployment = session.get(ModelDeployment, environment)
