@@ -28,6 +28,12 @@ class FakeResponse:
     def raise_for_status(self):
         return None
 
+    def iter_content(self, chunk_size):
+        yield self.content
+
+    def close(self):
+        return None
+
 
 def _signed_provider(tmp_path: Path, *, mutate=None, signed_at=None):
     private_key = Ed25519PrivateKey.generate()
@@ -112,6 +118,7 @@ def test_signed_issuer_adapter_verifies_signature_mtls_and_returns_lineage(tmp_p
     assert kwargs["cert"][0].endswith("client.crt")
     assert kwargs["verify"].endswith("issuer-ca.pem")
     assert kwargs["timeout"] == (3.0, 4.0)
+    assert kwargs["stream"] is True
 
 
 @pytest.mark.parametrize(
