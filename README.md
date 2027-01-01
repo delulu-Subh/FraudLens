@@ -402,6 +402,8 @@ fraudlens/
 └── tests/
 ```
 
+Container security is now part of CI: the production image is built, a CycloneDX SBOM is generated and Trivy scans HIGH/CRITICAL findings. The current Debian 13.8 image scan reports 17 distinct HIGH CVEs with no fixed versions listed, so the container release gate remains blocked; see [docs/CONTAINER_SECURITY.md](docs/CONTAINER_SECURITY.md). Python dependency audit success does not clear operating-system package findings.
+
 ## 13. What is not implemented yet
 
 This codebase includes a local near-real-time simulation and reusable production-integration primitives, not a production payment-control platform. The next milestones are listed in [`docs/ROADMAP.md`](docs/ROADMAP.md). Remaining gaps include a live issuer/processor sandbox integration, a domain-specific webhook receiver and downstream case-management handler, externally immutable audit storage, durable shared artifact storage and key-rotation procedures, production webhook receiver/on-call provisioning, broker failover, governed feedback retraining, multi-year/entity-aware evaluation, tenant-specific model routing, load/latency/chaos validation and an independent penetration test. PostgreSQL 16 CI exercises Alembic with separate migration/runtime roles, tenant RLS, a pg_dump/pg_restore round-trip and tenant isolation after restore. This is not a substitute for deployment-specific review, backup retention/failover testing or an independent security assessment.
