@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import time
 from datetime import UTC, datetime, timedelta
@@ -191,7 +192,7 @@ def _broker_metrics(broker_url: str | None) -> dict:
             try:
                 client.close()
             except Exception:
-                current_app.logger.debug("Redis diagnostics client close failed.")
+                logging.getLogger(__name__).debug("Redis diagnostics client close failed.")
 
 
 def create_app(settings: Settings | None = None, feature_provider=None) -> Flask:
