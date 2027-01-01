@@ -22,6 +22,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Index,
     String,
     Text,
     UniqueConstraint,
@@ -35,7 +36,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0006_stream_consumer_receipts"
+CURRENT_SCHEMA_REVISION = "0007_outbox_backpressure_index"
 
 
 class Base(DeclarativeBase):
@@ -238,6 +239,9 @@ class OutboxEvent(Base):
     """Durable notification committed atomically with the scored transaction."""
 
     __tablename__ = "outbox_events"
+    __table_args__ = (
+        Index("ix_outbox_tenant_status_available", "tenant_id", "status", "available_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
