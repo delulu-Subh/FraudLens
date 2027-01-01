@@ -143,6 +143,7 @@ The issuer contract is application-defined. A bank/processor must explicitly imp
 - GET /api/stream — signed-in user's tenant SSE stream in development/testing; production returns `503 STREAM_TRANSPORT_DISABLED` and the dashboard polls the tenant event feed every five seconds.
 - GET /api/models/monitoring/delayed-label-drift — platform-model-governance-only, tenant-scoped matured-label monitoring over complete, non-overlapping UTC cohorts; accepts bounded cohort_count, cohort_days and maturation_hours query parameters.
 - GET /api/models/monitoring/runs?limit=20 — recent tenant-scoped immutable monitoring snapshots and report digests.
+- GET /api/models/monitoring/runs/{run_id} — retrieve one tenant-scoped snapshot and verify its canonical SHA-256 digest; returns HTTP 409 if integrity does not match.
 - GET /api/models/monitoring/alerts?status=OPEN&limit=100 — tenant-scoped active or historical incidents.
 - GET /api/models/monitoring/alerts/{id}/events — append-only lifecycle history for one tenant alert.
 - POST /api/models/monitoring/alerts/{id}/acknowledge — platform model-governance operator acknowledgement with a 20–500 character rationale.
@@ -189,10 +190,11 @@ For a controlled subset, repeat `--tenant-id`:
 fraudlens monitor-label-drift --tenant-id 12 --tenant-id 18 --output reports/matured_label_drift.json
 ```
 
-The all-tenant command writes one JSON file per tenant using a `.tenant-{id}` suffix. Reports are stored in the database before webhook delivery is attempted. The scheduler should prevent overlapping invocations and should alert on non-zero exits or a missing run record. A daily schedule is a reasonable initial operating cadence; tune it to label maturity and the deployment's monitoring policy. Example Linux cron entry (the process environment must already contain the secret values):
+The all-tenant command writes one JSON file per tenant using a `.tenant-{id}` suffix. Reports are stored in the database before webhook delivery is attempted. The scheduler should prevent overlapping invocations and should alert on non-zero exits or a missing run record. A daily schedule is a reasonable initial operating cadence; tune it to label maturity and the deployment's monitoring policy. Schedule evaluation daily and retry dispatch separately every five minutes. This prevents short backoff windows from being stretched to the next daily evaluation. Example Linux cron entries (the process environment must already contain the secret values):
 
 ```cron
 15 2 * * * cd /opt/fraudlens && /opt/fraudlens/.venv/bin/fraudlens monitor-label-drift --all-active-tenants --output /var/lib/fraudlens/reports/matured_label_drift.json >> /var/log/fraudlens-monitoring.log 2>&1
+*/5 * * * * cd /opt/fraudlens && /opt/fraudlens/.venv/bin/fraudlens dispatch-monitoring-notifications --all-active-tenants --batch-size 25 >> /var/log/fraudlens-notification-dispatch.log 2>&1
 ```
 
 Configure the same command as a dedicated Cron Job on the hosting platform when using managed application services. Do not expose the database to a public runner merely to enable scheduling; run inside the private network or use a private connector.
