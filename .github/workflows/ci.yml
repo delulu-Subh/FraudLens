@@ -129,7 +129,7 @@ jobs:
         run: docker build --pull --tag fraudlens:ci .
       - name: Smoke-test minimal runtime dependencies and non-root identity
         run: |
-          docker run --rm --entrypoint /usr/bin/python fraudlens:ci -c \
+          docker run --rm --entrypoint /app/.venv/bin/python fraudlens:ci -c \
             "import os, numpy, pandas, scipy, sklearn, sqlalchemy, alembic, cryptography, psycopg, flask, authlib, gunicorn, fraudlens.monitoring_receiver; assert os.geteuid() != 0, 'container must run as non-root'; print('runtime imports and non-root identity passed')"
       - name: Generate CycloneDX SBOM
         run: |
