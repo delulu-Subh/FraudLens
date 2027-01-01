@@ -21,6 +21,23 @@ class StreamEventHandler(Protocol):
     def handle_event(self, session, event: dict[str, Any]) -> None: ...
 
 
+class ConsoleEventHandler:
+    """Development-only sink that logs metadata without transaction payloads."""
+
+    def handle_event(self, session, event: dict[str, Any]) -> None:
+        print(
+            json.dumps(
+                {
+                    "event_id": event["event_id"],
+                    "tenant_id": event["tenant_id"],
+                    "event_type": event["event_type"],
+                    "disposition": "observed",
+                },
+                sort_keys=True,
+            )
+        )
+
+
 class ConsumerEventError(ValueError):
     """Raised when a Redis Stream event violates the consumer contract."""
 
