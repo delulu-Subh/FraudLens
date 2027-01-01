@@ -14,6 +14,7 @@ from fraudlens.storage import (
     OutboxEvent,
     ProducerCredential,
     TransactionEvent,
+    TransactionLabelEvent,
     create_producer_credential,
     create_tenant,
     revoke_producer_credential,
@@ -606,3 +607,68 @@ def test_operations_summary_warns_when_pending_age_metrics_are_unavailable(
     summary = response.get_json()
     assert summary["status"] == "degraded"
     assert "CONSUMER_PENDING_AGE_UNAVAILABLE" in summary["alerts"]
+
+
+def test_final_outcome_requires_senior_reviewer_and_records_label_revisions(tmp_path: Path):
+    from fraudlens.security import create_local_user
+
+    app = make_test_app(tmp_path)
+    sessions = app.extensions["fraudlens_session_factory"]
+    producer = app.extensions["test_producer"]["token"]
+    client = app.test_client()
+
+    scored = post_as_producer(client, producer, envelope("final-label-review-001", amount=92.0))
+    assert scored.status_code == 201
+    case_id = scored.get_json()["case_id"]
+    assert case_id is not None
+
+    sign_in(client)
+    blocked = client.post(
+        f"/cases/{case_id}/review",
+        data={
+            "status": "CONFIRMED_FRAUD",
+            "notes": "Issuer evidence supports the final fraud classification.",
+        },
+    )
+    assert blocked.status_code == 302
+    with sessions() as session:
+        assert session.scalar(select(func.count(TransactionLabelEvent.id))) == 0
+
+    create_local_user(
+        sessions,
+        username="senior-reviewer",
+        password="senior-reviewer-strong-password",
+        role="senior_investigator",
+    )
+    reviewer = app.test_client()
+    sign_in(
+        reviewer,
+        username="senior-reviewer",
+        password="senior-reviewer-strong-password",
+    )
+    confirmed = reviewer.post(
+        f"/cases/{case_id}/review",
+        data={
+            "status": "CONFIRMED_FRAUD",
+            "notes": "Issuer response and investigator evidence support confirmed fraud.",
+        },
+    )
+    assert confirmed.status_code == 302
+    corrected = reviewer.post(
+        f"/cases/{case_id}/review",
+        data={
+            "status": "FALSE_POSITIVE",
+            "notes": "New settlement evidence corrected the earlier fraud adjudication.",
+        },
+    )
+    assert corrected.status_code == 302
+
+    with sessions() as session:
+        rows = session.scalars(
+            select(TransactionLabelEvent).order_by(TransactionLabelEvent.revision.asc())
+        ).all()
+        assert [row.label_code for row in rows] == ["CONFIRMED_FRAUD", "FALSE_POSITIVE"]
+        assert [row.revision for row in rows] == [1, 2]
+        assert rows[0].label is True
+        assert rows[1].label is False
+        assert rows[0].tenant_id == rows[1].tenant_id
