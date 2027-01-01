@@ -957,6 +957,128 @@ def _install_audit_guards(engine) -> None:
             BEGIN SELECT RAISE(ABORT, 'model deployment changes require an exact matching governance event'); END
             """,
         ])
+        statements.extend([
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_runs_no_update
+            BEFORE UPDATE ON model_monitoring_runs
+            BEGIN SELECT RAISE(ABORT, 'model_monitoring_runs are immutable snapshots'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_runs_no_delete
+            BEFORE DELETE ON model_monitoring_runs
+            BEGIN SELECT RAISE(ABORT, 'model_monitoring_runs are immutable snapshots'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_alert_events_insert_guard
+            BEFORE INSERT ON model_monitoring_alert_events
+            WHEN NOT EXISTS (
+                SELECT 1 FROM model_monitoring_alerts a
+                WHERE a.id = NEW.alert_id AND a.tenant_id = NEW.tenant_id
+            )
+             OR (NEW.run_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM model_monitoring_runs r
+                WHERE r.id = NEW.run_id AND r.tenant_id = NEW.tenant_id
+            ))
+             OR (NEW.action IN ('ACKNOWLEDGED', 'RESOLVED') AND (
+                NEW.actor_user_id IS NULL
+                OR NEW.run_id IS NOT NULL
+                OR NEW.rationale IS NULL
+                OR length(trim(NEW.rationale)) < 20
+                OR NOT EXISTS (
+                    SELECT 1 FROM users u
+                    WHERE u.id = NEW.actor_user_id
+                      AND u.role IN ('platform_ml_engineer', 'platform_security_admin')
+                )
+            ))
+             OR (NEW.action IN ('OPENED', 'REPEATED') AND (
+                NEW.actor_user_id IS NOT NULL OR NEW.run_id IS NULL
+             ))
+             OR NEW.action NOT IN ('OPENED', 'REPEATED', 'ACKNOWLEDGED', 'RESOLVED')
+            BEGIN SELECT RAISE(ABORT, 'monitoring alert event has invalid tenant, actor or lifecycle evidence'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_alert_events_no_update
+            BEFORE UPDATE ON model_monitoring_alert_events
+            BEGIN SELECT RAISE(ABORT, 'model_monitoring_alert_events are append-only'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_alert_events_no_delete
+            BEFORE DELETE ON model_monitoring_alert_events
+            BEGIN SELECT RAISE(ABORT, 'model_monitoring_alert_events are append-only'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_alert_update_guard
+            BEFORE UPDATE ON model_monitoring_alerts
+            WHEN NEW.id IS NOT OLD.id
+             OR NEW.tenant_id IS NOT OLD.tenant_id
+             OR NEW.environment IS NOT OLD.environment
+             OR NEW.champion_model_version_id IS NOT OLD.champion_model_version_id
+             OR NEW.alert_code IS NOT OLD.alert_code
+             OR NEW.severity IS NOT OLD.severity
+             OR NEW.first_seen_at IS NOT OLD.first_seen_at
+             OR (
+                NEW.status IS NOT OLD.status
+                AND NOT (
+                    OLD.status = 'OPEN' AND NEW.status = 'ACKNOWLEDGED'
+                    AND NEW.acknowledged_by_user_id IS NOT NULL
+                    AND NEW.acknowledged_at IS NOT NULL
+                    AND NEW.acknowledgement_rationale IS NOT NULL
+                    AND EXISTS (
+                        SELECT 1 FROM model_monitoring_alert_events e
+                        WHERE e.alert_id = OLD.id AND e.tenant_id = OLD.tenant_id
+                          AND e.action = 'ACKNOWLEDGED'
+                          AND e.actor_user_id = NEW.acknowledged_by_user_id
+                          AND e.rationale = NEW.acknowledgement_rationale
+                    )
+                )
+                AND NOT (
+                    OLD.status = 'ACKNOWLEDGED' AND NEW.status = 'RESOLVED'
+                    AND NEW.resolved_by_user_id IS NOT NULL
+                    AND NEW.resolved_at IS NOT NULL
+                    AND NEW.resolution_rationale IS NOT NULL
+                    AND EXISTS (
+                        SELECT 1 FROM model_monitoring_alert_events e
+                        WHERE e.alert_id = OLD.id AND e.tenant_id = OLD.tenant_id
+                          AND e.action = 'RESOLVED'
+                          AND e.actor_user_id = NEW.resolved_by_user_id
+                          AND e.rationale = NEW.resolution_rationale
+                    )
+                )
+             )
+             OR (
+                NEW.status IS OLD.status
+                AND (
+                    NEW.acknowledged_by_user_id IS NOT OLD.acknowledged_by_user_id
+                    OR NEW.acknowledged_at IS NOT OLD.acknowledged_at
+                    OR NEW.acknowledgement_rationale IS NOT OLD.acknowledgement_rationale
+                    OR NEW.resolved_by_user_id IS NOT OLD.resolved_by_user_id
+                    OR NEW.resolved_at IS NOT OLD.resolved_at
+                    OR NEW.resolution_rationale IS NOT OLD.resolution_rationale
+                )
+             )
+             OR NEW.status NOT IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED')
+             OR NEW.occurrence_count < OLD.occurrence_count
+             OR NEW.last_seen_at < OLD.last_seen_at
+            BEGIN SELECT RAISE(ABORT, 'monitoring alert changes require an audited lifecycle transition'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_notifications_identity_guard
+            BEFORE UPDATE ON model_monitoring_notifications
+            WHEN NEW.id IS NOT OLD.id
+             OR NEW.tenant_id IS NOT OLD.tenant_id
+             OR NEW.alert_id IS NOT OLD.alert_id
+             OR NEW.run_id IS NOT OLD.run_id
+             OR NEW.payload IS NOT OLD.payload
+             OR NEW.created_at IS NOT OLD.created_at
+             OR NEW.status NOT IN ('PENDING', 'PROCESSING', 'SENT', 'DEAD')
+            BEGIN SELECT RAISE(ABORT, 'monitoring notification identity is immutable'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_notifications_no_delete
+            BEFORE DELETE ON model_monitoring_notifications
+            BEGIN SELECT RAISE(ABORT, 'monitoring notification delivery history cannot be deleted'); END
+            """,
+        ])
         with engine.begin() as connection:
             for statement in statements:
                 connection.execute(text(statement))
