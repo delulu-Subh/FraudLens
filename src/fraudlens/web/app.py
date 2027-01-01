@@ -55,6 +55,7 @@ from fraudlens.model_registry import (
     list_active_model_shadows,
     list_governance_events,
     list_model_versions,
+    record_model_promotion_evidence,
     register_signed_model_bundle,
     reject_model_version,
     resolve_model_artifact_path,
@@ -867,6 +868,32 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify(result)
+
+    @app.post("/api/models/<model_version>/evaluation/evidence")
+    @login_required
+    @require_roles("platform_ml_engineer")
+    @limiter.limit("5 per hour")
+    def model_evaluation_evidence(model_version: str):
+        body = request.get_json(silent=True) or {}
+        try:
+            result = record_model_promotion_evidence(
+                session_factory,
+                model_version,
+                environment=cfg.environment,
+                actor_user_id=current_user.id,
+                rationale=body.get("rationale", ""),
+                window_days=int(body.get("window_days", 90)),
+                maturation_hours=int(body.get("maturation_hours", 24)),
+            )
+        except ModelRegistryPermissionError as exc:
+            return jsonify({"error": str(exc)}), 403
+        except ModelRegistryNotFoundError as exc:
+            return jsonify({"error": str(exc)}), 404
+        except ModelRegistryConflictError as exc:
+            return jsonify({"error": str(exc)}), 409
+        except (ModelRegistryError, ValueError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(result), 201
 
     @app.get("/api/ops/summary")
     @login_required

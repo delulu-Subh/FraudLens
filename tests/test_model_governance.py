@@ -374,6 +374,11 @@ def test_registry_api_requires_independent_admin_approval_and_serves_promoted_bu
         content_type="multipart/form-data",
     )
     assert denied_registration.status_code == 403
+    denied_evidence = tenant_engineer.post(
+        f"/api/models/{'0' * 64}/evaluation/evidence",
+        json={"rationale": "Tenant ML engineers cannot record global model promotion evidence."},
+    )
+    assert denied_evidence.status_code == 403
 
     registered = client.post(
         "/api/models/register",
@@ -411,6 +416,11 @@ def test_registry_api_requires_independent_admin_approval_and_serves_promoted_bu
         json={"rationale": "Independent administrator review approved this signed model."},
     )
     assert approval.status_code == 200
+    missing_champion_evidence = client.post(
+        f"/api/models/{model_version}/evaluation/evidence",
+        json={"rationale": "A shadow evidence record requires an existing active champion."},
+    )
+    assert missing_champion_evidence.status_code == 409
     promotion = admin.post(
         f"/api/models/{model_version}/promote",
         json={"rationale": "Deploy the approved model after test environment verification."},
@@ -426,7 +436,7 @@ def test_registry_api_requires_independent_admin_approval_and_serves_promoted_bu
     assert payload["deployment"]["model_version"] == model_version
     assert payload["governance_chain"]["valid"] is True
     assert [item["action"] for item in payload["recent_events"]] == [
-        "PROMOTE", "APPROVE", "REGISTER"
+        "BOOTSTRAP", "APPROVE", "REGISTER"
     ]
 
 
