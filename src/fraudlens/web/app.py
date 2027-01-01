@@ -66,6 +66,7 @@ from fraudlens.storage import (
     create_cases,
     init_database,
     issue_producer_access_token,
+    revoke_producer_access_token,
     record_realtime_transaction,
     tenant_session,
 )
@@ -496,6 +497,41 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             return response
         response = jsonify(token)
         response.status_code = 200
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        return response
+
+    @app.post("/oauth/revoke")
+    @csrf.exempt
+    @limiter.limit("20 per minute")
+    def oauth_revoke():
+        """RFC 7009-style client-authenticated access-token revocation."""
+        if request.mimetype != "application/x-www-form-urlencoded":
+            return jsonify({"error": "unsupported_media_type"}), 415
+        authorization = request.authorization
+        if authorization is None or (authorization.type or "").lower() != "basic":
+            response = jsonify({"error": "invalid_client"})
+            response.status_code = 401
+            response.headers["WWW-Authenticate"] = 'Basic realm="FraudLens OAuth2"'
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        client_id = authorization.username or ""
+        client_secret = authorization.password or ""
+        session_factory = app.extensions["fraudlens_session_factory"]
+        if authenticate_producer_client(session_factory, client_id, client_secret) is None:
+            response = jsonify({"error": "invalid_client"})
+            response.status_code = 401
+            response.headers["WWW-Authenticate"] = 'Basic realm="FraudLens OAuth2"'
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        revoke_producer_access_token(
+            session_factory,
+            client_id=client_id,
+            client_secret=client_secret,
+            access_token=request.form.get("token", ""),
+        )
+        # RFC 7009 returns success for unknown tokens to avoid disclosing token state.
+        response = Response(status=200)
         response.headers["Cache-Control"] = "no-store"
         response.headers["Pragma"] = "no-cache"
         return response
