@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import UTC, datetime
 import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
 import numpy as np
 import pandas as pd
-
 
 def build_simulated_transaction(bundle: dict, *, anomaly: bool, rng: np.random.Generator, sequence: int) -> dict[str, Any]:
     features = list(bundle["feature_columns"])

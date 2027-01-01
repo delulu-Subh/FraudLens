@@ -31,6 +31,11 @@ from werkzeug.security import check_password_hash
 
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.explain import explain_with_shap
+from fraudlens.feature_provider import (
+    DevelopmentFeatureVectorProvider,
+    FeatureProviderError,
+    load_feature_provider,
+)
 from fraudlens.realtime import (
     TransactionValidationError,
     score_transaction,
@@ -59,11 +64,6 @@ from fraudlens.storage import (
     init_database,
     record_realtime_transaction,
     tenant_session,
-)
-from fraudlens.feature_provider import (
-    DevelopmentFeatureVectorProvider,
-    FeatureProviderError,
-    load_feature_provider,
 )
 
 ALLOWED_STATUSES = {"NEW", "IN_REVIEW", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "ESCALATED"}

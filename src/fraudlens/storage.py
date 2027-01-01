@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-from contextlib import contextmanager
 import json
 import math
-import hashlib
 import secrets
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,7 +21,6 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
-    Index,
     String,
     Text,
     create_engine,
@@ -34,7 +32,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
-
 
 class Base(DeclarativeBase):
     pass
