@@ -501,11 +501,14 @@ def authenticate_producer_client(session_factory, client_id: str, client_secret:
         producer = session.scalar(
             select(ProducerCredential).where(ProducerCredential.public_id == client_id)
         )
+        producer_expiry = producer.expires_at if producer is not None else None
+        if producer_expiry is not None and producer_expiry.tzinfo is None:
+            producer_expiry = producer_expiry.replace(tzinfo=UTC)
         if (
             producer is None
             or not producer.active
             or producer.revoked_at is not None
-            or (producer.expires_at is not None and producer.expires_at <= now)
+            or (producer_expiry is not None and producer_expiry <= now)
             or not hmac.compare_digest(producer.token_hash, digest)
         ):
             return None
