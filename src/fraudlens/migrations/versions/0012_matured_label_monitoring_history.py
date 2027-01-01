@@ -357,6 +357,23 @@ def upgrade() -> None:
             BEFORE DELETE ON model_monitoring_notifications
             FOR EACH ROW EXECUTE FUNCTION fraudlens_monitoring_immutable_rows();
         """))
+        tenant_predicate = "tenant_id = NULLIF(current_setting('fraudlens.tenant_id', true), '')::integer"
+        monitoring_tables = (
+            "model_monitoring_runs",
+            "model_monitoring_alerts",
+            "model_monitoring_alert_events",
+            "model_monitoring_notifications",
+        )
+        for table in monitoring_tables:
+            connection.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+            connection.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+            connection.execute(text(f"DROP POLICY IF EXISTS fraudlens_tenant_scope ON {table}"))
+            connection.execute(
+                text(
+                    f"CREATE POLICY fraudlens_tenant_scope ON {table} "
+                    f"USING ({tenant_predicate}) WITH CHECK ({tenant_predicate})"
+                )
+            )
     elif connection.dialect.name == "sqlite":
         connection.execute(text("""
             CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_runs_no_update
