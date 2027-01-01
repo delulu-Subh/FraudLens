@@ -221,6 +221,45 @@ Notifications use a tenant-scoped outbox. Delivery claims have leases; failures 
 
 The webhook adapter does not provision an external receiver, create an on-call rotation, or guarantee that a human responds. Those deployment and operational controls require explicit setup and verification. Alert thresholds remain initial heuristics and require model-risk validation before they are used as operational control limits.
 
+### Reference durable receiver service
+
+The repository now includes a separately deployable reference receiver at `fraudlens.monitoring_receiver`. It implements the receiver contract above: a five-minute timestamp window, HMAC-SHA256 verification over the exact raw request body, constant-time signature comparison, duplicate-JSON-key rejection, a 256 KiB body limit and durable idempotency receipts. It supports SQLite for local demonstrations and PostgreSQL for a separate service deployment.
+
+The receiver exposes:
+
+- `POST /webhooks/fraudlens/monitoring` — accept a signed monitoring notification.
+- `GET /health/live` — process liveness.
+- `GET /health/ready` — database and receipt-table readiness.
+
+A new delivery returns HTTP 202 only after its receipt has committed. An exact replay with the same idempotency key and payload returns HTTP 200 without inserting another receipt. Reusing a key with a different payload returns HTTP 409. Invalid/stale signatures are rejected, and the receiver does not log raw notification bodies or signing secrets.
+
+For a local-only demonstration, use a separate SQLite file and the same random signing secret as the sender:
+
+~~~powershell
+$env:FRAUDLENS_MONITORING_RECEIVER_DATABASE_URL = "sqlite:///monitoring_receiver.sqlite"
+$env:FRAUDLENS_MONITORING_RECEIVER_SECRET = "<same-32-plus-random-characters-as-sender>"
+fraudlens-monitoring-receiver-init-db
+fraudlens-monitoring-receiver
+~~~
+
+The development server binds to 127.0.0.1 by default. It is not a production HTTPS server.
+
+For production, deploy the receiver as a separate service behind an HTTPS reverse proxy and use a dedicated PostgreSQL database. Run `fraudlens-monitoring-receiver-init-db` once with a migrator database URL, then switch `FRAUDLENS_MONITORING_RECEIVER_DATABASE_URL` to a DML-only runtime URL before starting Gunicorn:
+
+~~~text
+FRAUDLENS_MONITORING_RECEIVER_DATABASE_URL=postgresql+psycopg://receiver_runtime:<password>@db-host:5432/fraudlens_receiver
+FRAUDLENS_MONITORING_RECEIVER_SECRET=<same-32-plus-random-characters-as-sender>
+~~~
+
+~~~bash
+fraudlens-monitoring-receiver-init-db
+gunicorn --workers 2 --bind 0.0.0.0:$PORT 'fraudlens.monitoring_receiver:create_app()'
+~~~
+
+Configure the sender's `FRAUDLENS_MONITORING_WEBHOOK_URL` as `https://<receiver-host>/webhooks/fraudlens/monitoring`, and configure the same secret value in the sender's `FRAUDLENS_MONITORING_WEBHOOK_SECRET`. Keep the receiver's database private, restrict ingress to the sender's approved network path, enforce TLS at the reverse proxy, monitor readiness and database capacity, and define receipt retention/backup policy.
+
+This is a durable transport receipt service, not a full case-management or on-call integration. It does not execute incident side effects, create tickets, page responders or prove human acknowledgement. Those still require a domain-specific downstream worker, an idempotent side-effect ledger and an operational response process.
+
 
 Each producer has an independent OAuth client credential. The public ID and one-time client secret are stored/issued separately; only the SHA-256 secret digest is persisted. The request cannot choose its tenant. Transaction references are namespaced by tenant and producer. A repeated event ID from the same producer returns HTTP 409; the same external ID from another producer is a separate event. Producer rate limits use the authenticated producer ID.
 
