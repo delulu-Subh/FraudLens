@@ -297,6 +297,7 @@ class SignedIssuerRestFeatureProvider:
                 cert=self.client_certificate,
                 verify=self.ca_file,
                 timeout=(3.0, self.timeout_seconds),
+                allow_redirects=False,
                 stream=True,
             )
             response.raise_for_status()
