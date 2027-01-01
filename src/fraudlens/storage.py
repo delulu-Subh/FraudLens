@@ -35,7 +35,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0005_signed_source_lineage"
+CURRENT_SCHEMA_REVISION = "0006_stream_consumer_receipts"
 
 
 class Base(DeclarativeBase):
@@ -87,6 +87,30 @@ class ProducerAccessToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ConsumedEventReceipt(Base):
+    """Durable idempotency receipt for one Redis Stream consumer group."""
+
+    __tablename__ = "consumed_event_receipts"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "consumer_name",
+            "event_id",
+            name="uq_consumed_event_receipt",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    consumer_name: Mapped[str] = mapped_column(String(80))
+    event_id: Mapped[str] = mapped_column(String(36))
+    event_type: Mapped[str] = mapped_column(String(80))
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    processed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
 
 
 class User(Base):
