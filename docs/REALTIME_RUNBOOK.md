@@ -157,7 +157,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE fraudlens_migrator IN SCHEMA public
 
 The web process refuses runtime roles with SUPERUSER, BYPASSRLS, CREATEROLE, CREATEDB, public-schema CREATE, or ownership of cases, transaction_events or audit_events. Do not grant DELETE or DDL rights unless a separately reviewed application feature requires them.
 
-Alembic applies the tenant/event backfill and forced RLS policies before the web service starts. SQLite retains automatic schema setup for local development/tests; PostgreSQL never changes schema during app startup.
+Alembic applies the tenant/event backfill and forced RLS policies before the web service starts. For a legacy PostgreSQL installation whose existing FraudLens tables are owned by an old application role, a DBA must transfer the relevant FraudLens table, sequence and migration-function ownership to `fraudlens_migrator` (or temporarily grant it membership in the current owner role) before running the bootstrap migration; do not make the runtime role a member of the migration/owner role. Review ownership and grants explicitly rather than using broad `REASSIGN OWNED` on a shared database. SQLite retains automatic schema setup for local development/tests; PostgreSQL never changes schema during app startup.
 
 The PostgreSQL 16 CI job verifies migration under the migrator identity, tenant isolation under the restricted runtime identity, and a pg_dump/pg_restore round-trip followed by a second RLS test. Production backup retention, off-site protection, point-in-time recovery, restore RTO/RPO and failover still require environment-specific exercises.
 
