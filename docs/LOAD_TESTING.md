@@ -4,7 +4,7 @@ The repository includes a dependency-free concurrent HTTP load-test client. It r
 
 ## Run a local synthetic benchmark
 
-Start a local FraudLens instance with a trained development bundle, create a producer credential, and set the token only in the load-test terminal:
+Start a local FraudLens instance with a trained development bundle, create a producer credential, and set the development token only in the load-test terminal:
 
 ~~~powershell
 fraudlens serve --host 127.0.0.1 --port 5000
@@ -29,15 +29,27 @@ This example is abbreviated: add every required feature from your trained model 
 Run the harness:
 
 ~~~powershell
-$env:FRAUDLENS_PRODUCER_TOKEN = "<producer token>"
+$env:FRAUDLENS_PRODUCER_TOKEN = "<development producer token>"
 python scripts/load_test.py --base-url http://127.0.0.1:5000 --payload reports/loadtest-payload.json --requests 5000 --concurrency 50 --include-development-features --output reports/loadtest-results.json
 ~~~
 
 The development-feature flag is required for the local PCA-vector simulator. Never use it against production. The harness sends no facts field and omits any features in the payload by default. Without the flag, the server-side trusted feature provider must resolve features independently; this is the appropriate contract test for a separately configured issuer/processor sandbox adapter.
 
+## Measure a staging path using production OAuth2
+
+For a production-like staging service, do not set the long-lived producer client secret as a bearer token. The load harness can exchange it for a short-lived access token and refresh that token automatically as the run progresses:
+
+~~~powershell
+$env:FRAUDLENS_PRODUCER_CLIENT_ID = "<producer public ID>"
+$env:FRAUDLENS_PRODUCER_CLIENT_SECRET = "<one-time producer client secret>"
+python scripts/load_test.py --base-url https://fraudlens-staging.example --payload reports/loadtest-payload.json --requests 5000 --concurrency 50 --output reports/staging-loadtest.json
+~~~
+
+The harness calls POST /oauth/token using HTTP Basic authentication, the client_credentials grant and the transactions:write scope. Token responses are cached under a thread lock and refreshed before expiry. Client credentials are exchanged only over HTTPS; HTTP is permitted only for loopback local testing. Alternatively, provide an already-issued bearer token in FRAUDLENS_PRODUCER_ACCESS_TOKEN. Never set the client secret in FRAUDLENS_PRODUCER_TOKEN and never commit it to .env or source control.
+
 ## Measure a staging feature-provider path
 
-Use a dedicated staging tenant, a staging producer credential, a staging model bundle and synthetic upstream records. Configure the staging feature-provider adapter to map each generated transaction ID to a synthetic canonical transaction record. Run without --include-development-features so the client cannot supply the feature vector.
+Use a dedicated staging tenant, an OAuth2 producer client credential, a staging model bundle and synthetic upstream records. Configure the staging feature-provider adapter to map each generated transaction ID to a synthetic canonical transaction record. Run without --include-development-features so the client cannot supply the feature vector.
 
 Increase concurrency in controlled steps, for example 1, 5, 10, 25, 50 and 100. Repeat each run at least three times after a warm-up run and preserve the JSON reports. Record application version, model bundle/schema version, database instance size, Redis configuration, worker count, test duration, event volume and concurrency alongside every report.
 
