@@ -19,3 +19,39 @@ def test_backtest_cli_exposes_expanding_window_controls():
     assert args.folds == 4
     assert args.models == "logistic_regression,random_forest"
     assert args.min_train_fraction == 0.45
+
+
+
+def test_monitor_label_drift_cli_supports_scheduled_all_tenant_runs():
+    args = build_parser().parse_args(
+        [
+            "monitor-label-drift",
+            "--all-active-tenants",
+            "--cohort-count",
+            "8",
+            "--cohort-days",
+            "7",
+            "--dispatch-batch-size",
+            "40",
+        ]
+    )
+    assert args.command == "monitor-label-drift"
+    assert args.all_active_tenants is True
+    assert args.tenant_id is None
+    assert args.cohort_count == 8
+    assert args.cohort_days == 7
+    assert args.dispatch_batch_size == 40
+
+
+def test_monitor_label_drift_cli_accepts_multiple_explicit_tenants():
+    args = build_parser().parse_args(
+        [
+            "monitor-label-drift",
+            "--tenant-id",
+            "3",
+            "--tenant-id",
+            "8",
+        ]
+    )
+    assert args.all_active_tenants is False
+    assert args.tenant_id == [3, 8]
