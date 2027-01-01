@@ -19,9 +19,9 @@
   </div>
 
   <section class="metrics-grid metrics-grid-four monitoring-metrics" aria-label="Monitoring summary">
-    <article class="metric"><span>Open incidents</span><strong id="monitoring-open-count">—</strong><small>Awaiting operator acknowledgement</small></article>
-    <article class="metric"><span>Acknowledged</span><strong id="monitoring-ack-count">—</strong><small>Under operator investigation</small></article>
-    <article class="metric"><span>Resolved</span><strong id="monitoring-resolved-count">—</strong><small>Closed with recorded rationale</small></article>
+    <article class="metric"><span>Open incidents</span><strong id="monitoring-open-count">—</strong><small>Within latest 200 incidents</small></article>
+    <article class="metric"><span>Acknowledged</span><strong id="monitoring-ack-count">—</strong><small>Within latest 200 incidents</small></article>
+    <article class="metric"><span>Resolved</span><strong id="monitoring-resolved-count">—</strong><small>Within latest 200 incidents</small></article>
     <article class="metric"><span>Stored reports</span><strong id="monitoring-run-count">—</strong><small>Latest 100 tenant-scoped reports</small></article>
   </section>
 
@@ -132,7 +132,7 @@
         errorBox.textContent = message || "";
         errorBox.hidden = !message;
       };
-      const requestJson = async (url, options) => {
+      const requestJson = async (url, options, allowIntegrityMismatch) => {
         const config = Object.assign({
           credentials: "same-origin",
           cache: "no-store",
@@ -141,13 +141,13 @@
         config.headers = Object.assign({ "Accept": "application/json" }, config.headers || {});
         const response = await fetch(url, config);
         const payload = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(payload.error || ("Request failed with HTTP " + response.status));
+        if (!response.ok && !(allowIntegrityMismatch && response.status === 409 && payload.integrity_valid === false)) throw new Error(payload.error || ("Request failed with HTTP " + response.status));
         return payload;
       };
       const statePill = (value) => {
         const allowed = ["OPEN", "ACKNOWLEDGED", "RESOLVED", "OK", "ALERTS_PRESENT", "INSUFFICIENT_BASELINE_COHORTS", "INSUFFICIENT_LATEST_COHORT", "COHORT_TRUNCATED"];
         const state = allowed.includes(value) ? value : "UNKNOWN";
-        return node("span", "monitoring-state monitoring-state-" + state.toLowerCase(), cleanLabel(state));
+        return node("span", "monitoring-state monitoring-state-" + state.toLowerCase(), cleanLabel(value));
       };
       const countBy = (value) => alerts.filter((item) => item.status === value).length;
 
@@ -174,7 +174,8 @@
           incidentCell.appendChild(sub);
           row.appendChild(incidentCell);
           const severityCell = node("td");
-          severityCell.appendChild(node("span", "monitoring-severity monitoring-severity-" + String(alert.severity || "INFO").toLowerCase(), alert.severity || "INFO"));
+          const severity = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"].includes(alert.severity) ? alert.severity : "INFO";
+          severityCell.appendChild(node("span", "monitoring-severity monitoring-severity-" + severity.toLowerCase(), severity));
           row.appendChild(severityCell);
           const statusCell = node("td");
           statusCell.appendChild(statePill(alert.status));
@@ -279,11 +280,11 @@
       const renderReport = async (runId) => {
         selected.runId = runId;
         renderRuns();
-        const payload = await requestJson("/api/models/monitoring/runs/" + encodeURIComponent(runId));
+        const payload = await requestJson("/api/models/monitoring/runs/" + encodeURIComponent(runId), null, true);
         document.getElementById("monitoring-report-title").textContent = "Report " + payload.run_id;
         document.getElementById("monitoring-report-subtitle").textContent = "Evaluated " + date(payload.evaluated_at) + " · Environment " + payload.environment + " · SHA-256 " + payload.report_sha256;
         const integrity = document.getElementById("monitoring-report-integrity");
-        integrity.replaceChildren(statePill(payload.integrity_valid ? "OK" : "ALERTS_PRESENT"));
+        integrity.textContent = payload.integrity_valid ? "Digest verified" : "Digest mismatch";
         integrity.className = "pill " + (payload.integrity_valid ? "monitoring-integrity-valid" : "monitoring-integrity-invalid");
         document.getElementById("monitoring-report-content").textContent = JSON.stringify(payload.report || {}, null, 2);
         statusLine.textContent = payload.integrity_valid ? "Report loaded; stored SHA-256 digest verified." : "WARNING: report digest verification failed.";
@@ -355,7 +356,6 @@
           );
           selected.alert = result.alert;
           await refresh();
-          await renderAlertDetail(selected.alertId);
           statusLine.textContent = "Incident " + action + "d; operator rationale recorded.";
         } catch (error) {
           setError(error.message || "The incident transition failed.");
