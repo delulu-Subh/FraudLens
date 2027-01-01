@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import joblib
@@ -17,8 +19,10 @@ from fraudlens.model_registry import (
     ModelRegistryConflictError,
     ModelRegistryError,
     ModelRegistryPermissionError,
+    _append_event,
     approve_model_version,
     deploy_approved_model,
+    start_model_shadow,
     get_active_model_artifact,
     register_signed_model_bundle,
     resolve_model_artifact_path,
@@ -209,12 +213,45 @@ def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path
         actor_user_id=admin_id,
         rationale="Promote the first independently approved model to the testing environment.",
     )
+    start_model_shadow(
+        sessions,
+        candidate_b["model_version"],
+        environment="testing",
+        actor_user_id=admin_id,
+        rationale="Start the approved candidate in shadow mode before any deployment decision.",
+    )
+    evaluated_at = datetime.now(UTC)
+    evidence = {
+        "gate": "ELIGIBLE_FOR_HUMAN_REVIEW",
+        "cohort_sha256": "a" * 64,
+        "report_sha256": "b" * 64,
+        "labeled_count": 500,
+        "positive_count": 50,
+        "negative_count": 450,
+        "paired_coverage": 1.0,
+        "average_precision_delta": 0.02,
+        "brier_score_delta": -0.001,
+        "calibrated": True,
+        "evaluated_at": evaluated_at.isoformat(),
+        "expires_at": (evaluated_at + timedelta(days=14)).isoformat(),
+    }
+    with sessions() as session:
+        _append_event(
+            session,
+            action="EVIDENCE_RECORDED",
+            model_version_id=candidate_b["model_version"],
+            actor_user_id=engineer_id,
+            rationale=json.dumps(evidence, sort_keys=True, separators=(",", ":")),
+            environment="testing",
+            previous_model_version_id=candidate_a["model_version"],
+        )
+        session.commit()
     deploy_approved_model(
         sessions,
         candidate_b["model_version"],
         environment="testing",
         actor_user_id=admin_id,
-        rationale="Promote the second approved model after successful integration validation.",
+        rationale="Promote the challenger after independent review of its immutable evidence record.",
     )
     with pytest.raises(ModelRegistryConflictError, match="Rollback target"):
         deploy_approved_model(
@@ -241,7 +278,7 @@ def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path
     assert path.with_name(path.name + ".manifest.json").is_file()
     integrity = verify_model_governance_chain(sessions)
     assert integrity["valid"] is True
-    assert integrity["events_verified"] == 9
+    assert integrity["events_verified"] == 12
 
 
 def test_model_governance_event_history_is_append_only(tmp_path):
