@@ -4,7 +4,6 @@ import base64
 import hashlib
 from datetime import UTC, datetime, timedelta
 
-import pytest
 from sqlalchemy import select
 
 from fraudlens.security import (
@@ -152,3 +151,49 @@ def test_access_token_expiry_and_parent_revocation_are_enforced(tmp_path):
     assert authenticate_producer_access_token(sessions, refreshed) is not None
     revoke_producer_credential(sessions, client_id)
     assert authenticate_producer_access_token(sessions, refreshed) is None
+
+
+
+def test_production_ingestion_guard_rejects_legacy_client_secret_and_accepts_scoped_access_token():
+    from flask import Flask, g, jsonify
+
+    from fraudlens.security import require_producer
+
+    sessions = init_database("sqlite:///:memory:")
+    client_id, client_secret = __import__(
+        "fraudlens.storage", fromlist=["create_producer_credential"]
+    ).create_producer_credential(
+        sessions,
+        tenant_slug="default",
+        name="production OAuth guard producer",
+    )
+    token = __import__(
+        "fraudlens.storage", fromlist=["issue_producer_access_token"]
+    ).issue_producer_access_token(
+        sessions,
+        client_id=client_id,
+        client_secret=client_secret,
+        requested_scopes=["transactions:write"],
+    )["access_token"]
+
+    app = Flask(__name__)
+    app.config["FRAUDLENS_SETTINGS"] = Settings(environment="production")
+    app.extensions["fraudlens_session_factory"] = sessions
+
+    @require_producer
+    def protected():
+        return jsonify({"producer_id": g.producer["public_id"]})
+
+    with app.test_request_context(
+        "/api/transactions",
+        headers={"Authorization": f"Bearer {client_secret}"},
+    ):
+        rejected = protected()
+        assert rejected[1] == 401
+
+    with app.test_request_context(
+        "/api/transactions",
+        headers={"Authorization": f"Bearer {token}"},
+    ):
+        accepted = protected()
+        assert accepted[1] == 200
