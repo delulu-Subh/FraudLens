@@ -39,6 +39,14 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
     finally:
         engine.dispose()
 
+    command.upgrade(config, "0003_oidc_investigator_identity")
+    engine = create_engine(database_url)
+    try:
+        tables_at_0003 = set(inspect(engine).get_table_names())
+        assert "producer_access_tokens" not in tables_at_0003
+    finally:
+        engine.dispose()
+
     command.upgrade(config, "head")
     engine = create_engine(database_url)
     try:
@@ -56,6 +64,7 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             "audit_integrity",
             "audit_chain_head",
             "outbox_events",
+            "producer_access_tokens",
         }.issubset(tables)
         with engine.connect() as connection:
             revision = connection.execute(
