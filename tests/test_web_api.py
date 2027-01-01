@@ -6,11 +6,12 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from fraudlens.config import Settings
 from fraudlens.storage import (
     Case,
+    OutboxEvent,
     ProducerCredential,
     TransactionEvent,
     create_producer_credential,
@@ -34,6 +35,27 @@ class FactsFeatureProvider:
         assert event_time
         assert schema_version == "legacy-pca-v1"
         return {"Amount": facts["normalized_amount"], "Time": facts["event_time_seconds"]}
+
+
+class QueueFillingFeatureProvider:
+    """Fill the queue after the early check to exercise the final admission gate."""
+
+    session_factory = None
+
+    def build_features(self, *, tenant_id, producer_id, transaction_id, facts, event_time, schema_version):
+        with self.session_factory() as session:
+            session.add(
+                OutboxEvent(
+                    tenant_id=tenant_id,
+                    event_type="test.queue_filled_during_enrichment",
+                    payload={"test": True},
+                    status="pending",
+                    attempts=0,
+                    available_at=datetime.now(UTC),
+                )
+            )
+            session.commit()
+        return {"Amount": 90.0, "Time": 20.0}
 
 
 def make_test_app(tmp_path: Path, feature_provider=None, *, max_pending_outbox_events: int = 10_000):
@@ -451,3 +473,25 @@ def test_broker_metrics_does_not_expose_connection_details():
     from fraudlens.web.app import _broker_metrics
 
     assert _broker_metrics(None) == {"status": "not_configured"}
+
+
+
+def test_final_backpressure_gate_rechecks_after_feature_enrichment(tmp_path: Path):
+    provider = QueueFillingFeatureProvider()
+    app = make_test_app(
+        tmp_path,
+        feature_provider=provider,
+        max_pending_outbox_events=1,
+    )
+    provider.session_factory = app.extensions["fraudlens_session_factory"]
+    client = app.test_client()
+    token = app.extensions["test_producer"]["token"]
+
+    response = post_as_producer(client, token, envelope("final-backpressure-001"))
+    assert response.status_code == 503
+    assert response.get_json()["code"] == "BACKPRESSURE"
+    assert response.headers["Retry-After"] == "5"
+
+    with provider.session_factory() as session:
+        assert session.scalar(select(TransactionEvent.id)) is None
+        assert session.scalar(select(func.count(OutboxEvent.id))) == 1
