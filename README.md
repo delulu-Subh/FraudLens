@@ -72,7 +72,9 @@ fraudlens train `
   --target-column Class `
   --output artifacts/model_bundle.joblib `
   --false-positive-cost 5 `
-  --false-negative-cost 500
+  --false-negative-cost 500 `
+  --random-seed 42 `
+  --bootstrap-replicates 200
 ```
 
 Optional review-capacity constraint (maximum number of alerts allowed in the validation partition):
@@ -93,6 +95,9 @@ Outputs:
 
 - `artifacts/model_bundle.joblib` — models, feature contract, validation thresholds, reference score distributions, test scores, data hash, split windows, and metrics.
 - `artifacts/training_report.json` — compact experiment result summary with library versions and split boundaries.
+- `artifacts/training_manifest.json` — reproducibility record with source/dataset hashes, class counts, feature contract, split boundaries, model parameters, package versions, seeds, cost assumptions, and bootstrap settings.
+
+The report includes Precision@K / Recall@K at percentage budgets and absolute investigator budgets (top 10, 25, 50, 100, 250, and 500 transactions). It also reports 95% stratified row-bootstrap percentile intervals for average precision, operating precision/recall, estimated operating cost, and top-1% capture. These intervals condition on the observed class counts and do not account for temporal or card/customer dependence; see [`docs/EVALUATION_PROTOCOL.md`](docs/EVALUATION_PROTOCOL.md).
 
 Create held-out test PR curves and a champion confusion matrix:
 
