@@ -715,7 +715,6 @@ def test_monitoring_alert_apis_require_platform_role_and_record_operator_rationa
     app = make_test_app(tmp_path)
     sessions = app.extensions["fraudlens_session_factory"]
     import fraudlens.web.app as web_app_module
-
     from fraudlens.security import create_local_user
 
     create_local_user(
@@ -794,7 +793,6 @@ def test_monitoring_run_detail_is_platform_only_and_reports_digest_integrity(
     app = make_test_app(tmp_path)
     sessions = app.extensions["fraudlens_session_factory"]
     import fraudlens.web.app as web_app_module
-
     from fraudlens.security import create_local_user
 
     create_local_user(
