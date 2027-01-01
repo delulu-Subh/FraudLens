@@ -27,11 +27,24 @@ def evaluate_scores(
 ) -> dict[str, float | int]:
     y = np.asarray(y_true, dtype=int)
     values = np.asarray(scores, dtype=float)
+    if y.ndim != 1 or values.ndim != 1 or len(y) != len(values) or len(y) == 0:
+        raise ValueError("y_true and scores must be one-dimensional arrays of equal, non-zero length.")
+    if not np.isfinite(values).all():
+        raise ValueError("Scores must be finite.")
+    if not set(np.unique(y)).issubset({0, 1}) or len(np.unique(y)) != 2:
+        raise ValueError("y_true must contain both binary classes 0 and 1.")
+    if not np.isfinite(threshold):
+        raise ValueError("threshold must be finite.")
+    if false_positive_cost < 0 or false_negative_cost < 0:
+        raise ValueError("Misclassification costs must be non-negative.")
+
     pred = (values >= threshold).astype(int)
     tn, fp, fn, tp = _confusion(y, pred)
     total_cost = fp * false_positive_cost + fn * false_negative_cost
     ordered = np.argsort(values, kind="mergesort")[::-1]
-    topk_metrics: dict[str, float] = {}
+    topk_metrics: dict[str, float | int] = {}
+
+    # Percentage budgets make results comparable across differently sized test windows.
     for fraction in (0.001, 0.0025, 0.005, 0.01, 0.02):
         count = max(1, int(np.ceil(len(y) * fraction)))
         selected = ordered[:count]
@@ -39,6 +52,17 @@ def evaluate_scores(
         key = str(fraction * 100).replace(".", "_")
         topk_metrics[f"precision_at_{key}pct"] = float(capture / count)
         topk_metrics[f"recall_at_{key}pct"] = float(capture / max(int(y.sum()), 1))
+
+    # Absolute alert budgets are directly interpretable as investigator workload.
+    for budget in (10, 25, 50, 100, 250, 500):
+        count = min(budget, len(y))
+        selected = ordered[:count]
+        captured = int(y[selected].sum())
+        topk_metrics[f"alerts_at_{budget}"] = int(count)
+        topk_metrics[f"frauds_captured_at_{budget}"] = captured
+        topk_metrics[f"precision_at_{budget}"] = float(captured / count)
+        topk_metrics[f"recall_at_{budget}"] = float(captured / max(int(y.sum()), 1))
+
     return {
         "average_precision": float(average_precision_score(y, values)),
         "roc_auc": float(roc_auc_score(y, values)),
@@ -58,6 +82,97 @@ def evaluate_scores(
     }
 
 
+def bootstrap_metric_intervals(
+    y_true,
+    scores,
+    threshold: float,
+    false_positive_cost: float = 5.0,
+    false_negative_cost: float = 500.0,
+    *,
+    n_bootstrap: int = 200,
+    random_state: int = 42,
+    confidence_level: float = 0.95,
+) -> dict[str, dict[str, float | int]]:
+    """Estimate stratified row-bootstrap percentile intervals on a held-out test set.
+
+    Sampling separately within each class keeps both labels represented and fixes the
+    observed test-set prevalence in each replicate. This is a conditional uncertainty
+    diagnostic; it does not account for temporal, customer, or entity-level dependence.
+    """
+    y = np.asarray(y_true, dtype=int)
+    values = np.asarray(scores, dtype=float)
+    if y.ndim != 1 or values.ndim != 1 or len(y) != len(values) or len(y) == 0:
+        raise ValueError("y_true and scores must be one-dimensional arrays of equal, non-zero length.")
+    if not np.isfinite(values).all():
+        raise ValueError("Scores must be finite.")
+    if not set(np.unique(y)).issubset({0, 1}) or len(np.unique(y)) != 2:
+        raise ValueError("Bootstrap requires both binary classes 0 and 1.")
+    if n_bootstrap < 1:
+        raise ValueError("n_bootstrap must be at least 1.")
+    if not 0 < confidence_level < 1:
+        raise ValueError("confidence_level must be between 0 and 1.")
+
+    negative_indices = np.flatnonzero(y == 0)
+    positive_indices = np.flatnonzero(y == 1)
+    rng = np.random.default_rng(random_state)
+    metric_names = (
+        "average_precision",
+        "precision",
+        "recall",
+        "estimated_operating_cost",
+        "precision_at_1_0pct",
+        "recall_at_1_0pct",
+    )
+    samples = {name: np.empty(n_bootstrap, dtype=float) for name in metric_names}
+
+    for replicate in range(n_bootstrap):
+        sampled_indices = np.concatenate(
+            [
+                rng.choice(negative_indices, size=len(negative_indices), replace=True),
+                rng.choice(positive_indices, size=len(positive_indices), replace=True),
+            ]
+        )
+        rng.shuffle(sampled_indices)
+        sampled_y = y[sampled_indices]
+        sampled_scores = values[sampled_indices]
+        predicted = sampled_scores >= threshold
+        true_positives = int(np.sum(predicted & (sampled_y == 1)))
+        false_positives = int(np.sum(predicted & (sampled_y == 0)))
+        false_negatives = int(np.sum(~predicted & (sampled_y == 1)))
+        positive_count = int(np.sum(sampled_y == 1))
+        precision = true_positives / max(true_positives + false_positives, 1)
+        recall = true_positives / max(positive_count, 1)
+        ranked = np.argsort(sampled_scores, kind="mergesort")[::-1]
+        top_count = max(1, int(np.ceil(len(sampled_y) * 0.01)))
+        top_capture = int(sampled_y[ranked[:top_count]].sum())
+        metrics = {
+            "average_precision": float(average_precision_score(sampled_y, sampled_scores)),
+            "precision": precision,
+            "recall": recall,
+            "estimated_operating_cost": (
+                false_positives * false_positive_cost + false_negatives * false_negative_cost
+            ),
+            "precision_at_1_0pct": top_capture / top_count,
+            "recall_at_1_0pct": top_capture / max(positive_count, 1),
+        }
+        for name in metric_names:
+            samples[name][replicate] = float(metrics[name])
+
+    point = evaluate_scores(y, values, threshold, false_positive_cost, false_negative_cost)
+    alpha = (1.0 - confidence_level) / 2.0
+    intervals: dict[str, dict[str, float | int]] = {}
+    for name, observations in samples.items():
+        lower, upper = np.quantile(observations, [alpha, 1.0 - alpha])
+        intervals[name] = {
+            "estimate": float(point[name]),
+            "lower": float(lower),
+            "upper": float(upper),
+            "replicates": int(n_bootstrap),
+            "confidence_level": float(confidence_level),
+        }
+    return intervals
+
+
 def choose_cost_threshold(
     y_true,
     scores,
@@ -74,8 +189,8 @@ def choose_cost_threshold(
         raise ValueError("y_true and scores must have equal, non-zero length.")
     if not np.isfinite(values).all():
         raise ValueError("Scores must be finite.")
-    if not set(np.unique(y)).issubset({0, 1}):
-        raise ValueError("y_true must contain binary labels 0 and 1.")
+    if not set(np.unique(y)).issubset({0, 1}) or len(np.unique(y)) != 2:
+        raise ValueError("y_true must contain both binary classes 0 and 1.")
 
     order = np.argsort(values)[::-1]
     sorted_scores = values[order]
