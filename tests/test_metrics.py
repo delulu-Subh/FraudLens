@@ -77,3 +77,99 @@ def test_bootstrap_requires_both_classes():
 
     with pytest.raises(ValueError, match="both binary classes"):
         bootstrap_metric_intervals([0, 0, 0], [0.1, 0.2, 0.3], 0.2, n_bootstrap=10)
+
+
+def make_entity_cluster_sample():
+    labels = []
+    scores = []
+    groups = []
+    for entity in range(12):
+        entity_id = f"entity-{entity:02d}"
+        if entity < 4:
+            entity_labels = [0, 0, 0]
+            entity_scores = [0.05 + entity * 0.01, 0.25, 0.35]
+        elif entity < 8:
+            entity_labels = [1, 1, 1]
+            entity_scores = [0.65, 0.75 + entity * 0.01, 0.95]
+        else:
+            entity_labels = [0, 1, 0, 1]
+            entity_scores = [0.15, 0.85, 0.30, 0.90]
+        labels.extend(entity_labels)
+        scores.extend(entity_scores)
+        groups.extend([entity_id] * len(entity_labels))
+    return np.asarray(labels), np.asarray(scores), np.asarray(groups)
+
+
+def test_entity_cluster_bootstrap_is_reproducible_and_preserves_cluster_strata():
+    from fraudlens.metrics import bootstrap_metric_intervals
+
+    y, scores, groups = make_entity_cluster_sample()
+    first = bootstrap_metric_intervals(
+        y,
+        scores,
+        0.7,
+        n_bootstrap=40,
+        random_state=23,
+        groups=groups,
+    )
+    second = bootstrap_metric_intervals(
+        y,
+        scores,
+        0.7,
+        n_bootstrap=40,
+        random_state=23,
+        groups=groups,
+    )
+
+    assert first == second
+    assert set(first) == {
+        "average_precision",
+        "precision",
+        "recall",
+        "estimated_operating_cost",
+        "precision_at_1_0pct",
+        "recall_at_1_0pct",
+    }
+    for interval in first.values():
+        assert interval["resampling_unit"] == "entity_cluster"
+        assert interval["entity_clusters"] == 12
+        assert interval["cluster_strata"] == {
+            "negative_only": 4,
+            "positive_only": 4,
+            "mixed": 4,
+        }
+        assert interval["conditional_on_cluster_class_composition"] == "true"
+        assert interval["replicates"] == 40
+        assert interval["lower"] <= interval["upper"]
+
+
+def test_row_bootstrap_reports_its_conditional_resampling_unit():
+    from fraudlens.metrics import bootstrap_metric_intervals
+
+    y = np.array([0] * 20 + [1] * 5)
+    scores = np.linspace(0.0, 1.0, len(y))
+    intervals = bootstrap_metric_intervals(y, scores, 0.7, n_bootstrap=8)
+    assert all(item["resampling_unit"] == "row" for item in intervals.values())
+    assert all(item["conditional_on_test_class_counts"] == "true" for item in intervals.values())
+
+
+def test_entity_cluster_bootstrap_rejects_missing_or_insufficient_group_ids():
+    import pytest
+
+    from fraudlens.metrics import bootstrap_metric_intervals
+
+    y, scores, groups = make_entity_cluster_sample()
+    with pytest.raises(ValueError, match="one-dimensional array matching"):
+        bootstrap_metric_intervals(y, scores, 0.7, n_bootstrap=5, groups=groups[:-1])
+    missing = groups.astype(object)
+    missing[0] = None
+    with pytest.raises(ValueError, match="non-empty strings or finite numeric"):
+        bootstrap_metric_intervals(y, scores, 0.7, n_bootstrap=5, groups=missing)
+    with pytest.raises(ValueError, match="at least 10 distinct entities"):
+        bootstrap_metric_intervals(
+            y[:18],
+            scores[:18],
+            0.7,
+            n_bootstrap=5,
+            groups=np.repeat(["entity-a", "entity-b", "entity-c"], 6),
+        )
