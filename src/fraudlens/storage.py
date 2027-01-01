@@ -35,7 +35,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0004_producer_oauth_access_tokens"
+CURRENT_SCHEMA_REVISION = "0004_producer_oauth"
 
 
 class Base(DeclarativeBase):
