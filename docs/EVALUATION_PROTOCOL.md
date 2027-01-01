@@ -29,6 +29,22 @@ For datasets without a time field, a stratified four-way random split is used an
 - **TP / FP / TN / FN:** expose the operational error types.
 - **Estimated cost:** `FP × false_positive_cost + FN × false_negative_cost`.
 
+## Uncertainty estimation and entity-aware resampling
+
+The default final-test uncertainty calculation uses a stratified row percentile bootstrap. It resamples negative and positive test rows separately, so the bootstrap conditions on the observed test class counts. This is a row-level sampling assumption; it does not account for repeated transactions from the same card, account or customer.
+
+When the dataset has a stable entity identifier, training can use `--entity-column <column>` to calculate entity-cluster percentile intervals:
+
+```bash
+fraudlens train --data data/raw/transactions.csv --target-column is_fraud --entity-column account_id --bootstrap-replicates 1000
+```
+
+The entity identifier is validated and carried only as split metadata. It is removed from every estimator/calibrator feature matrix and is not included in the model feature contract. The final-test bootstrap samples whole entities with replacement within three observed cluster-composition strata: negative-only, positive-only and mixed-label entities. The number of clusters in each stratum is held constant across replicates. Report metadata records the resampling unit, the cluster counts in each stratum, the number of test entities, and that the interval is conditional on the observed cluster-composition strata. At least ten distinct entities are required.
+
+This option accounts for within-entity dependence in the held-out test sample. It does **not** make the training, calibration, validation and test partitions entity-disjoint; the same entity can still occur in more than one partition. It also does not account for temporal dependence between entities or solve time-varying entity behaviour. Do not describe these intervals as fully cluster-independent or time-independent confidence bounds. A stronger production/model-risk protocol still needs entity-disjoint and time-block holdouts, longer observation periods, label-maturation controls and independent validation.
+
+When no entity column is supplied, the existing stratified row bootstrap remains unchanged. The training manifest records the chosen method, seed, replicate count, entity column (if provided), test entity count and limitations. Entity values themselves are not copied into the manifest or bootstrap output.
+
 ## Threshold optimization
 
 The threshold is selected over validation scores by minimizing the configured operating cost. A review-capacity constraint can disallow thresholds that produce too many alerts. The selected threshold is frozen before the test set is evaluated.
