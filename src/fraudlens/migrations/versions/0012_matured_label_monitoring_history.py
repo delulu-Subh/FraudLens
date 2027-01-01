@@ -236,6 +236,19 @@ def upgrade() -> None:
                 ) THEN
                     RAISE EXCEPTION 'monitoring alert event run tenant does not match';
                 END IF;
+                IF NEW.action IN ('OPENED', 'REPEATED') AND NOT EXISTS (
+                    SELECT 1
+                    FROM model_monitoring_alerts a
+                    JOIN model_monitoring_runs r ON r.id = NEW.run_id
+                    WHERE a.id = NEW.alert_id
+                      AND a.tenant_id = NEW.tenant_id
+                      AND a.latest_run_id = NEW.run_id
+                      AND r.tenant_id = NEW.tenant_id
+                      AND r.environment = a.environment
+                      AND r.champion_model_version_id = a.champion_model_version_id
+                ) THEN
+                    RAISE EXCEPTION 'monitoring lifecycle event must reference the incident latest same-tenant run';
+                END IF;
                 IF NEW.action IN ('ACKNOWLEDGED', 'RESOLVED') THEN
                     IF NEW.actor_user_id IS NULL OR NEW.run_id IS NOT NULL
                        OR NEW.rationale IS NULL OR length(btrim(NEW.rationale)) < 20
@@ -259,6 +272,32 @@ def upgrade() -> None:
             BEFORE INSERT ON model_monitoring_alert_events
             FOR EACH ROW EXECUTE FUNCTION fraudlens_guard_monitoring_alert_event();
 
+            CREATE OR REPLACE FUNCTION fraudlens_guard_monitoring_alert_insert()
+            RETURNS trigger LANGUAGE plpgsql AS $fn$
+            BEGIN
+                IF NEW.status IS DISTINCT FROM 'OPEN'
+                   OR NEW.occurrence_count <> 1
+                   OR NEW.acknowledged_by_user_id IS NOT NULL
+                   OR NEW.acknowledged_at IS NOT NULL
+                   OR NEW.acknowledgement_rationale IS NOT NULL
+                   OR NEW.resolved_by_user_id IS NOT NULL
+                   OR NEW.resolved_at IS NOT NULL
+                   OR NEW.resolution_rationale IS NOT NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM model_monitoring_runs r
+                       WHERE r.id = NEW.latest_run_id
+                         AND r.tenant_id = NEW.tenant_id
+                         AND r.environment = NEW.environment
+                         AND r.champion_model_version_id = NEW.champion_model_version_id
+                   ) THEN
+                    RAISE EXCEPTION 'monitoring alert must start open and reference a same-tenant same-champion run';
+                END IF;
+                RETURN NEW;
+            END; $fn$;
+            CREATE TRIGGER model_monitoring_alert_insert_guard
+            BEFORE INSERT ON model_monitoring_alerts
+            FOR EACH ROW EXECUTE FUNCTION fraudlens_guard_monitoring_alert_insert();
+
             CREATE OR REPLACE FUNCTION fraudlens_guard_monitoring_alert_update()
             RETURNS trigger LANGUAGE plpgsql AS $fn$
             BEGIN
@@ -269,7 +308,14 @@ def upgrade() -> None:
                    OR NEW.severity IS DISTINCT FROM OLD.severity
                    OR NEW.first_seen_at IS DISTINCT FROM OLD.first_seen_at
                    OR NEW.occurrence_count < OLD.occurrence_count
-                   OR NEW.last_seen_at < OLD.last_seen_at THEN
+                   OR NEW.last_seen_at < OLD.last_seen_at
+                   OR NOT EXISTS (
+                       SELECT 1 FROM model_monitoring_runs r
+                       WHERE r.id = NEW.latest_run_id
+                         AND r.tenant_id = NEW.tenant_id
+                         AND r.environment = NEW.environment
+                         AND r.champion_model_version_id = NEW.champion_model_version_id
+                   ) THEN
                     RAISE EXCEPTION 'monitoring alert identity and counters are protected';
                 END IF;
                 IF NEW.status IS DISTINCT FROM OLD.status THEN
@@ -435,6 +481,15 @@ def upgrade() -> None:
              OR (NEW.action IN ('OPENED', 'REPEATED') AND (
                 NEW.actor_user_id IS NOT NULL OR NEW.run_id IS NULL
              ))
+             OR (NEW.action IN ('OPENED', 'REPEATED') AND NOT EXISTS (
+                SELECT 1 FROM model_monitoring_alerts a
+                JOIN model_monitoring_runs r ON r.id = NEW.run_id
+                WHERE a.id = NEW.alert_id AND a.tenant_id = NEW.tenant_id
+                  AND a.latest_run_id = NEW.run_id
+                  AND r.tenant_id = NEW.tenant_id
+                  AND r.environment = a.environment
+                  AND r.champion_model_version_id IS a.champion_model_version_id
+             ))
              OR NEW.action NOT IN ('OPENED', 'REPEATED', 'ACKNOWLEDGED', 'RESOLVED')
             BEGIN SELECT RAISE(ABORT, 'monitoring alert event has invalid tenant, actor or lifecycle evidence'); END
         """))
@@ -447,6 +502,26 @@ def upgrade() -> None:
             CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_alert_events_no_delete
             BEFORE DELETE ON model_monitoring_alert_events
             BEGIN SELECT RAISE(ABORT, 'model_monitoring_alert_events are append-only'); END
+        """))
+        connection.execute(text("""
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_alert_insert_guard
+            BEFORE INSERT ON model_monitoring_alerts
+            WHEN NEW.status IS NOT 'OPEN'
+             OR NEW.occurrence_count != 1
+             OR NEW.acknowledged_by_user_id IS NOT NULL
+             OR NEW.acknowledged_at IS NOT NULL
+             OR NEW.acknowledgement_rationale IS NOT NULL
+             OR NEW.resolved_by_user_id IS NOT NULL
+             OR NEW.resolved_at IS NOT NULL
+             OR NEW.resolution_rationale IS NOT NULL
+             OR NOT EXISTS (
+                SELECT 1 FROM model_monitoring_runs r
+                WHERE r.id = NEW.latest_run_id
+                  AND r.tenant_id = NEW.tenant_id
+                  AND r.environment = NEW.environment
+                  AND r.champion_model_version_id IS NEW.champion_model_version_id
+             )
+            BEGIN SELECT RAISE(ABORT, 'monitoring alert must start open and reference a same-tenant same-champion run'); END
         """))
         connection.execute(text("""
             CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_alert_update_guard
@@ -501,6 +576,13 @@ def upgrade() -> None:
                 )
              )
              OR NEW.status NOT IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED')
+             OR NOT EXISTS (
+                SELECT 1 FROM model_monitoring_runs r
+                WHERE r.id = NEW.latest_run_id
+                  AND r.tenant_id = NEW.tenant_id
+                  AND r.environment = NEW.environment
+                  AND r.champion_model_version_id IS NEW.champion_model_version_id
+             )
             BEGIN SELECT RAISE(ABORT, 'monitoring alert changes require an audited lifecycle transition'); END
         """))
         connection.execute(text("""
