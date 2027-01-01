@@ -1,16 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import hmac
 import json
 
 import pytest
 
-from fraudlens.webhook_handler import (
-    SignedWebhookEventHandler,
-    WebhookDeliveryError,
-    create_webhook_event_handler,
-)
+_webhook = importlib.import_module("fraudlens.webhook_handler")
 
 
 EVENT_ID = "11111111-1111-4111-8111-111111111111"
@@ -49,7 +46,7 @@ def test_signed_webhook_uses_stable_idempotency_key_and_hmac():
         captured.update(kwargs)
         return response
 
-    handler = SignedWebhookEventHandler(
+    handler = _webhook.SignedWebhookEventHandler(
         url="https://risk-ops.example/events",
         secret=SECRET,
         timeout_seconds=4,
@@ -77,7 +74,7 @@ def test_signed_webhook_uses_stable_idempotency_key_and_hmac():
 
 def test_signed_webhook_accepts_all_2xx_statuses():
     response = FakeResponse(status_code=204)
-    handler = SignedWebhookEventHandler(
+    handler = _webhook.SignedWebhookEventHandler(
         url="https://risk-ops.example/events",
         secret=SECRET,
         request_post=lambda *_args, **_kwargs: response,
@@ -89,12 +86,12 @@ def test_signed_webhook_accepts_all_2xx_statuses():
 @pytest.mark.parametrize("status_code", [301, 302, 307, 400, 429, 500, 503])
 def test_signed_webhook_rejects_redirects_and_non_success_statuses(status_code):
     response = FakeResponse(status_code=status_code)
-    handler = SignedWebhookEventHandler(
+    handler = _webhook.SignedWebhookEventHandler(
         url="https://risk-ops.example/events",
         secret=SECRET,
         request_post=lambda *_args, **_kwargs: response,
     )
-    with pytest.raises(WebhookDeliveryError, match=f"HTTP {status_code}"):
+    with pytest.raises(_webhook.WebhookDeliveryError, match=f"HTTP {status_code}"):
         handler.handle_event(None, _event())
     assert response.closed is True
 
@@ -103,12 +100,12 @@ def test_signed_webhook_sanitizes_transport_errors():
     def fail_post(*_args, **_kwargs):
         raise OSError("credential leaked in fake exception")
 
-    handler = SignedWebhookEventHandler(
+    handler = _webhook.SignedWebhookEventHandler(
         url="https://risk-ops.example/events",
         secret=SECRET,
         request_post=fail_post,
     )
-    with pytest.raises(WebhookDeliveryError, match="delivery failed") as error:
+    with pytest.raises(_webhook.WebhookDeliveryError, match="delivery failed") as error:
         handler.handle_event(None, _event())
     assert "credential leaked" not in str(error.value)
 
@@ -125,13 +122,13 @@ def test_signed_webhook_sanitizes_transport_errors():
 )
 def test_signed_webhook_rejects_unsafe_endpoint_urls(url):
     with pytest.raises(RuntimeError, match="HTTPS"):
-        SignedWebhookEventHandler(url=url, secret=SECRET)
+        _webhook.SignedWebhookEventHandler(url=url, secret=SECRET)
 
 
 @pytest.mark.parametrize("secret", ["", "short"])
 def test_signed_webhook_requires_high_entropy_shared_secret(secret):
     with pytest.raises(RuntimeError, match="32 characters"):
-        SignedWebhookEventHandler(
+        _webhook.SignedWebhookEventHandler(
             url="https://risk-ops.example/events",
             secret=secret,
         )
@@ -149,16 +146,16 @@ def test_signed_webhook_requires_high_entropy_shared_secret(secret):
     ],
 )
 def test_signed_webhook_rejects_invalid_event_envelopes(event):
-    handler = SignedWebhookEventHandler(url="https://risk-ops.example/events", secret=SECRET)
-    with pytest.raises(WebhookDeliveryError):
+    handler = _webhook.SignedWebhookEventHandler(url="https://risk-ops.example/events", secret=SECRET)
+    with pytest.raises(_webhook.WebhookDeliveryError):
         handler.handle_event(None, event)
 
 
 def test_signed_webhook_rejects_oversized_or_non_json_payloads():
-    handler = SignedWebhookEventHandler(url="https://risk-ops.example/events", secret=SECRET)
-    with pytest.raises(WebhookDeliveryError, match="256 KiB"):
+    handler = _webhook.SignedWebhookEventHandler(url="https://risk-ops.example/events", secret=SECRET)
+    with pytest.raises(_webhook.WebhookDeliveryError, match="256 KiB"):
         handler.handle_event(None, {**_event(), "payload": {"blob": "x" * (256 * 1024)}})
-    with pytest.raises(WebhookDeliveryError, match="serialized safely"):
+    with pytest.raises(_webhook.WebhookDeliveryError, match="serialized safely"):
         handler.handle_event(None, {**_event(), "payload": {"score": float("nan")}})
 
 
@@ -167,7 +164,7 @@ def test_webhook_factory_reads_environment(monkeypatch):
     monkeypatch.setenv("FRAUDLENS_EVENT_WEBHOOK_SECRET", SECRET)
     monkeypatch.setenv("FRAUDLENS_EVENT_WEBHOOK_TIMEOUT_SECONDS", "3.5")
 
-    handler = create_webhook_event_handler()
+    handler = _webhook.create_webhook_event_handler()
 
     assert handler.url == "https://risk-ops.example/events"
     assert handler.timeout_seconds == 3.5
@@ -179,7 +176,7 @@ def test_webhook_factory_rejects_invalid_timeout(monkeypatch):
     monkeypatch.setenv("FRAUDLENS_EVENT_WEBHOOK_TIMEOUT_SECONDS", "invalid")
 
     with pytest.raises(RuntimeError, match="must be numeric"):
-        create_webhook_event_handler()
+        _webhook.create_webhook_event_handler()
 
 
 def test_signed_webhook_response_cleanup_failure_is_sanitized_and_retried():
@@ -187,11 +184,11 @@ def test_signed_webhook_response_cleanup_failure_is_sanitized_and_retried():
         def close(self):
             raise OSError("credential leaked from response stream")
 
-    handler = SignedWebhookEventHandler(
+    handler = _webhook.SignedWebhookEventHandler(
         url="https://risk-ops.example/events",
         secret=SECRET,
         request_post=lambda *_args, **_kwargs: BrokenCloseResponse(),
     )
-    with pytest.raises(WebhookDeliveryError, match="response cleanup failed") as error:
+    with pytest.raises(_webhook.WebhookDeliveryError, match="response cleanup failed") as error:
         handler.handle_event(None, _event())
     assert "credential leaked" not in str(error.value)
