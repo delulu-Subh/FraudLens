@@ -136,6 +136,7 @@ def main() -> None:
         except ImportError as exc:
             raise SystemExit("Install Redis support with pip install -e '.[web]'.") from exc
         from fraudlens.outbox import run_worker
+        from fraudlens.storage import init_database
 
         broker = Redis.from_url(settings.broker_url, decode_responses=True)
         try:
