@@ -8,6 +8,7 @@ import json
 import time
 from datetime import UTC, datetime
 from typing import Any, Protocol
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -60,9 +61,15 @@ def load_event_handler(specification: str) -> StreamEventHandler:
 def _decode_stream_event(message_id: str, fields: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(fields, dict):
         raise ConsumerEventError("Redis Stream message fields are invalid.")
+    stream_entry_id = str(message_id or "")
+    if not stream_entry_id or len(stream_entry_id) > 64 or "-" not in stream_entry_id:
+        raise ConsumerEventError("Redis Stream entry ID is invalid.")
     event_id = str(fields.get("event_id", ""))
-    if not event_id or event_id != str(message_id) or len(event_id) > 36:
-        raise ConsumerEventError("Redis Stream event ID is invalid.")
+    try:
+        if str(UUID(event_id)) != event_id.lower():
+            raise ValueError("Non-canonical event UUID.")
+    except (TypeError, ValueError, AttributeError):
+        raise ConsumerEventError("Stable outbox event ID is invalid.") from None
     try:
         tenant_id = int(fields.get("tenant_id", ""))
     except (TypeError, ValueError):
@@ -335,7 +342,8 @@ def _dead_letter(
         redis_client.xadd(
             dead_letter_stream,
             {
-                "event_id": str(message_id),
+                "event_id": str(fields.get("event_id", "")),
+                "stream_entry_id": str(message_id),
                 "source_stream": source_stream,
                 "consumer_group": group_name,
                 "consumer_name": consumer_name,
