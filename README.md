@@ -2,7 +2,7 @@
 
 FraudLens is a portfolio-grade starter application for rare-event transaction monitoring. It trains supervised and anomaly-detection baselines, selects an operating threshold against explicit review costs, ranks incoming transactions, and gives investigators a queue in which to record review outcomes.
 
-> **Important:** FraudLens remains a prototype/research platform, not a production payment-control product. The investigator workspace has local accounts and role checks; transaction producers have individual hashed/revocable credentials and tenant-scoped records. Production additionally requires PostgreSQL RLS, TLS rate-limit storage and Redis Streams broker, a signed model artifact and an installed trusted feature-provider adapter. OIDC/mTLS, a validated issuer integration, durable event processing, deployment-specific disaster-recovery evidence and regulatory controls are still outstanding. Do not connect it to live cardholder data or automatically decline transactions. Human review is required.
+> **Important:** FraudLens remains a prototype/research platform, not a production payment-control product. The repository includes tenant-scoped PostgreSQL RLS, a transactional outbox/Redis Streams publisher, OIDC investigator SSO, OAuth2 client-credentials producer access tokens, and a generic mTLS + Ed25519-signed issuer REST adapter. These are integration primitives, not evidence of a live issuer connection or production certification. A real issuer sandbox, deployment credentials, lineage validation, consumer-side processing, independent security testing, disaster-recovery exercises and regulatory controls remain outstanding. Do not connect it to live cardholder data or automatically decline transactions. Human review is required.
 
 ## 1. What the project demonstrates
 
@@ -136,13 +136,21 @@ Transaction producers use independent credentials rather than a single shared ap
 fraudlens create-producer --tenant issuer-demo --name "sandbox-terminal-01"
 ~~~
 
-The CLI prints the high-entropy bearer token once. Store it in a secret manager or the producer's environment. Only a SHA-256 digest is stored in FraudLens. Revoke it immediately with:
+The CLI prints the high-entropy producer client secret once. Only its SHA-256 digest is stored in FraudLens. In production, the client secret is used with HTTP Basic authentication at `/oauth/token` to obtain a 15-minute scoped access token; the long-lived client secret is not accepted by `/api/transactions`. In local development, the simulator still uses `FRAUDLENS_PRODUCER_TOKEN` directly. Store the client secret in a secret manager and revoke it immediately with:
 
 ~~~powershell
 fraudlens revoke-producer --public-id <public-id-from-create-producer>
 ~~~
 
 The authenticated producer identity—not a tenant identifier submitted by the caller—determines the tenant and producer IDs attached to every transaction. Event IDs are namespaced by tenant and producer, so two producers can independently submit the same external transaction ID. Rate limits are keyed to the authenticated producer. Case lists, case views, review mutations, event summaries and SSE streams are scoped to the signed-in user's tenant.
+
+For production investigator SSO, configure an OIDC provider and pre-link each existing local account to its exact issuer and `sub` claim. Once OIDC is enabled, local-password sign-in is disabled. Example provisioning:
+
+~~~powershell
+fraudlens link-oidc-user --username issuer-admin --issuer https://identity.example/tenant/v2.0 --subject <immutable-oidc-subject>
+~~~
+
+The issuer value must exactly match `FRAUDLENS_OIDC_ISSUER`. FraudLens does not auto-provision accounts from email claims.
 
 ## 8. Near-real-time transaction simulation
 
@@ -206,15 +214,38 @@ Production producers submit transaction facts instead:
 }
 ~~~
 
-A configured FRAUDLENS_FEATURE_PROVIDER=module:factory adapter receives the authenticated tenant/producer identity, transaction reference, event time and schema version. It must independently retrieve canonical transaction facts from trusted issuer/processor systems and derive the exact model feature schema. Production rejects producer-supplied facts and feature vectors. No production issuer adapter is included in this repository: production startup fails unless one is installed and configured. Authentication alone does not prove source authenticity; the adapter must establish provenance with its upstream system.
+A configured `FRAUDLENS_FEATURE_PROVIDER=module:factory` adapter receives the authenticated tenant/producer identity, transaction reference, event time and schema version. Production rejects producer-supplied facts and feature vectors. This repository includes a generic `SignedIssuerRestFeatureProvider` for HTTPS+mTLS retrieval, Ed25519 response-signature verification, exact feature mapping, source freshness/identity checks and signed provenance persistence. It is not connected to a named issuer or processor; the operator must implement the documented endpoint/signing contract in a real issuer sandbox and validate field semantics, lineage, availability and training-serving parity.
 
 The event store retains producer event time and schema version separately from server receive time. The schema version must match the version embedded in the trained model bundle.
+
+### Signed issuer REST adapter contract
+
+Set `FRAUDLENS_FEATURE_PROVIDER=fraudlens.feature_provider:create_issuer_feature_provider` to use the bundled generic adapter. Configure `FRAUDLENS_ISSUER_API_BASE_URL` (HTTPS), `FRAUDLENS_ISSUER_API_TOKEN` (service credential), `FRAUDLENS_ISSUER_SOURCE_SYSTEM`, `FRAUDLENS_ISSUER_RESPONSE_PUBLIC_KEY_FILE` (Ed25519 PEM public key), `FRAUDLENS_ISSUER_RESPONSE_KEY_ID`, `FRAUDLENS_ISSUER_CLIENT_CERT_FILE`, `FRAUDLENS_ISSUER_CLIENT_KEY_FILE`, `FRAUDLENS_ISSUER_CA_FILE` and `FRAUDLENS_ISSUER_FEATURE_MAP_JSON`. The feature map is a JSON object from model feature names to safe dotted paths beneath `facts`, for example:
+
+~~~json
+{"Amount":"facts.amount","MCC":"facts.merchant_category_code","hour":"facts.local_hour"}
+~~~
+
+For each request the adapter calls:
+
+~~~text
+GET /v1/tenants/{tenant_id}/producers/{producer_id}/transactions/{transaction_id}?event_time=...&schema_version=...
+Authorization: Bearer <issuer-service-token>
+Client TLS certificate: FRAUDLENS_ISSUER_CLIENT_CERT_FILE
+Server CA: FRAUDLENS_ISSUER_CA_FILE
+~~~
+
+The issuer must return HTTP 200 and a JSON envelope containing `key_id`, `source_system`, `record_id`, `record_version`, `tenant_id`, `producer_id`, `transaction_id`, `event_time`, `schema_version`, `signed_at`, `facts` and `signature`. The Ed25519 signature is Base64 over UTF-8 canonical JSON of every envelope field except `signature`, serialized with sorted keys, compact separators, UTF-8 characters preserved and non-finite JSON numbers prohibited. The configured key ID and public key must match the signing key. The adapter rejects redirects, responses larger than 1 MiB, mismatched tenant/producer/transaction/schema/event time, stale or future signatures, duplicate JSON keys, non-numeric/non-finite mapped values and prohibited payment-authentication fields. A verified source record ID/version/key ID and signature-verification flag are persisted with the scored event and outbox notification; a unique database index prevents replay of the same source record for the same tenant/producer.
+
+This is a provider contract, not a mock of a bank API. A real issuer must implement the route, protect the service credential, issue a client certificate, sign responses and publish its signing public key through a trusted channel. Do not reuse model-training benchmark fields as a claim about issuer data.
 
 ### Streaming API
 
 - GET /api/health — public liveness probe.
 - GET /api/ready — database and model readiness.
 - POST /api/transactions — authenticated producer ingestion.
+- POST /oauth/token — OAuth2 client-credentials exchange for a scoped 15-minute producer access token.
+- POST /oauth/revoke — authenticated revocation of a producer access token.
 - GET /api/realtime/summary — authenticated, tenant-scoped workspace summary.
 - GET /api/realtime/events?after=0&limit=50 — authenticated, tenant-scoped event list.
 - GET /api/stream — authenticated, tenant-scoped Server-Sent Events.
@@ -233,10 +264,24 @@ FRAUDLENS_MIGRATION_DATABASE_URL=postgresql+psycopg://fraudlens_migrator:<passwo
 FRAUDLENS_RATE_LIMIT_STORAGE_URI=rediss://<host>:6379/0?ssl_cert_reqs=required
 FRAUDLENS_BROKER_URL=rediss://<broker-host>:6379/1?ssl_cert_reqs=required
 FRAUDLENS_MODEL_PUBLIC_KEY_FILE=artifacts/model_signing_public.pem
-FRAUDLENS_FEATURE_PROVIDER=<installed_module>:<factory>
+FRAUDLENS_FEATURE_PROVIDER=fraudlens.feature_provider:create_issuer_feature_provider
+FRAUDLENS_OIDC_ISSUER=https://identity.example/tenant/v2.0
+FRAUDLENS_OIDC_CLIENT_ID=<oidc-client-id>
+FRAUDLENS_OIDC_CLIENT_SECRET=<oidc-client-secret>
+FRAUDLENS_OIDC_REDIRECT_URI=https://fraudlens.example/auth/oidc/callback
+FRAUDLENS_ISSUER_API_BASE_URL=https://issuer-adapter.example
+FRAUDLENS_ISSUER_API_TOKEN=<issuer-service-token>
+FRAUDLENS_ISSUER_SOURCE_SYSTEM=issuer-prod
+FRAUDLENS_ISSUER_RESPONSE_PUBLIC_KEY_FILE=/run/secrets/issuer-response-ed25519.pem
+FRAUDLENS_ISSUER_RESPONSE_KEY_ID=issuer-key-2027-01
+FRAUDLENS_ISSUER_FEATURE_MAP_JSON={"Amount":"facts.amount","MCC":"facts.mcc"}
+FRAUDLENS_ISSUER_CLIENT_CERT_FILE=/run/secrets/issuer-client.crt
+FRAUDLENS_ISSUER_CLIENT_KEY_FILE=/run/secrets/issuer-client.key
+FRAUDLENS_ISSUER_CA_FILE=/run/secrets/issuer-ca.pem
+FRAUDLENS_ISSUER_API_TIMEOUT_SECONDS=5
 ~~~
 
-Sign a trained model bundle offline using fraudlens sign-model --bundle artifacts/model_bundle.joblib --private-key model_signing_private.pem; deploy only the public key and signed manifest. Producer tokens are issued individually with fraudlens create-producer and stored hashed in the database. FRAUDLENS_PRODUCER_TOKEN is for the producer/simulator process; it is not a shared server-wide API secret.
+Sign a trained model bundle offline using `fraudlens sign-model --bundle artifacts/model_bundle.joblib --private-key model_signing_private.pem`; deploy only the public key and signed manifest. Producer client credentials are issued individually with `fraudlens create-producer` and stored hashed in the database. In production, exchange the public ID and one-time client secret at `POST /oauth/token` using HTTP Basic authentication and `grant_type=client_credentials&scope=transactions:write`; send the returned 900-second access token as `Authorization: Bearer ...` to `/api/transactions`. `POST /oauth/revoke` revokes one access token, while `fraudlens revoke-producer` immediately disables the client and all its tokens. `FRAUDLENS_PRODUCER_TOKEN` is a development simulator convenience only; do not configure it on the production web service.
 
 Apply schema changes before starting the application with `fraudlens db-upgrade` in a one-shot migration job. Supply FRAUDLENS_MIGRATION_DATABASE_URL only to that job; do not expose the migration credential to the long-running web process. The migration login owns schema changes and installs forced row-level security policies. The runtime FRAUDLENS_DATABASE_URL must use a different login with SELECT/INSERT/UPDATE grants only; it must not own protected tables or have SUPERUSER, BYPASSRLS, CREATEROLE, CREATEDB or public-schema CREATE privileges. Application startup validates these restrictions and refuses an unmigrated PostgreSQL database. Tenant-scoped web sessions set a transaction-local tenant context.
 
