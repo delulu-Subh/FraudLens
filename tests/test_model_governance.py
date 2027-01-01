@@ -23,9 +23,9 @@ from fraudlens.model_registry import (
     approve_model_version,
     deploy_approved_model,
     get_active_model_artifact,
-    start_model_shadow,
     register_signed_model_bundle,
     resolve_model_artifact_path,
+    start_model_shadow,
     verify_model_governance_chain,
 )
 from fraudlens.security import create_local_user

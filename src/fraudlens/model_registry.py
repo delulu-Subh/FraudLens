@@ -392,8 +392,7 @@ def record_model_promotion_evidence(
         "calibrated": True,
         "evaluated_at": evaluated_at.isoformat(),
         "expires_at": expires_at.isoformat(),
-        "window_days": window_days,
-        "maturation_hours": maturation_hours,
+        "review_reason": clean_reason[:24],
     }
     evidence_text = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
     if len(evidence_text) > 500:
