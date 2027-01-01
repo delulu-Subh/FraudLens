@@ -143,10 +143,20 @@ def _summary(session, tenant_id: int) -> dict:
 
 
 def _safe_redirect_target(candidate: str | None) -> str | None:
-    if not candidate:
+    if not candidate or not candidate.startswith("/"):
+        return None
+    # Browsers normalize backslashes and strip/control whitespace when parsing
+    # special-scheme URLs. Reject these before urllib.parse can approve a value
+    # that the browser would interpret differently.
+    if "\\" in candidate or any(
+        character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F
+        for character in candidate
+    ):
+        return None
+    if candidate.startswith("//"):
         return None
     parsed = urlsplit(candidate)
-    if parsed.scheme or parsed.netloc or not candidate.startswith("/") or candidate.startswith("//"):
+    if parsed.scheme or parsed.netloc:
         return None
     return candidate
 
