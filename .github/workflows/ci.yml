@@ -30,7 +30,7 @@ jobs:
       - name: Run tests
         run: pytest
       - name: Lint
-        run: ruff check src tests
+        run: ruff check src tests scripts
       - name: Static security analysis
         run: bandit -q -r src
       - name: Dependency vulnerability audit
@@ -112,4 +112,4 @@ jobs:
           FRAUDLENS_TEST_POSTGRES_URL: postgresql+psycopg://fraudlens_app:runtime_test@127.0.0.1:5432/fraudlens_restore_test
         run: pytest -q tests/test_postgres_tenant_rls.py
       - name: Lint
-        run: ruff check src tests
+        run: ruff check src tests scripts
