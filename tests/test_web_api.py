@@ -783,3 +783,52 @@ def test_monitoring_alert_apis_require_platform_role_and_record_operator_rationa
     sign_in(investigator)
     forbidden = investigator.get("/api/models/monitoring/alerts")
     assert forbidden.status_code == 403
+
+
+
+def test_monitoring_run_detail_is_platform_only_and_reports_digest_integrity(
+    tmp_path: Path,
+    monkeypatch,
+):
+    app = make_test_app(tmp_path)
+    sessions = app.extensions["fraudlens_session_factory"]
+    from fraudlens.security import create_local_user
+    import fraudlens.web.app as web_app_module
+
+    create_local_user(
+        sessions,
+        username="platform-report-reader",
+        password="platform-report-reader-strong-password",
+        role="platform_ml_engineer",
+    )
+    monkeypatch.setattr(
+        web_app_module,
+        "get_matured_label_monitoring_run",
+        lambda *_args, **_kwargs: {
+            "run_id": "monitoring-run-123",
+            "tenant_id": 1,
+            "report_sha256": "a" * 64,
+            "calculated_sha256": "a" * 64,
+            "integrity_valid": True,
+            "report": {"status": "OK", "alerts": []},
+        },
+    )
+
+    anonymous = app.test_client()
+    assert anonymous.get("/api/models/monitoring/runs/monitoring-run-123").status_code == 401
+
+    platform_client = app.test_client()
+    sign_in(
+        platform_client,
+        username="platform-report-reader",
+        password="platform-report-reader-strong-password",
+    )
+    response = platform_client.get("/api/models/monitoring/runs/monitoring-run-123")
+    assert response.status_code == 200
+    assert response.get_json()["integrity_valid"] is True
+    assert response.get_json()["report"]["status"] == "OK"
+
+    analyst = app.test_client()
+    sign_in(analyst)
+    forbidden = analyst.get("/api/models/monitoring/runs/monitoring-run-123")
+    assert forbidden.status_code == 403
