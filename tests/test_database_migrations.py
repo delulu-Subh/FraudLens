@@ -33,6 +33,10 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
     engine = create_engine(database_url)
     try:
         assert "outbox_events" in set(inspect(engine).get_table_names())
+        outbox_indexes_at_0002 = {
+            item["name"] for item in inspect(engine).get_indexes("outbox_events")
+        }
+        assert "ix_outbox_tenant_status" not in outbox_indexes_at_0002
         users_at_0002 = {column["name"] for column in inspect(engine).get_columns("users")}
         assert "oidc_issuer" not in users_at_0002
         assert "oidc_subject" not in users_at_0002
@@ -91,6 +95,16 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             for item in inspect(engine).get_unique_constraints("consumed_event_receipts")
         }
         assert "uq_consumed_event_receipt" in receipt_constraints
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "0007_outbox_tenant_status_index")
+    engine = create_engine(database_url)
+    try:
+        outbox_indexes_at_0007 = {
+            item["name"] for item in inspect(engine).get_indexes("outbox_events")
+        }
+        assert "ix_outbox_tenant_status" in outbox_indexes_at_0007
     finally:
         engine.dispose()
 
