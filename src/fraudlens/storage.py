@@ -34,6 +34,9 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
 
+CURRENT_SCHEMA_REVISION = "0001_fraudlens_bootstrap"
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -261,6 +264,7 @@ def verify_audit_chain(session) -> bool:
 
 
 def _install_audit_guards(engine) -> None:
+    """Install local SQLite append-only guards; PostgreSQL DDL is migration-owned."""
     if engine.dialect.name == "sqlite":
         statements = [
             "CREATE TRIGGER IF NOT EXISTS fraudlens_audit_no_update BEFORE UPDATE ON audit_events "
@@ -280,43 +284,9 @@ def _install_audit_guards(engine) -> None:
             for statement in statements:
                 connection.execute(text(statement))
     elif engine.dialect.name == "postgresql":
-        with engine.begin() as connection:
-            connection.execute(text(
-                "CREATE OR REPLACE FUNCTION fraudlens_reject_audit_mutation() RETURNS trigger "
-                "LANGUAGE plpgsql AS $fn$ BEGIN RAISE EXCEPTION 'audit records are append-only'; RETURN NULL; END; $fn$"
-            ))
-            for table in ("audit_events", "audit_integrity", "transaction_events"):
-                connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_append_only ON {table}"))
-                connection.execute(text(
-                    f"CREATE TRIGGER {table}_append_only BEFORE UPDATE OR DELETE ON {table} "
-                    "FOR EACH ROW EXECUTE FUNCTION fraudlens_reject_audit_mutation()"
-                ))
-
-            # Force row-level tenant isolation even for the table owner. The application role
-            # must not be a PostgreSQL superuser or carry BYPASSRLS.
-            for table in ("cases", "transaction_events"):
-                connection.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
-                connection.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
-                connection.execute(text(f"DROP POLICY IF EXISTS fraudlens_tenant_scope ON {table}"))
-                predicate = (
-                    "tenant_id = NULLIF(current_setting('fraudlens.tenant_id', true), '')::integer"
-                )
-                connection.execute(text(
-                    f"CREATE POLICY fraudlens_tenant_scope ON {table} "
-                    f"USING ({predicate}) WITH CHECK ({predicate})"
-                ))
-
-            connection.execute(text("ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY"))
-            connection.execute(text("ALTER TABLE audit_events FORCE ROW LEVEL SECURITY"))
-            connection.execute(text("DROP POLICY IF EXISTS fraudlens_tenant_scope ON audit_events"))
-            audit_scope = (
-                "EXISTS (SELECT 1 FROM cases c WHERE c.id = audit_events.case_id "
-                "AND c.tenant_id = NULLIF(current_setting('fraudlens.tenant_id', true), '')::integer)"
-            )
-            connection.execute(text(
-                "CREATE POLICY fraudlens_tenant_scope ON audit_events "
-                f"USING ({audit_scope}) WITH CHECK ({audit_scope})"
-            ))
+        raise RuntimeError(
+            "PostgreSQL audit triggers and RLS policies are managed by Alembic, not application startup."
+        )
 
 
 def _seal_legacy_audit_events(session) -> None:
@@ -476,32 +446,64 @@ def revoke_producer_credential(session_factory, public_id: str) -> None:
 
 
 def init_database(database_url: str):
+    """Create local SQLite schemas or validate an externally migrated PostgreSQL schema.
+
+    PostgreSQL production deployments must run `fraudlens db-upgrade` with the
+    migration credential before starting the application with its restricted runtime role.
+    """
     engine = make_engine(database_url)
-    Base.metadata.create_all(engine)
-    _upgrade_tenant_columns(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
-    with sessions() as session:
-        tenant = session.scalar(select(Tenant).where(Tenant.slug == "default"))
-        if tenant is None:
-            tenant = Tenant(slug="default", name="Default workspace", active=True)
-            session.add(tenant)
-            session.flush()
-        tenant_id = tenant.id
-        session.execute(text("UPDATE users SET tenant_id = :tenant_id WHERE tenant_id IS NULL"), {"tenant_id": tenant_id})
-        session.execute(text("UPDATE cases SET tenant_id = :tenant_id WHERE tenant_id IS NULL"), {"tenant_id": tenant_id})
-        session.execute(text("UPDATE transaction_events SET tenant_id = :tenant_id WHERE tenant_id IS NULL"), {"tenant_id": tenant_id})
-        session.execute(text("UPDATE transaction_events SET producer_id = 'legacy' WHERE producer_id IS NULL"))
-        session.commit()
-        _seal_legacy_audit_events(session)
-        if engine.dialect.name == "postgresql":
-            session.execute(text("ALTER TABLE users ALTER COLUMN tenant_id SET NOT NULL"))
-            session.execute(text("ALTER TABLE cases ALTER COLUMN tenant_id SET NOT NULL"))
-            session.execute(text("ALTER TABLE transaction_events ALTER COLUMN tenant_id SET NOT NULL"))
-            session.execute(text("ALTER TABLE transaction_events ALTER COLUMN producer_id SET NOT NULL"))
-            session.execute(text("ALTER TABLE transaction_events ALTER COLUMN event_time SET NOT NULL"))
-            session.execute(text("ALTER TABLE transaction_events ALTER COLUMN schema_version SET NOT NULL"))
+
+    if engine.dialect.name == "sqlite":
+        # Local development and unit tests retain a convenient disposable DB workflow.
+        Base.metadata.create_all(engine)
+        _upgrade_tenant_columns(engine)
+        with sessions() as session:
+            tenant = session.scalar(select(Tenant).where(Tenant.slug == "default"))
+            if tenant is None:
+                tenant = Tenant(slug="default", name="Default workspace", active=True)
+                session.add(tenant)
+                session.flush()
+            tenant_id = tenant.id
+            session.execute(
+                text("UPDATE users SET tenant_id = :tenant_id WHERE tenant_id IS NULL"),
+                {"tenant_id": tenant_id},
+            )
+            session.execute(
+                text("UPDATE cases SET tenant_id = :tenant_id WHERE tenant_id IS NULL"),
+                {"tenant_id": tenant_id},
+            )
+            session.execute(
+                text("UPDATE transaction_events SET tenant_id = :tenant_id WHERE tenant_id IS NULL"),
+                {"tenant_id": tenant_id},
+            )
+            session.execute(
+                text("UPDATE transaction_events SET producer_id = 'legacy' WHERE producer_id IS NULL")
+            )
             session.commit()
-    _install_audit_guards(engine)
+            _seal_legacy_audit_events(session)
+        _install_audit_guards(engine)
+        return sessions
+
+    if engine.dialect.name != "postgresql":
+        engine.dispose()
+        raise RuntimeError("FraudLens supports SQLite for local use and PostgreSQL for production.")
+
+    with engine.connect() as connection:
+        table_names = set(__import__("sqlalchemy").inspect(connection).get_table_names())
+        if "alembic_version" not in table_names:
+            engine.dispose()
+            raise RuntimeError(
+                "PostgreSQL schema is not migrated. Run 'fraudlens db-upgrade' with "
+                "FRAUDLENS_MIGRATION_DATABASE_URL before starting the application."
+            )
+        revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one_or_none()
+    if revision != CURRENT_SCHEMA_REVISION:
+        engine.dispose()
+        raise RuntimeError(
+            f"PostgreSQL schema revision {revision!r} is not supported; expected "
+            f"{CURRENT_SCHEMA_REVISION!r}. Run 'fraudlens db-upgrade' before deployment."
+        )
     return sessions
 
 
