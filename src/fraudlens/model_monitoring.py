@@ -919,14 +919,6 @@ def persist_matured_label_drift_run(
                 action = "OPENED"
             else:
                 action = "REPEATED"
-                incident.last_seen_at = max(
-                    _monitoring_utc(incident.last_seen_at), evaluated_at
-                )
-                incident.occurrence_count += 1
-                incident.latest_run_id = run_id
-                incident.details = details
-                # Persist the new incident-to-run pointer before its REPEATED event is inserted.
-                session.flush()
                 # Acknowledgement is deliberately retained when the same incident recurs.
             session.add(
                 ModelMonitoringAlertEvent(
@@ -943,9 +935,17 @@ def persist_matured_label_drift_run(
                     created_at=now,
                 )
             )
-            # Persist the incident's latest-run pointer and matching lifecycle event
-            # before a notification insert is checked by database-level tenant guards.
+            # Insert lifecycle evidence first. A REPEATED incident update is allowed
+            # only when the matching event already exists in the same transaction.
             session.flush()
+            if action == "REPEATED":
+                incident.last_seen_at = max(
+                    _monitoring_utc(incident.last_seen_at), evaluated_at
+                )
+                incident.occurrence_count += 1
+                incident.latest_run_id = run_id
+                incident.details = details
+                session.flush()
             alert_ids.append(incident.id)
 
             if notifications_enabled:
