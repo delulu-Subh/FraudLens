@@ -355,7 +355,11 @@ def make_engine(database_url: str):
 def _upgrade_tenant_columns(engine) -> None:
     """Additive migration for installations created before tenant columns existed."""
     additions = {
-        "users": {"tenant_id": "INTEGER REFERENCES tenants(id)"},
+        "users": {
+            "tenant_id": "INTEGER REFERENCES tenants(id)",
+            "oidc_issuer": "VARCHAR(255)",
+            "oidc_subject": "VARCHAR(255)",
+        },
         "cases": {"tenant_id": "INTEGER REFERENCES tenants(id)"},
         "transaction_events": {
             "tenant_id": "INTEGER REFERENCES tenants(id)",
@@ -372,6 +376,7 @@ def _upgrade_tenant_columns(engine) -> None:
                 if name not in existing:
                     connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_users_tenant_id ON users (tenant_id)"))
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_users_oidc_identity ON users (oidc_issuer, oidc_subject)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_cases_tenant_id ON cases (tenant_id)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_transaction_events_tenant_id ON transaction_events (tenant_id)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_transaction_events_producer_id ON transaction_events (producer_id)"))
