@@ -15,8 +15,8 @@ from fraudlens.artifact_security import sign_model_artifact
 from fraudlens.config import Settings
 from fraudlens.model_registry import (
     ModelRegistryConflictError,
-    ModelRegistryPermissionError,
     ModelRegistryError,
+    ModelRegistryPermissionError,
     approve_model_version,
     deploy_approved_model,
     get_active_model_artifact,
