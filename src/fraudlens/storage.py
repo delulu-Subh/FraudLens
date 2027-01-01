@@ -8,7 +8,7 @@ import math
 import secrets
 import uuid
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +34,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0003_oidc_investigator_identity"
+CURRENT_SCHEMA_REVISION = "0004_producer_oauth_access_tokens"
 
 
 class Base(DeclarativeBase):
@@ -68,6 +68,24 @@ class ProducerCredential(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ProducerAccessToken(Base):
+    """Hashed, short-lived OAuth2 access token issued to one producer client."""
+
+    __tablename__ = "producer_access_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    producer_id: Mapped[int] = mapped_column(ForeignKey("producer_credentials.id"), index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    scopes: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class User(Base):
@@ -457,6 +475,136 @@ def authenticate_producer(session_factory, token: str) -> dict | None:
             "public_id": producer.public_id,
             "name": producer.name,
             "tenant_id": producer.tenant_id,
+        }
+        session.commit()
+        return identity
+
+
+
+def authenticate_producer_client(session_factory, client_id: str, client_secret: str) -> dict | None:
+    """Authenticate an OAuth2 client_credentials request using the one-time producer secret."""
+    import hmac
+
+    if not re.fullmatch(r"[a-f0-9]{16}", str(client_id or "")):
+        return None
+    parts = str(client_secret or "").split("_", 2)
+    if (
+        len(parts) != 3
+        or parts[0] != "flp"
+        or parts[1] != client_id
+    ):
+        return None
+    digest = hashlib.sha256(client_secret.encode("utf-8")).hexdigest()
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        producer = session.scalar(
+            select(ProducerCredential).where(ProducerCredential.public_id == client_id)
+        )
+        if (
+            producer is None
+            or not producer.active
+            or producer.revoked_at is not None
+            or (producer.expires_at is not None and producer.expires_at <= now)
+            or not hmac.compare_digest(producer.token_hash, digest)
+        ):
+            return None
+        tenant = session.get(Tenant, producer.tenant_id)
+        if tenant is None or not tenant.active:
+            return None
+        return {
+            "id": producer.id,
+            "public_id": producer.public_id,
+            "name": producer.name,
+            "tenant_id": producer.tenant_id,
+        }
+
+
+def issue_producer_access_token(
+    session_factory,
+    *,
+    client_id: str,
+    client_secret: str,
+    requested_scopes: list[str],
+    lifetime_seconds: int = 900,
+) -> dict | None:
+    """Issue an opaque OAuth2 bearer token; only the SHA-256 digest is persisted."""
+    allowed_scopes = {"transactions:write"}
+    scopes = sorted(set(requested_scopes))
+    if not scopes or not set(scopes).issubset(allowed_scopes):
+        raise ValueError("One or more requested OAuth scopes are not supported.")
+    if not isinstance(lifetime_seconds, int) or not 60 <= lifetime_seconds <= 3600:
+        raise ValueError("Producer access-token lifetime must be between 60 and 3600 seconds.")
+    identity = authenticate_producer_client(session_factory, client_id, client_secret)
+    if identity is None:
+        return None
+    access_token = f"flx_at_{secrets.token_urlsafe(48)}"
+    digest = hashlib.sha256(access_token.encode("utf-8")).hexdigest()
+    now = datetime.now(UTC)
+    expires_at = now + timedelta(seconds=lifetime_seconds)
+    with session_factory() as session:
+        session.add(
+            ProducerAccessToken(
+                token_hash=digest,
+                producer_id=identity["id"],
+                tenant_id=identity["tenant_id"],
+                scopes=scopes,
+                created_at=now,
+                expires_at=expires_at,
+            )
+        )
+        session.commit()
+    return {
+        "access_token": access_token,
+        "token_type": "Bearer",
+        "expires_in": lifetime_seconds,
+        "scope": " ".join(scopes),
+    }
+
+
+def authenticate_producer_access_token(
+    session_factory,
+    token: str,
+    *,
+    required_scope: str = "transactions:write",
+) -> dict | None:
+    """Validate a short-lived access token and its parent client/revocation state."""
+    import hmac
+
+    if not isinstance(token, str) or not token.startswith("flx_at_") or len(token) > 256:
+        return None
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        row = session.execute(
+            select(ProducerAccessToken, ProducerCredential)
+            .join(ProducerCredential, ProducerCredential.id == ProducerAccessToken.producer_id)
+            .where(ProducerAccessToken.token_hash == digest)
+        ).first()
+        if row is None:
+            return None
+        access, producer = row
+        tenant = session.get(Tenant, access.tenant_id)
+        if (
+            not hmac.compare_digest(access.token_hash, digest)
+            or access.revoked_at is not None
+            or access.expires_at <= now
+            or not producer.active
+            or producer.revoked_at is not None
+            or (producer.expires_at is not None and producer.expires_at <= now)
+            or producer.tenant_id != access.tenant_id
+            or tenant is None
+            or not tenant.active
+            or required_scope not in (access.scopes or [])
+        ):
+            return None
+        access.last_used_at = now
+        identity = {
+            "id": producer.id,
+            "public_id": producer.public_id,
+            "name": producer.name,
+            "tenant_id": producer.tenant_id,
+            "scopes": list(access.scopes or []),
+            "access_token_id": access.id,
         }
         session.commit()
         return identity
