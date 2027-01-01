@@ -16,7 +16,7 @@ from fraudlens.storage import (
     tenant_session,
 )
 
-MAX_COHORT_EVENTS = 100_000
+MAX_COHORT_EVENTS = 20_000
 DEFAULT_MINIMUM_LABELS = 500
 MINIMUM_CLASS_COUNT = 25
 
