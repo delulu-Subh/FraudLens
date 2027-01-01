@@ -41,8 +41,10 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [ ] Include and validate a real issuer/processor feature-provider adapter, source authentication and lineage.
 - [ ] Add OIDC/SSO for investigators and mTLS or scoped OAuth client credentials for producer identity.
 - [x] Exercise PostgreSQL 16 RLS in CI under a non-superuser, non-BYPASSRLS database owner, including cross-tenant SELECT and rejected INSERT.
-- [ ] Validate the migration/runtime privilege split, backups and RLS configuration in the deployment environment.
-- [ ] Separate database migration ownership from runtime privileges; add Alembic migration history.
+- [x] Add Alembic bootstrap migration for fresh and pre-Alembic PostgreSQL databases; PostgreSQL startup performs no DDL.
+- [x] Separate migration and DML-only runtime identities; CI asserts runtime has no schema CREATE or protected-table ownership privileges.
+- [x] Add PostgreSQL 16 CI backup/restore round-trip and rerun tenant RLS integration against the restored database.
+- [ ] Validate backup retention, point-in-time recovery, failover and restore RTO/RPO in the deployment environment.
 
 ## Milestone 5 — Durable event and production operations (not implemented)
 
@@ -52,7 +54,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [ ] Online/offline feature store, trusted entity history and cold-start policies.
 - [ ] Production model registry, approvals, rollback and champion/challenger deployment.
 - [ ] Delayed-label reconciliation, feedback governance and concept-drift performance monitoring.
-- [ ] External immutable audit replication and verified backup/restore.
+- [ ] External immutable audit replication, production backup retention and disaster-recovery verification.
 - [ ] p50/p95/p99 latency, concurrency, sustained load and failure-recovery evidence.
 - [ ] Independent penetration test, threat-model review, SBOM and container image scanning.
 
