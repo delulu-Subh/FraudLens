@@ -512,3 +512,50 @@ def test_final_backpressure_gate_rechecks_after_feature_enrichment(tmp_path: Pat
     with provider.session_factory() as session:
         assert session.scalar(select(TransactionEvent.id)) is None
         assert session.scalar(select(func.count(OutboxEvent.id))) == 1
+
+
+def test_operations_summary_emits_stalled_consumer_and_dlq_alerts(tmp_path: Path, monkeypatch):
+    from fraudlens.security import create_local_user
+    from fraudlens.web import app as web_module
+
+    app = make_test_app(tmp_path)
+    sessions = app.extensions["fraudlens_session_factory"]
+    create_local_user(
+        sessions,
+        username="ops-alert-admin",
+        password="ops-alert-admin-passphrase-987",
+        role="security_admin",
+    )
+    admin = app.test_client()
+    sign_in(
+        admin,
+        username="ops-alert-admin",
+        password="ops-alert-admin-passphrase-987",
+    )
+    monkeypatch.setattr(
+        web_module,
+        "_broker_metrics",
+        lambda _url: {
+            "status": "connected",
+            "scope": "shared_broker_global",
+            "publisher_dead_letter_length": 2,
+            "consumer_dead_letter_length": 1,
+            "consumer_groups": [
+                {
+                    "name": "fraudlens-workers",
+                    "pending": 3,
+                    "pending_age_status": "available",
+                    "stale_pending_sample_count": 1,
+                    "max_sampled_pending_idle_ms": 360_000,
+                }
+            ],
+        },
+    )
+
+    response = admin.get("/api/ops/summary")
+    assert response.status_code == 200
+    summary = response.get_json()
+    assert summary["status"] == "degraded"
+    assert "PUBLISHER_DLQ_NOT_EMPTY" in summary["alerts"]
+    assert "CONSUMER_DLQ_NOT_EMPTY" in summary["alerts"]
+    assert "CONSUMER_MESSAGES_STALLED" in summary["alerts"]
