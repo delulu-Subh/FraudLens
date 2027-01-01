@@ -126,6 +126,7 @@ Production requires:
 - PostgreSQL configured through FRAUDLENS_DATABASE_URL using sslmode=verify-full and a trusted sslrootcert path.
 - A dedicated migration login and a separate DML-only runtime login. Neither may be SUPERUSER or BYPASSRLS; only the migration identity owns schema objects.
 - TLS-protected Redis rate-limit storage, for example rediss://redis-host:6379/0?ssl_cert_reqs=required.
+- A durable Redis Streams broker configured through FRAUDLENS_BROKER_URL using TLS (rediss://...ssl_cert_reqs=required). It can be a separate Redis/Valkey instance from rate-limit storage.
 - A strong FRAUDLENS_SECRET_KEY (32+ characters).
 - An Ed25519 public key and a matching signed model artifact.
 - An installed trusted feature-provider adapter configured through FRAUDLENS_FEATURE_PROVIDER=module:factory.
@@ -160,6 +161,29 @@ The web process refuses runtime roles with SUPERUSER, BYPASSRLS, CREATEROLE, CRE
 Alembic applies the tenant/event backfill and forced RLS policies before the web service starts. For a legacy PostgreSQL installation whose existing FraudLens tables are owned by an old application role, a DBA must transfer the relevant FraudLens table, sequence and migration-function ownership to `fraudlens_migrator` (or temporarily grant it membership in the current owner role) before running the bootstrap migration; do not make the runtime role a member of the migration/owner role. Review ownership and grants explicitly rather than using broad `REASSIGN OWNED` on a shared database. SQLite retains automatic schema setup for local development/tests; PostgreSQL never changes schema during app startup.
 
 The PostgreSQL 16 CI job verifies migration under the migrator identity, tenant isolation under the restricted runtime identity, and a pg_dump/pg_restore round-trip followed by a second RLS test. Production backup retention, off-site protection, point-in-time recovery, restore RTO/RPO and failover still require environment-specific exercises.
+
+## Durable event delivery and worker operations
+
+A scored transaction, its optional investigation case/audit record, and a compact `outbox_events` row are committed in the same database transaction. The web request does not synchronously publish to Redis. If the broker is unavailable, the event remains pending in PostgreSQL and the ingestion response still reflects the committed scoring result.
+
+The separate worker claims rows using a bounded lease. PostgreSQL workers use `FOR UPDATE SKIP LOCKED`; each claim also carries a random lease token so a late worker cannot overwrite a newer claim. The worker publishes a Redis Stream record with a stable outbox event ID, then marks the row published. Failed publishes use exponential backoff and eventually go to `fraudlens:events:dead` after the configured attempt limit. The outbox row remains available for investigation.
+
+Run one pass from a separate process:
+
+```powershell
+$env:FRAUDLENS_BROKER_URL = "redis://127.0.0.1:6379/1"
+fraudlens outbox-worker --once --batch-size 100 --max-attempts 8
+```
+
+Run continuously under a process supervisor:
+
+```powershell
+fraudlens outbox-worker --poll-interval 1 --batch-size 100 --max-attempts 8
+```
+
+Production requires `FRAUDLENS_BROKER_URL` to use `rediss://` and `ssl_cert_reqs=required`. Keep this worker separate from the web process and do not expose the migration database URL to it. The worker uses the restricted runtime database role, iterates active tenants and dispatches each tenant under the transaction-local RLS context.
+
+**Delivery guarantee:** this implementation is at-least-once, not exactly-once. A crash after Redis accepts `XADD` but before PostgreSQL records the published state can cause the same outbox event to be emitted again. Consumers must persist/deduplicate the stable `event_id` before applying non-idempotent side effects. Redis stream retention, consumer groups, acknowledgements, replay, consumer retry/DLQ policy, and broker persistence/replication still need an operator policy and downstream consumer implementation. The outbox DLQ records exhausted publisher failures; it is not a substitute for consumer-side DLQ handling.
 
 ## Expected local data flow
 
