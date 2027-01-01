@@ -8,6 +8,10 @@ from fraudlens.config import Settings
 def test_production_migration_connection_uses_a_distinct_login_for_same_database():
     settings = Settings(
         environment="production",
+        oidc_issuer="https://identity.example/issuer",
+        oidc_client_id="fraudlens-test",
+        oidc_client_secret="not-a-real-secret",
+        oidc_redirect_uri="https://fraudlens.example/auth/oidc/callback",
         database_url=(
             "postgresql+psycopg://fraudlens_runtime:runtime-secret@db.example:5432/fraudlens"
             "?sslmode=verify-full&sslrootcert=/etc/ssl/root.pem"
