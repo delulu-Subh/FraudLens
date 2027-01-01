@@ -241,7 +241,7 @@ Apply schema changes before starting the application with `fraudlens db-upgrade`
 
 The repository CI applies Alembic under a separate migration identity, checks RLS under the restricted runtime identity, then performs a PostgreSQL custom-format backup/restore and repeats the isolation test against the restored database. This verifies the CI recovery path; it does not establish a production RPO/RTO, backup-retention policy or failover readiness.
 
-The local SSE implementation polls the database and remains a demonstration architecture. It is not a durable distributed stream processor and must not be horizontally scaled as-is. A production event architecture still needs a transactional outbox, broker/consumer groups, retries, dead-letter handling, replay, backpressure, backup/restore exercises, operational metrics and independent security testing.
+The dashboard SSE endpoint still polls the database for browser updates; it is not the durable event transport. Scored transactions now create a tenant-scoped PostgreSQL outbox record in the same database transaction. Run `fraudlens outbox-worker` as a separate process to publish to the configured Redis Streams broker; failed publishes are retried with exponential backoff and exhausted publisher attempts are sent to a dead-letter stream. Delivery is at-least-once, so consumers must deduplicate the stable event ID. Consumer groups, acknowledgements, consumer-side retries/DLQ, replay/backpressure, broker failover and production operational metrics remain to be configured and independently tested.
 
 For a full local start-up sequence and troubleshooting, see docs/REALTIME_RUNBOOK.md.
 
