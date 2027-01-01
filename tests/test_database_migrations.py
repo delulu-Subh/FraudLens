@@ -84,6 +84,18 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
         tables = set(inspect(engine).get_table_names())
         user_columns = {column["name"] for column in inspect(engine).get_columns("users")}
         assert {"oidc_issuer", "oidc_subject"}.issubset(user_columns)
+        event_columns = {column["name"] for column in inspect(engine).get_columns("transaction_events")}
+        assert {
+            "source_system",
+            "source_record_id",
+            "source_version",
+            "source_key_id",
+            "provenance_verified",
+            "provenance",
+        }.issubset(event_columns)
+        assert "uq_transaction_source_record" in {
+            item["name"] for item in inspect(engine).get_indexes("transaction_events")
+        }
         assert {
             "alembic_version",
             "tenants",
