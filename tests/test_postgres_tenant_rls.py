@@ -57,7 +57,7 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
                 "SELECT 1 FROM pg_class c "
                 "JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname = 'public' "
-                "AND c.relname IN ('cases', 'transaction_events', 'audit_events', 'outbox_events', 'producer_access_tokens', 'consumed_event_receipts', 'model_shadow_predictions', 'transaction_label_events') "
+                "AND c.relname IN ('cases', 'transaction_events', 'audit_events', 'outbox_events', 'producer_access_tokens', 'consumed_event_receipts', 'model_shadow_predictions', 'transaction_label_events', 'model_monitoring_runs', 'model_monitoring_alerts', 'model_monitoring_alert_events', 'model_monitoring_notifications') "
                 "AND (c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user) OR pg_has_role(current_user, c.relowner, 'MEMBER'))"
                 ") "
                 "FROM pg_roles WHERE rolname = current_user"
@@ -115,7 +115,7 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         tenant_id=tenant_a_id,
         environment="testing",
     )
-    monitoring_run_b = persist_matured_label_drift_run(
+    persist_matured_label_drift_run(
         sessions,
         {
             "tenant_id": tenant_b_id,
