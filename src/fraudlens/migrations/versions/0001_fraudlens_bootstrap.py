@@ -242,6 +242,10 @@ def upgrade() -> None:
             "model_shadow_assignments",
             "model_shadow_predictions",
             "transaction_label_events",
+            "model_monitoring_runs",
+            "model_monitoring_alerts",
+            "model_monitoring_alert_events",
+            "model_monitoring_notifications",
         }:
             continue
         table = source_table.to_metadata(baseline_metadata)
