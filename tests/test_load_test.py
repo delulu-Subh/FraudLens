@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from scripts.load_test import build_event_payload, percentile, run_load_test
+from fraudlens.load_test import build_event_payload, percentile, run_load_test
 
 
 def test_load_payload_never_includes_development_features_by_default():
