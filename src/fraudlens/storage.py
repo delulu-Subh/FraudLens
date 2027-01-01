@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 import secrets
@@ -31,12 +32,15 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy import event as sqlalchemy_event
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
 CURRENT_SCHEMA_REVISION = "0009_shadow_and_delayed_labels"
+
+
+logger = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):
@@ -1226,25 +1230,37 @@ def record_realtime_transaction(
         session.add(event_record)
         session.flush()
         for shadow in shadow_predictions or []:
-            prediction_status = str(shadow.get("prediction_status", "ERROR"))
-            model_score = shadow.get("model_score")
-            session.add(
-                ModelShadowPrediction(
-                    transaction_event_id=event_record.id,
-                    tenant_id=tenant_id,
-                    model_version_id=str(shadow["model_version_id"]),
-                    prediction_status=prediction_status,
-                    model_score=float(model_score) if model_score is not None else None,
-                    score_kind=str(shadow.get("score_kind", "uncalibrated_model_score"))[:40],
-                    decision_threshold=(
-                        float(shadow["decision_threshold"])
-                        if shadow.get("decision_threshold") is not None else None
-                    ),
-                    risk_tier=str(shadow["risk_tier"]) if shadow.get("risk_tier") else None,
-                    error_code=str(shadow["error_code"])[:80] if shadow.get("error_code") else None,
-                    created_at=datetime.now(UTC),
+            model_version = str(shadow.get("model_version_id", ""))[:64]
+            try:
+                with session.begin_nested():
+                    prediction_status = str(shadow.get("prediction_status", "ERROR"))
+                    model_score = shadow.get("model_score")
+                    if not model_version:
+                        raise ValueError("Shadow prediction is missing a model version.")
+                    session.add(
+                        ModelShadowPrediction(
+                            transaction_event_id=event_record.id,
+                            tenant_id=tenant_id,
+                            model_version_id=model_version,
+                            prediction_status=prediction_status,
+                            model_score=float(model_score) if model_score is not None else None,
+                            score_kind=str(shadow.get("score_kind", "uncalibrated_model_score"))[:40],
+                            decision_threshold=(
+                                float(shadow["decision_threshold"])
+                                if shadow.get("decision_threshold") is not None else None
+                            ),
+                            risk_tier=str(shadow["risk_tier"]) if shadow.get("risk_tier") else None,
+                            error_code=str(shadow["error_code"])[:80] if shadow.get("error_code") else None,
+                            created_at=datetime.now(UTC),
+                        )
+                    )
+                    session.flush()
+            except (SQLAlchemyError, ValueError, TypeError, KeyError, OverflowError) as exc:
+                logger.warning(
+                    "Skipping invalid shadow prediction for model %s (%s)",
+                    model_version[:12] or "unknown",
+                    type(exc).__name__,
                 )
-            )
         outbox_payload = {
             "event_id": event_record.id,
             "transaction_ref": event_record.transaction_ref,
