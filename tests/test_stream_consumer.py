@@ -14,7 +14,13 @@ from fraudlens.stream_consumer import (
 )
 
 
-def _message(message_id: str = "1700000000000-0", *, tenant_id: int = 1, payload=None):
+def _message(
+    message_id: str = "1700000000000-0",
+    *,
+    event_id: str = "11111111-1111-4111-8111-111111111111",
+    tenant_id: int = 1,
+    payload=None,
+):
     data = payload or {
         "event_id": 123,
         "transaction_ref": "t1:producer:txn-1",
@@ -24,7 +30,7 @@ def _message(message_id: str = "1700000000000-0", *, tenant_id: int = 1, payload
         "provenance_verified": True,
     }
     return message_id, {
-        "event_id": message_id,
+        "event_id": event_id,
         "tenant_id": str(tenant_id),
         "event_type": "transaction.scored",
         "payload": json.dumps(data, separators=(",", ":")),
@@ -109,19 +115,20 @@ def test_consumer_receipt_deduplicates_repeated_delivery():
     second = process_stream_event(
         sessions,
         consumer_name="consumer-test",
-        message_id=message_id,
+        message_id="1700000000001-0",
         fields=fields,
         handler=handler,
     )
 
     assert first == "processed"
     assert second == "duplicate"
-    assert handler.calls == [message_id]
+    stable_event_id = fields["event_id"]
+    assert handler.calls == [stable_event_id]
     with sessions() as session:
         receipts = session.scalars(select(ConsumedEventReceipt)).all()
         assert len(receipts) == 1
         assert receipts[0].consumer_name == "consumer-test"
-        assert receipts[0].event_id == message_id
+        assert receipts[0].event_id == stable_event_id
         assert receipts[0].payload_hash
 
 
@@ -138,7 +145,8 @@ def test_consumer_rejects_event_id_reuse_with_different_payload():
     )
 
     _same_id, tampered = _message(
-        message_id,
+        "1700000000002-0",
+        event_id=fields["event_id"],
         payload={"event_id": 999, "risk_tier": "LOW"},
     )
     with pytest.raises(ConsumerEventError, match="reused with different content"):
@@ -149,7 +157,7 @@ def test_consumer_rejects_event_id_reuse_with_different_payload():
             fields=tampered,
             handler=handler,
         )
-    assert handler.calls == [message_id]
+    assert handler.calls == [fields["event_id"]]
 
 
 def test_consumer_acknowledges_only_after_handler_and_receipt_commit():
@@ -175,7 +183,7 @@ def test_consumer_acknowledges_only_after_handler_and_receipt_commit():
         "failed": 0,
     }
     assert redis.acks == [message[0]]
-    assert handler.calls == [message[0]]
+    assert handler.calls == [message[1]["event_id"]]
 
 
 def test_failed_handler_stays_pending_then_moves_to_consumer_dlq():
@@ -234,4 +242,6 @@ def test_malformed_stream_message_is_dead_lettered_before_ack():
     assert result["acknowledged"] == 1
     assert redis.acks == [message_id]
     assert redis.dead_letters[0][1]["error_type"] == "ConsumerEventError"
+    assert redis.dead_letters[0][1]["stream_entry_id"] == message_id
+    assert redis.dead_letters[0][1]["event_id"] == fields["event_id"]
     assert handler.calls == []
