@@ -236,6 +236,19 @@ The configured handler must implement handle_event(session, event). It runs insi
 
 The database receipt makes database-local handler effects atomic with the receipt, but cannot make an arbitrary external HTTP side effect exactly-once. Any handler that calls an external service must pass the stable event_id as that service's idempotency key (or write its own transactional outbox in the handler's database transaction).
 
+### Bundled signed HTTPS webhook handler
+
+FraudLens includes a reusable HTTPS event sink at `fraudlens.webhook_handler:create_webhook_event_handler`. Configure it in the consumer process:
+
+~~~text
+FRAUDLENS_EVENT_HANDLER=fraudlens.webhook_handler:create_webhook_event_handler
+FRAUDLENS_EVENT_WEBHOOK_URL=https://risk-ops.example/events
+FRAUDLENS_EVENT_WEBHOOK_SECRET=<32-plus-random-characters>
+FRAUDLENS_EVENT_WEBHOOK_TIMEOUT_SECONDS=5
+~~~
+
+The handler sends a compact JSON envelope using TLS certificate verification, an HMAC-SHA256 signature in `X-FraudLens-Signature`, and the stable outbox UUID in both `Idempotency-Key` and `X-FraudLens-Event-ID`. Redirects are disabled, timeouts are bounded, non-2xx responses cause consumer retry, and request exception details are not returned to logs. The receiver must verify the HMAC in constant time, persist the idempotency key, and return 2xx only after durable acceptance. Repeated deliveries with the same key must not repeat a business side effect. This is a generic integration adapter, not a fraud decision or case-management system; the receiving service and its domain semantics still require implementation and staging validation. Restrict outbound network access to the configured receiver at the infrastructure layer.
+
 ### Single-record dead-letter replay
 
 Replay is an explicit operator action. First inspect the DLQ entry and verify why it failed:
