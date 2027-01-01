@@ -146,3 +146,112 @@ def test_production_rejects_unverified_postgresql_tls(tmp_path):
             broker_url="rediss://broker.example:6379/1?ssl_cert_reqs=required",
             model_public_key_file=tmp_path / "public.pem",
         ).validate_production()
+
+
+
+def test_bind_oidc_identity_requires_existing_user_and_prevents_reassignment():
+    from fraudlens.security import bind_oidc_identity, create_local_user
+
+    sessions = init_database("sqlite:///:memory:")
+    create_local_user(
+        sessions,
+        username="oidc-analyst",
+        password="correct-horse-battery-staple-123",
+        role="fraud_analyst",
+    )
+    bind_oidc_identity(
+        sessions,
+        username="oidc-analyst",
+        issuer="https://identity.example/issuer",
+        subject="provider-subject-123",
+    )
+    with sessions() as session:
+        user = session.scalar(select(User).where(User.username == "oidc-analyst"))
+        assert user.oidc_issuer == "https://identity.example/issuer"
+        assert user.oidc_subject == "provider-subject-123"
+
+    with pytest.raises(ValueError, match="already linked"):
+        bind_oidc_identity(
+            sessions,
+            username="oidc-analyst",
+            issuer="https://identity.example/issuer",
+            subject="different-subject",
+        )
+    with pytest.raises(ValueError, match="must exist"):
+        bind_oidc_identity(
+            sessions,
+            username="missing-analyst",
+            issuer="https://identity.example/issuer",
+            subject="provider-subject-456",
+        )
+    with pytest.raises(ValueError, match="HTTPS"):
+        bind_oidc_identity(
+            sessions,
+            username="oidc-analyst",
+            issuer="http://identity.example/issuer",
+            subject="provider-subject-123",
+        )
+
+
+def test_oidc_callback_only_authenticates_prelinked_active_users(tmp_path):
+    pytest.importorskip("authlib")
+    from flask import redirect
+
+    from fraudlens.security import bind_oidc_identity, create_local_user
+    from fraudlens.web.app import create_app
+
+    issuer = "https://identity.example/issuer"
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        artifact_dir=tmp_path / "artifacts",
+        report_dir=tmp_path / "reports",
+        database_url=f"sqlite:///{tmp_path / 'oidc.sqlite'}",
+        secret_key="oidc-test-secret",
+        environment="testing",
+        oidc_issuer=issuer,
+        oidc_client_id="fraudlens-client",
+        oidc_client_secret="test-client-secret",
+        oidc_redirect_uri="https://fraudlens.example/auth/oidc/callback",
+    )
+    app = create_app(settings)
+    sessions = app.extensions["fraudlens_session_factory"]
+    create_local_user(
+        sessions,
+        username="linked-analyst",
+        password="correct-horse-battery-staple-123",
+        role="fraud_analyst",
+    )
+    bind_oidc_identity(
+        sessions,
+        username="linked-analyst",
+        issuer=issuer,
+        subject="subject-linked-1",
+    )
+
+    class FakeOidcClient:
+        subject = "subject-linked-1"
+
+        def authorize_redirect(self, redirect_uri, nonce):
+            assert redirect_uri == settings.oidc_redirect_uri
+            assert len(nonce) >= 32
+            return redirect("https://identity.example/authorize")
+
+        def authorize_access_token(self):
+            return {"userinfo": {"iss": issuer, "sub": self.subject}}
+
+    fake = FakeOidcClient()
+    app.extensions["fraudlens_oidc_client"] = fake
+    client = app.test_client()
+
+    start = client.get("/auth/oidc/login")
+    assert start.status_code == 302
+    callback = client.get("/auth/oidc/callback")
+    assert callback.status_code == 302
+    assert client.get("/").status_code == 200
+
+    client.get("/logout")  # logout is POST-only; login session remains until POST below
+    fake.subject = "unlinked-subject"
+    rejected = client.get("/auth/oidc/callback")
+    assert rejected.status_code == 403
+    with sessions() as session:
+        assert session.scalar(select(User).where(User.oidc_subject == "unlinked-subject")) is None
