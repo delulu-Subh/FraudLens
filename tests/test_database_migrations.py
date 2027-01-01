@@ -150,6 +150,12 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
         assert "ix_outbox_tenant_status_available" in {
             item["name"] for item in inspect(engine).get_indexes("outbox_events")
         }
+        event_foreign_keys = inspect(engine).get_foreign_keys("transaction_events")
+        assert any(
+            item.get("referred_table") == "model_versions"
+            and item.get("constrained_columns") == ["model_version_id"]
+            for item in event_foreign_keys
+        )
         assert {
             "alembic_version",
             "tenants",
