@@ -65,9 +65,13 @@ from fraudlens.storage import (
     create_cases,
     init_database,
     record_realtime_transaction,
-    tenant_session,
+    append_audit_event,
     authenticate_producer_client,
+    create_cases,
+    init_database,
     issue_producer_access_token,
+    record_realtime_transaction,
+    tenant_session,
 )
 
 ALLOWED_STATUSES = {"NEW", "IN_REVIEW", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "ESCALATED"}
