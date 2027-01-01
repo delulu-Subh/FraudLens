@@ -321,6 +321,34 @@ def upgrade() -> None:
             BEFORE UPDATE ON model_monitoring_alerts
             FOR EACH ROW EXECUTE FUNCTION fraudlens_guard_monitoring_alert_update();
 
+            CREATE OR REPLACE FUNCTION fraudlens_guard_monitoring_notification_insert()
+            RETURNS trigger LANGUAGE plpgsql AS $fn$
+            BEGIN
+                IF NEW.status IS DISTINCT FROM 'PENDING'
+                   OR NEW.attempts <> 0
+                   OR NEW.lease_until IS NOT NULL
+                   OR NEW.lease_token IS NOT NULL
+                   OR NEW.sent_at IS NOT NULL
+                   OR NEW.last_error IS NOT NULL
+                   OR NOT EXISTS (
+                       SELECT 1
+                       FROM model_monitoring_alerts a
+                       JOIN model_monitoring_runs r ON r.id = NEW.run_id
+                       WHERE a.id = NEW.alert_id
+                         AND a.tenant_id = NEW.tenant_id
+                         AND a.latest_run_id = NEW.run_id
+                         AND r.tenant_id = NEW.tenant_id
+                         AND r.environment = a.environment
+                         AND r.champion_model_version_id = a.champion_model_version_id
+                   ) THEN
+                    RAISE EXCEPTION 'monitoring notification must reference a same-tenant current alert and run and start pending';
+                END IF;
+                RETURN NEW;
+            END; $fn$;
+            CREATE TRIGGER model_monitoring_notification_insert_guard
+            BEFORE INSERT ON model_monitoring_notifications
+            FOR EACH ROW EXECUTE FUNCTION fraudlens_guard_monitoring_notification_insert();
+
             CREATE OR REPLACE FUNCTION fraudlens_guard_monitoring_notification()
             RETURNS trigger LANGUAGE plpgsql AS $fn$
             BEGIN
@@ -474,6 +502,28 @@ def upgrade() -> None:
              )
              OR NEW.status NOT IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED')
             BEGIN SELECT RAISE(ABORT, 'monitoring alert changes require an audited lifecycle transition'); END
+        """))
+        connection.execute(text("""
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_notifications_insert_guard
+            BEFORE INSERT ON model_monitoring_notifications
+            WHEN NEW.status IS NOT 'PENDING'
+             OR NEW.attempts != 0
+             OR NEW.lease_until IS NOT NULL
+             OR NEW.lease_token IS NOT NULL
+             OR NEW.sent_at IS NOT NULL
+             OR NEW.last_error IS NOT NULL
+             OR NOT EXISTS (
+                SELECT 1
+                FROM model_monitoring_alerts a
+                JOIN model_monitoring_runs r ON r.id = NEW.run_id
+                WHERE a.id = NEW.alert_id
+                  AND a.tenant_id = NEW.tenant_id
+                  AND a.latest_run_id = NEW.run_id
+                  AND r.tenant_id = NEW.tenant_id
+                  AND r.environment = a.environment
+                  AND r.champion_model_version_id IS a.champion_model_version_id
+             )
+            BEGIN SELECT RAISE(ABORT, 'monitoring notification must reference a same-tenant current alert and run and start pending'); END
         """))
         connection.execute(text("""
             CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_notifications_identity_guard
