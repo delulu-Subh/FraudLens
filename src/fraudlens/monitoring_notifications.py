@@ -39,6 +39,12 @@ def validate_monitoring_webhook(url: str | None, secret: str | None) -> bool:
         )
     parsed = urlsplit(url)
     hostname = parsed.hostname
+    try:
+        port = parsed.port
+    except ValueError:
+        raise MonitoringWebhookConfigurationError(
+            "Monitoring webhook URL contains an invalid port."
+        ) from None
     if (
         parsed.scheme != "https"
         or not hostname
@@ -46,7 +52,7 @@ def validate_monitoring_webhook(url: str | None, secret: str | None) -> bool:
         or parsed.password
         or parsed.query
         or parsed.fragment
-        or parsed.port not in (None, 443)
+        or port not in (None, 443)
         or hostname.lower() in {"localhost", "localhost.localdomain"}
         or hostname.lower().endswith((".local", ".internal", ".localhost"))
     ):
