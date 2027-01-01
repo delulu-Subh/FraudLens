@@ -228,9 +228,9 @@ class TransactionEvent(Base):
     model_score: Mapped[float] = mapped_column(Float)
     score_kind: Mapped[str] = mapped_column(String(40), default="uncalibrated_model_score")
     decision_threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
-    model_version_id: Mapped[str | None] = mapped_column(
-        ForeignKey("model_versions.model_version"), nullable=True, index=True
-    )
+    # The FK is created by Alembic revision 0009; keeping ORM metadata free
+    # of this future-version reference preserves the immutable 0001 bootstrap snapshot.
+    model_version_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     risk_percentile: Mapped[float] = mapped_column(Float)
     risk_tier: Mapped[str] = mapped_column(String(12), index=True)
     source: Mapped[str] = mapped_column(String(80), default="api")
