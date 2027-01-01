@@ -6,20 +6,23 @@
       <p class="eyebrow">FRAUD OPERATIONS / LOCAL SIMULATION</p>
       <h1>Live transaction monitoring</h1>
       <p class="muted">Stream transactions into the scoring API, prioritize risk, and route flagged events for human investigation.</p>
-      <div class="connection-line"><span id="stream-dot" class="connection-dot {% if model_ready %}online{% else %}offline{% endif %}"></span><span id="stream-status">{% if model_ready %}Waiting for live events{% else %}Model bundle required{% endif %}</span><span class="pill">1-second event updates</span></div>
+      <div class="connection-line"><span id="stream-dot" class="connection-dot {% if model_ready %}online{% else %}offline{% endif %}"></span><span id="stream-status">{% if model_ready %}Waiting for live events{% else %}Model bundle required or not verified{% endif %}</span><span class="pill">1-second event updates</span></div>
     </div>
+    {% if current_user.role in ['fraud_analyst', 'senior_investigator', 'ml_engineer', 'security_admin'] %}
     <form class="upload-form" action="{{ url_for('score_upload') }}" method="post" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label for="file">Batch scoring (CSV)</label>
       <div class="upload-row"><input id="file" type="file" name="file" accept=".csv" required><button type="submit">Score batch</button></div>
     </form>
+    {% endif %}
   </section>
 
   {% if not model_ready %}
-    <div class="flash error">No model bundle found. Train a model first with <code>fraudlens train --data data/raw/demo_transactions.csv</code>.</div>
+    <div class="flash error">No valid model bundle found. Train a model first; production deployments must also sign it with the configured Ed25519 key.</div>
   {% endif %}
 
   <section class="metrics-grid metrics-grid-four">
-    <article class="metric"><span>Transactions scored</span><strong id="metric-total">{{ summary.total_transactions }}</strong><small>All streaming API events</small></article>
+    <article class="metric"><span>Transactions scored</span><strong id="metric-total">{{ summary.total_transactions }}</strong><small>All authenticated API events</small></article>
     <article class="metric"><span>Events / last minute</span><strong id="metric-rate">{{ summary.transactions_last_minute }}</strong><small>Recent ingestion activity</small></article>
     <article class="metric"><span>Flagged transactions</span><strong id="metric-flagged">{{ summary.flagged_transactions }}</strong><small>HIGH + MEDIUM model risk</small></article>
     <article class="metric"><span>Open investigations</span><strong id="metric-open">{{ summary.open_cases }}</strong><small>NEW, IN REVIEW or ESCALATED</small></article>
@@ -65,23 +68,32 @@
       };
       const addEvent = (event) => {
         if (empty) empty.remove();
-        if (body.querySelector(`[data-event-id="${event.id}"]`)) return;
+        if (body.querySelector('[data-event-id="' + event.id + '"]')) return;
         const row = document.createElement("tr");
         row.dataset.eventId = event.id;
         const values = [event.transaction_id, new Date(event.created_at).toLocaleTimeString(), event.risk_tier,
-          Number(event.model_score).toFixed(6), `${Number(event.risk_percentile).toFixed(1)}%`,
-          `${event.source}${event.scenario ? ` · ${event.scenario}` : ""}`];
+          Number(event.model_score).toFixed(6), Number(event.risk_percentile).toFixed(1) + "%",
+          event.source + (event.scenario ? " · " + event.scenario : "")];
         values.forEach((value, index) => {
           const cell = document.createElement("td");
           cell.textContent = value ?? "—";
           if (index === 0 || index === 3) cell.classList.add("mono");
-          if (index === 2) { const badge = document.createElement("span"); badge.className = `risk risk-${String(value).toLowerCase()}`; badge.textContent = value; cell.textContent = ""; cell.appendChild(badge); }
+          if (index === 2) {
+            const badge = document.createElement("span");
+            badge.className = "risk risk-" + String(value).toLowerCase();
+            badge.textContent = value;
+            cell.textContent = "";
+            cell.appendChild(badge);
+          }
           row.appendChild(cell);
         });
         const action = document.createElement("td");
         if (event.case_id) {
-          const link = document.createElement("a"); link.className = "table-link";
-          link.href = `/cases/${event.case_id}`; link.textContent = "Review case →"; action.appendChild(link);
+          const link = document.createElement("a");
+          link.className = "table-link";
+          link.href = "/cases/" + encodeURIComponent(event.case_id);
+          link.textContent = "Review case →";
+          action.appendChild(link);
         } else { action.textContent = "Not queued"; action.className = "muted"; }
         row.appendChild(action);
         body.prepend(row);
@@ -90,17 +102,14 @@
       const stream = new EventSource("{{ url_for('event_stream', after=(recent_events[0].id if recent_events else 0)) }}");
       stream.addEventListener("open", () => setConnected(true, "Live event stream connected"));
       stream.addEventListener("error", () => setConnected(false, "Reconnecting to event stream…"));
-      stream.addEventListener("transaction", (message) => { try { addEvent(JSON.parse(message.data)); } catch (_) { /* Ignore malformed UI event. */ } });
+      stream.addEventListener("transaction", (message) => addEvent(JSON.parse(message.data)));
       stream.addEventListener("summary", (message) => {
-        try {
-          const data = JSON.parse(message.data);
-          number("metric-total", data.total_transactions);
-          number("metric-rate", data.transactions_last_minute);
-          number("metric-flagged", data.flagged_transactions);
-          number("metric-open", data.open_cases);
-        } catch (_) { /* Ignore malformed summary. */ }
+        const summary = JSON.parse(message.data);
+        number("metric-total", summary.total_transactions);
+        number("metric-rate", summary.transactions_last_minute);
+        number("metric-flagged", summary.flagged_transactions);
+        number("metric-open", summary.open_cases);
       });
-      window.addEventListener("beforeunload", () => stream.close());
     })();
   </script>
 {% endblock %}

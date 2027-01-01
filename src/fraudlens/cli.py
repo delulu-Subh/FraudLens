@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from getpass import getpass
 from pathlib import Path
 
 from fraudlens.config import Settings, ensure_project_dirs
@@ -50,30 +51,39 @@ def build_parser() -> argparse.ArgumentParser:
     plot.add_argument("--bundle", default="artifacts/model_bundle.joblib")
     plot.add_argument("--output-dir", default="reports")
 
-    serve = sub.add_parser("serve", help="Start the Flask investigator UI")
+    serve = sub.add_parser("serve", help="Start the local development server")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=5000)
     serve.add_argument("--debug", action="store_true")
 
-    simulate = sub.add_parser("simulate", help="Send synthetic transactions to the real-time scoring API")
+    simulate = sub.add_parser("simulate", help="Send synthetic events to the authenticated scoring API")
     simulate.add_argument("--bundle", default="artifacts/model_bundle.joblib")
     simulate.add_argument("--api-url", default="http://127.0.0.1:5000")
-    simulate.add_argument("--count", type=int, default=100, help="Number of events; 0 runs until Ctrl+C")
-    simulate.add_argument("--interval", type=float, default=1.0, help="Seconds between events")
-    simulate.add_argument("--anomaly-rate", type=float, default=0.05, help="Share with injected synthetic anomalies")
+    simulate.add_argument("--count", type=int, default=100)
+    simulate.add_argument("--interval", type=float, default=1.0)
+    simulate.add_argument("--anomaly-rate", type=float, default=0.05)
     simulate.add_argument("--seed", type=int, default=42)
+
+    user = sub.add_parser("create-user", help="Create a local investigator account")
+    user.add_argument("--username", required=True)
+    user.add_argument("--role", required=True, choices=[
+        "fraud_analyst", "senior_investigator", "ml_engineer", "security_admin", "auditor"
+    ])
+
+    sign = sub.add_parser("sign-model", help="Sign a trained model bundle with an offline Ed25519 key")
+    sign.add_argument("--bundle", required=True)
+    sign.add_argument("--private-key", required=True, help="Path to an Ed25519 PEM private key")
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
-    ensure_project_dirs(Settings.from_env())
+    settings = Settings.from_env()
+    ensure_project_dirs(settings)
 
     if args.command == "demo-data":
-        path = write_demo_transactions(args.output, args.rows, args.fraud_rate)
-        print(f"Synthetic demo data written to {path}")
+        print(f"Synthetic demo data written to {write_demo_transactions(args.output, args.rows, args.fraud_rate)}")
         return
-
     if args.command == "train":
         frame = read_transactions(args.data)
         report = train_and_evaluate(
@@ -88,55 +98,69 @@ def main() -> None:
         )
         print(json.dumps(report, indent=2, default=list))
         return
-
     if args.command == "score":
-        frame = read_transactions(args.data)
-        result = score_dataframe(frame, load_bundle(args.bundle), args.model)
+        result = score_dataframe(read_transactions(args.data), load_bundle(args.bundle), args.model)
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
         result.to_csv(output, index=False)
         print(f"Scored {len(result)} transactions. Output: {output}")
         print(result[["rank", "model_score", "risk_percentile", "risk_tier"]].head(10).to_string(index=False))
         return
-
     if args.command == "drift":
         bundle = load_bundle(args.bundle)
         features = bundle["feature_columns"]
-        reference = read_transactions(args.reference)[features]
-        current = read_transactions(args.current)[features]
-        result = compare_drift(reference, current, features)
+        result = compare_drift(read_transactions(args.reference)[features], read_transactions(args.current)[features], features)
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
         result.to_csv(output, index=False)
         print(result.to_string(index=False))
         return
-
     if args.command == "plot":
         from fraudlens.plotting import create_evaluation_plots
-
         for path in create_evaluation_plots(args.bundle, args.output_dir):
             print(f"Plot written to {path}")
         return
-
     if args.command == "simulate":
-        bundle = load_bundle(args.bundle)
         run_simulator(
-            bundle,
+            load_bundle(args.bundle),
             api_url=args.api_url,
+            api_token=settings.api_token or "",
             count=args.count,
             interval=args.interval,
             anomaly_rate=args.anomaly_rate,
             seed=args.seed,
         )
         return
-
+    if args.command == "create-user":
+        from fraudlens.security import create_local_user
+        from fraudlens.storage import init_database
+        password = getpass("New account password (minimum 14 characters): ")
+        confirmation = getpass("Confirm password: ")
+        if password != confirmation:
+            raise SystemExit("Passwords do not match.")
+        create_local_user(
+            init_database(settings.database_url),
+            username=args.username,
+            password=password,
+            role=args.role,
+        )
+        print(f"Created {args.role} account {args.username.strip().lower()}.")
+        return
+    if args.command == "sign-model":
+        from fraudlens.artifact_security import sign_model_artifact
+        manifest = sign_model_artifact(args.bundle, args.private_key)
+        print(f"Signed model manifest written to {manifest}")
+        return
     if args.command == "serve":
+        if settings.environment == "production":
+            raise SystemExit("The Flask development server is disabled in production. Start with Gunicorn.")
+        if args.debug and settings.environment != "development":
+            raise SystemExit("Debug mode is available only in development.")
         try:
             from fraudlens.web.app import create_app
         except ImportError as exc:
-            raise SystemExit("Install the web dependencies with `pip install -e '.[web]'`.") from exc
-        app = create_app()
-        app.run(host=args.host, port=args.port, debug=args.debug)
+            raise SystemExit("Install the web dependencies with pip install -e '.[web]'.") from exc
+        create_app(settings).run(host=args.host, port=args.port, debug=args.debug)
 
 
 if __name__ == "__main__":

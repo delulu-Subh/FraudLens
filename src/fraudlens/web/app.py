@@ -1,23 +1,41 @@
-"""Flask application factory for batch upload, streaming scoring and investigations."""
+"""Authenticated Flask application for batch scoring and investigation."""
 
 from __future__ import annotations
 
 import json
+import secrets
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from flask import Flask, Response, flash, jsonify, redirect, render_template, request, stream_with_context, url_for
 import pandas as pd
-from sqlalchemy import func, select
+from flask import (
+    Flask, Response, flash, jsonify, redirect, render_template, request,
+    stream_with_context, url_for,
+)
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from flask_login import LoginManager, current_user, login_user, login_required, logout_user
+from flask_wtf.csrf import CSRFProtect
+from sqlalchemy import func, select, text
+from werkzeug.security import check_password_hash
 
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.explain import explain_with_shap
 from fraudlens.realtime import TransactionValidationError, score_transaction, validate_transaction_payload
 from fraudlens.scoring import load_bundle, score_dataframe
-from fraudlens.storage import AuditEvent, Case, DuplicateTransactionError, TransactionEvent, create_cases, init_database, record_realtime_transaction
+from fraudlens.security import (
+    BATCH_SCORE_ROLES, CASE_READ_ROLES, CASE_REVIEW_ROLES, DASHBOARD_ROLES,
+    require_api_token, require_roles,
+)
+from fraudlens.storage import (
+    Case, DuplicateTransactionError, TransactionEvent, User,
+    append_audit_event, create_cases, init_database, record_realtime_transaction,
+)
 
 ALLOWED_STATUSES = {"NEW", "IN_REVIEW", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "ESCALATED"}
+API_BODY_LIMIT = 1024 * 1024
 
 
 def _event_dict(event: TransactionEvent) -> dict:
@@ -62,43 +80,156 @@ def _summary(session) -> dict:
     }
 
 
+def _safe_redirect_target(candidate: str | None) -> str | None:
+    if not candidate:
+        return None
+    parsed = urlsplit(candidate)
+    if parsed.scheme or parsed.netloc or not candidate.startswith("/") or candidate.startswith("//"):
+        return None
+    return candidate
+
+
 def create_app(settings: Settings | None = None) -> Flask:
     cfg = settings or Settings.from_env()
+    cfg.validate_production()
+    if cfg.environment not in {"development", "testing", "production"}:
+        raise RuntimeError("FRAUDLENS_ENV must be development, testing, or production.")
+    if cfg.max_upload_mb < 1 or cfg.max_upload_rows < 1 or cfg.max_upload_columns < 1:
+        raise RuntimeError("Upload limits must be positive integers.")
+
     ensure_project_dirs(cfg)
     app = Flask(__name__)
     app.config.update(
-        SECRET_KEY=cfg.secret_key,
+        SECRET_KEY=cfg.secret_key or secrets.token_urlsafe(48),
         MAX_CONTENT_LENGTH=cfg.max_upload_mb * 1024 * 1024,
         JSON_SORT_KEYS=False,
         FRAUDLENS_SETTINGS=cfg,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SECURE=cfg.environment == "production",
+        SESSION_COOKIE_SAMESITE="Lax",
+        PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
+        REMEMBER_COOKIE_HTTPONLY=True,
+        REMEMBER_COOKIE_SECURE=cfg.environment == "production",
+        WTF_CSRF_TIME_LIMIT=timedelta(hours=2),
+        WTF_CSRF_SSL_STRICT=cfg.environment == "production",
     )
+
     session_factory = init_database(cfg.database_url)
     app.extensions["fraudlens_session_factory"] = session_factory
     bundle_cache: dict = {"mtime_ns": None, "value": None}
 
+    login_manager = LoginManager()
+    login_manager.login_view = "login"
+    login_manager.login_message = "Sign in to access the FraudLens workspace."
+    login_manager.session_protection = "strong"
+    login_manager.init_app(app)
+
+    csrf = CSRFProtect()
+    csrf.init_app(app)
+
+    limiter = Limiter(
+        key_func=get_remote_address,
+        app=app,
+        storage_uri=cfg.rate_limit_storage_uri,
+        default_limits=["300 per hour"],
+        headers_enabled=True,
+    )
+
+    @login_manager.user_loader
+    def load_user(user_id: str):
+        try:
+            numeric_id = int(user_id)
+        except (TypeError, ValueError):
+            return None
+        with session_factory() as session:
+            user = session.get(User, numeric_id)
+            if user is None or not user.active:
+                return None
+            return user
+
+    @login_manager.unauthorized_handler
+    def unauthorized():
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Authentication required.", "code": "UNAUTHORIZED"}), 401
+        return redirect(url_for("login", next=request.url))
+
     def get_bundle_cached():
         if not cfg.model_bundle.exists():
-            raise FileNotFoundError(f"Model bundle not found: {cfg.model_bundle}. Run `fraudlens train` first.")
+            raise FileNotFoundError("Model bundle is unavailable.")
         modified = cfg.model_bundle.stat().st_mtime_ns
         if bundle_cache["value"] is None or bundle_cache["mtime_ns"] != modified:
-            bundle_cache["value"] = load_bundle(cfg.model_bundle)
+            bundle_cache["value"] = load_bundle(
+                cfg.model_bundle,
+                public_key_file=cfg.model_public_key_file,
+                require_signature=cfg.environment == "production",
+            )
             bundle_cache["mtime_ns"] = modified
         return bundle_cache["value"]
 
     app.extensions["fraudlens_get_bundle"] = get_bundle_cached
 
+    @app.after_request
+    def add_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; "
+            "img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'",
+        )
+        if cfg.environment == "production":
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        return response
+
+    @app.get("/login")
+    @app.post("/login")
+    @limiter.limit("5 per minute", methods=["POST"])
+    def login():
+        if current_user.is_authenticated:
+            return redirect(url_for("dashboard"))
+        if request.method == "POST":
+            username = request.form.get("username", "").strip().lower()[:80]
+            password = request.form.get("password", "")
+            with session_factory() as session:
+                user = session.scalar(select(User).where(User.username == username))
+                valid = user is not None and user.active and check_password_hash(user.password_hash, password)
+                if valid:
+                    login_user(user, remember=False, fresh=True)
+                    from flask import session as browser_session
+                    browser_session.permanent = True
+                    return redirect(_safe_redirect_target(request.args.get("next")) or url_for("dashboard"))
+            flash("Invalid username or password.", "error")
+        return render_template("login.html")
+
+    @app.post("/logout")
+    @login_required
+    def logout():
+        logout_user()
+        flash("You have been signed out.", "success")
+        return redirect(url_for("login"))
+
     @app.get("/")
+    @login_required
+    @require_roles(*DASHBOARD_ROLES)
     def dashboard():
         with session_factory() as session:
             total = session.scalar(select(func.count(Case.id))) or 0
-            open_count = session.scalar(select(func.count(Case.id)).where(Case.status.in_(["NEW", "IN_REVIEW", "ESCALATED"]))) or 0
+            open_count = session.scalar(
+                select(func.count(Case.id)).where(Case.status.in_(["NEW", "IN_REVIEW", "ESCALATED"]))
+            ) or 0
             high_count = session.scalar(select(func.count(Case.id)).where(Case.risk_tier == "HIGH")) or 0
             cases = session.scalars(select(Case).order_by(Case.model_score.desc()).limit(50)).all()
             summary = _summary(session)
             recent_events = session.scalars(
                 select(TransactionEvent).order_by(TransactionEvent.id.desc()).limit(20)
             ).all()
-        model_ready = cfg.model_bundle.exists()
+        try:
+            get_bundle_cached()
+            model_ready = True
+        except (FileNotFoundError, ValueError, OSError):
+            model_ready = False
         return render_template(
             "dashboard.html", cases=cases, total=total, open_count=open_count,
             high_count=high_count, summary=summary,
@@ -109,64 +240,84 @@ def create_app(settings: Settings | None = None) -> Flask:
     @app.get("/health")
     @app.get("/api/health")
     def health():
-        model_ready = cfg.model_bundle.exists()
-        return jsonify({
-            "status": "ready" if model_ready else "model_required",
-            "model_bundle_available": model_ready,
-            "database": "connected",
-            "mode": "local_real_time_simulation",
-        })
+        """Public liveness probe; deliberately reveals no model or database details."""
+        return jsonify({"status": "ok"})
+
+    @app.get("/ready")
+    @app.get("/api/ready")
+    def readiness():
+        database_ready = False
+        model_ready = False
+        try:
+            with session_factory() as session:
+                session.execute(text("SELECT 1"))
+            database_ready = True
+        except Exception:
+            app.logger.exception("Readiness database check failed")
+        try:
+            get_bundle_cached()
+            model_ready = True
+        except Exception:
+            app.logger.exception("Readiness model verification failed")
+        ready = database_ready and model_ready
+        return jsonify({"status": "ready" if ready else "not_ready"}), 200 if ready else 503
 
     @app.post("/api/transactions")
+    @csrf.exempt
+    @limiter.limit("60 per minute")
+    @require_api_token
     def ingest_transaction():
+        if request.content_length is not None and request.content_length > API_BODY_LIMIT:
+            return jsonify({"error": "Request body exceeds the API limit.", "code": "PAYLOAD_TOO_LARGE"}), 413
         try:
             bundle = get_bundle_cached()
-        except (FileNotFoundError, ValueError) as exc:
-            return jsonify({"error": str(exc), "code": "MODEL_NOT_READY"}), 503
+        except (FileNotFoundError, ValueError, OSError):
+            app.logger.exception("Scoring model is unavailable or failed integrity verification")
+            return jsonify({"error": "Scoring model is not ready.", "code": "MODEL_NOT_READY"}), 503
 
         body = request.get_json(silent=True)
         try:
             transaction_ref, features, source, scenario = validate_transaction_payload(
                 body, bundle["feature_columns"]
             )
-        except TransactionValidationError as exc:
-            return jsonify({"error": str(exc), "code": "INVALID_TRANSACTION"}), 400
+        except TransactionValidationError:
+            return jsonify({"error": "Transaction does not match the scoring contract.", "code": "INVALID_TRANSACTION"}), 400
 
         try:
             scored = score_transaction(features, bundle)
             with session_factory() as session:
-                event, case = record_realtime_transaction(
+                event_record, case = record_realtime_transaction(
                     session,
                     transaction_ref=transaction_ref,
                     scored_row=scored,
                     source=source,
                     scenario=scenario,
                 )
-        except DuplicateTransactionError as exc:
-            return jsonify({"error": str(exc), "code": "DUPLICATE_TRANSACTION"}), 409
-        except Exception as exc:
+        except DuplicateTransactionError:
+            return jsonify({"error": "Transaction reference has already been processed.", "code": "DUPLICATE_TRANSACTION"}), 409
+        except Exception:
             app.logger.exception("Transaction scoring or persistence failed")
-            return jsonify({"error": f"Transaction could not be processed: {exc}", "code": "SCORING_FAILED"}), 422
+            return jsonify({"error": "Transaction could not be processed.", "code": "SCORING_FAILED"}), 500
 
+        # Raw scores and decision thresholds remain inside the authenticated workspace.
         return jsonify({
-            "transaction_id": event.transaction_ref,
-            "model_name": event.model_name,
-            "model_score": event.model_score,
-            "score_type": "raw_model_score_not_calibrated_probability",
-            "risk_percentile": event.risk_percentile,
-            "risk_tier": event.risk_tier,
-            "decision_threshold": scored["decision_threshold"],
+            "transaction_id": event_record.transaction_ref,
+            "risk_tier": event_record.risk_tier,
             "case_created": case is not None,
             "case_id": case.id if case else None,
-            "message": "Scored and queued for human review." if case else "Scored; no investigation case opened.",
+            "message": "Scored and routed for human review." if case else "Scored; no investigation case opened.",
         }), 201
 
     @app.get("/api/realtime/summary")
+    @login_required
+    @require_roles(*DASHBOARD_ROLES)
     def realtime_summary():
         with session_factory() as session:
             return jsonify(_summary(session))
 
     @app.get("/api/realtime/events")
+    @login_required
+    @require_roles(*DASHBOARD_ROLES)
     def recent_realtime_events():
         try:
             after_id = max(0, int(request.args.get("after", "0")))
@@ -183,10 +334,14 @@ def create_app(settings: Settings | None = None) -> Flask:
             return jsonify({"events": [_event_dict(event) for event in events]})
 
     @app.get("/api/stream")
+    @login_required
+    @require_roles(*DASHBOARD_ROLES)
     def event_stream():
         last_event_id = request.headers.get("Last-Event-ID")
         try:
-            initial_cursor = max(0, int(last_event_id if last_event_id is not None else request.args.get("after", "0")))
+            initial_cursor = max(
+                0, int(last_event_id if last_event_id is not None else request.args.get("after", "0"))
+            )
         except ValueError:
             initial_cursor = 0
         if last_event_id is None and "after" not in request.args:
@@ -205,9 +360,9 @@ def create_app(settings: Settings | None = None) -> Flask:
                         .limit(100)
                     ).all()
                     summary = _summary(session)
-                    for event in events:
-                        cursor = max(cursor, event.id)
-                        yield f"id: {event.id}\nevent: transaction\ndata: {json.dumps(_event_dict(event))}\n\n"
+                    for event_record in events:
+                        cursor = max(cursor, event_record.id)
+                        yield f"id: {event_record.id}\nevent: transaction\ndata: {json.dumps(_event_dict(event_record))}\n\n"
                 yield f"event: summary\ndata: {json.dumps(summary)}\n\n"
                 yield ": heartbeat\n\n"
                 time.sleep(1.0)
@@ -219,13 +374,17 @@ def create_app(settings: Settings | None = None) -> Flask:
         )
 
     @app.get("/cases/<int:case_id>")
+    @login_required
+    @require_roles(*CASE_READ_ROLES)
     def case_detail(case_id: int):
         with session_factory() as session:
             case = session.get(Case, case_id)
             if case is None:
                 flash("Case not found.", "error")
                 return redirect(url_for("dashboard"))
-            events = list(case.audit_events)
+            events = session.scalars(
+                select(AuditEvent).where(AuditEvent.case_id == case.id).order_by(AuditEvent.id.asc())
+            ).all()
             explanation_rows = []
             explanation_error = None
             try:
@@ -235,23 +394,22 @@ def create_app(settings: Settings | None = None) -> Flask:
                 feature_values = {name: case.payload[name] for name in features}
                 transaction = pd.DataFrame([feature_values], columns=features)
                 explanations = explain_with_shap(
-                    model,
-                    case.model_name,
-                    transaction,
-                    background=bundle.get("background_features"),
+                    model, case.model_name, transaction, background=bundle.get("background_features")
                 )
                 explanation_rows = explanations.head(8).to_dict("records")
-            except Exception as exc:
-                explanation_error = str(exc)
+            except Exception:
+                app.logger.exception("Case explanation generation failed for case %s", case_id)
+                explanation_error = "Explanation unavailable. The failure was recorded in server logs."
             return render_template(
                 "case_detail.html", case=case, events=events, statuses=sorted(ALLOWED_STATUSES),
                 explanations=explanation_rows, explanation_error=explanation_error,
             )
 
     @app.post("/cases/<int:case_id>/review")
+    @login_required
+    @require_roles(*CASE_REVIEW_ROLES)
     def review_case(case_id: int):
         status = request.form.get("status", "").strip().upper()
-        analyst = request.form.get("analyst", "").strip()[:120]
         notes = request.form.get("notes", "").strip()[:5000]
         if status not in ALLOWED_STATUSES:
             flash("Invalid case status.", "error")
@@ -263,20 +421,23 @@ def create_app(settings: Settings | None = None) -> Flask:
                 return redirect(url_for("dashboard"))
             old_status = case.status
             case.status = status
-            case.analyst = analyst or None
+            case.analyst = current_user.username
             case.notes = notes or None
             case.updated_at = datetime.now(UTC)
-            session.add(AuditEvent(
+            append_audit_event(
+                session,
                 case_id=case.id,
-                actor=analyst or "demo-user",
+                actor=current_user.username,
                 action="CASE_REVIEW_UPDATED",
                 details=f"status: {old_status} -> {status}; notes_updated={bool(notes)}",
-            ))
+            )
             session.commit()
         flash("Review decision saved.", "success")
         return redirect(url_for("case_detail", case_id=case_id))
 
     @app.post("/score")
+    @login_required
+    @require_roles(*BATCH_SCORE_ROLES)
     def score_upload():
         upload = request.files.get("file")
         if upload is None or not upload.filename:
@@ -286,14 +447,41 @@ def create_app(settings: Settings | None = None) -> Flask:
             flash("Only CSV uploads are supported.", "error")
             return redirect(url_for("dashboard"))
         try:
-            frame = pd.read_csv(upload, low_memory=False)
+            header = pd.read_csv(upload, nrows=0)
+            if len(header.columns) > cfg.max_upload_columns:
+                raise ValueError("CSV contains more columns than the configured limit.")
+            upload.stream.seek(0)
+            frame = pd.read_csv(upload, low_memory=False, nrows=cfg.max_upload_rows + 1)
+            if len(frame) > cfg.max_upload_rows:
+                raise ValueError("CSV exceeds the configured row limit.")
             bundle = get_bundle_cached()
             scored = score_dataframe(frame, bundle)
             with session_factory() as session:
-                count = create_cases(session, scored)
+                count = create_cases(session, scored, actor=current_user.username)
             flash(f"Scored {len(scored)} transactions; added {count} cases to the queue.", "success")
-        except Exception as exc:  # Surface input/model validation to the user; do not suppress it.
-            flash(f"Scoring failed: {exc}", "error")
+        except Exception:
+            app.logger.exception("Batch scoring failed for authenticated user %s", current_user.username)
+            flash("Scoring failed. Check the CSV contract and protected server logs.", "error")
         return redirect(url_for("dashboard"))
+
+    @app.errorhandler(413)
+    def request_too_large(_error):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Request body exceeds the configured limit.", "code": "PAYLOAD_TOO_LARGE"}), 413
+        flash("Upload exceeds the configured size limit.", "error")
+        return redirect(url_for("dashboard"))
+
+    @app.errorhandler(429)
+    def rate_limited(_error):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Request quota exceeded.", "code": "RATE_LIMITED"}), 429
+        return render_template("error.html", code=429, message="Request quota exceeded. Try again later."), 429
+
+    @app.errorhandler(500)
+    def internal_error(_error):
+        app.logger.exception("Unhandled application error")
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Internal server error.", "code": "INTERNAL_ERROR"}), 500
+        return render_template("error.html", code=500, message="The request could not be completed."), 500
 
     return app

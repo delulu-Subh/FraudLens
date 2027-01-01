@@ -24,7 +24,8 @@
 
 ## Milestone 3 — Investigator workflow
 
-- [ ] Add authenticated users, roles, permissions, and CSRF protection.
+- [x] Add local user accounts, password hashing, investigator role checks, login throttling, CSRF protection, and session security defaults.
+- [ ] Integrate OIDC/SSO for workforce identity and per-producer service credentials/mTLS.
 - [ ] Add case assignment, SLA age, bulk actions, evidence attachments, and structured disposition reasons.
 - [ ] Add review-capacity queue policies, alert deduplication, and entity-level case aggregation.
 - [ ] Add feedback exports with label provenance and reviewer disagreement analysis.
@@ -38,15 +39,22 @@
 - [x] Add a synthetic event simulator with optional injected anomalies.
 - [x] Add health, summary, recent-event API endpoints and integration-ready API contracts.
 
-## Milestone 5 — Production engineering (not implemented)
+## Milestone 5 — Production engineering (partially implemented; NOT production approved)
 
-- [ ] Move from SQLite to Postgres and add Alembic migrations.
-- [ ] Replace database polling with Redis Streams or Kafka and worker/consumer groups.
-- [ ] Add retries, dead-letter handling, idempotency keys, backpressure, and model timeout policies.
-- [ ] Add authenticated API clients, user identities, roles, CSRF protection, and rate limits.
-- [ ] Add model registry, approval gates, rollback, and shadow / champion-challenger deployment.
-- [ ] Add service health, latency, queue depth, model metrics, and data-quality observability.
-- [ ] Add security review, threat model, dependency scanning, secrets management, encryption, and deployment runbook.
+- [x] Add service bearer authentication for transaction ingestion and minimize its external response.
+- [x] Add a local user/role baseline, CSRF protection, login throttling and security headers.
+- [x] Fail closed on production secrets, require shared rate-limit storage and a signed model artifact.
+- [x] Run Docker with Gunicorn as a non-root user; add health checks.
+- [x] Add CSV row/column bounds, generic error responses, and tamper-evident audit hash chaining.
+- [x] Add CI tests, Ruff, Bandit and dependency vulnerability auditing.
+- [ ] Integrate OIDC/SSO, per-producer identity/rotation, scoped credentials and mTLS.
+- [ ] Build trusted issuer-side feature generation, lineage and training-serving parity.
+- [ ] Move to Postgres with Alembic migrations, least-privilege database roles, backups and restore tests.
+- [ ] Replace database polling with a durable broker and worker/consumer groups.
+- [ ] Add retries, dead-letter handling, durable idempotency keys, backpressure and timeout policies.
+- [ ] Add production model registry, approval gates, rollback, and champion/challenger deployment.
+- [ ] Add service latency, queue depth, model metrics, data-quality monitoring and alerting.
+- [ ] Add external immutable audit replication, privacy/retention controls, and independent security testing.
 
 ## Portfolio acceptance criteria
 

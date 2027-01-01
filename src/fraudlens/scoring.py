@@ -8,14 +8,31 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from fraudlens.artifact_security import verify_model_artifact
 
-def load_bundle(path: str | Path) -> dict:
+
+def load_bundle(
+    path: str | Path,
+    *,
+    public_key_file: str | Path | None = None,
+    require_signature: bool = False,
+) -> dict:
     file_path = Path(path)
     if not file_path.exists():
-        raise FileNotFoundError(f"Model bundle not found: {file_path}. Run `fraudlens train` first.")
-    bundle = joblib.load(file_path)
-    if bundle.get("format_version") != 1:
+        raise FileNotFoundError(f"Model bundle not found: {file_path}. Run fraudlens train first.")
+    if require_signature:
+        if public_key_file is None:
+            raise ValueError("Model verification key is required.")
+        verify_model_artifact(file_path, public_key_file)
+
+    # joblib/pickle deserialization can execute code. Never load an artifact from an
+    # untrusted location; production callers verify its Ed25519 signature first.
+    bundle = joblib.load(file_path)  # nosec B301 - production verifies Ed25519 signature and SHA256 first.
+    if not isinstance(bundle, dict) or bundle.get("format_version") != 1:
         raise ValueError("Unsupported or invalid model bundle format.")
+    required = {"champion", "models", "feature_columns", "thresholds", "validation_scores"}
+    if not required.issubset(bundle):
+        raise ValueError("Model bundle is missing required fields.")
     return bundle
 
 

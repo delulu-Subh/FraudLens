@@ -8,7 +8,6 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -19,21 +18,60 @@ class Settings:
     report_dir: Path = PROJECT_ROOT / "reports"
     model_bundle: Path = PROJECT_ROOT / "artifacts" / "model_bundle.joblib"
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'instance' / 'fraudlens.db').as_posix()}"
-    secret_key: str = "development-only-change-me"
+    secret_key: str | None = None
+    api_token: str | None = None
+    environment: str = "development"
+    rate_limit_storage_uri: str = "memory://"
+    model_public_key_file: Path | None = None
     max_upload_mb: int = 25
+    max_upload_rows: int = 100_000
+    max_upload_columns: int = 256
 
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv(PROJECT_ROOT / ".env", override=False)
+        public_key = os.getenv("FRAUDLENS_MODEL_PUBLIC_KEY_FILE")
         return cls(
-            model_bundle=Path(os.getenv("FRAUDLENS_MODEL_BUNDLE", str(PROJECT_ROOT / "artifacts" / "model_bundle.joblib"))),
+            model_bundle=Path(
+                os.getenv(
+                    "FRAUDLENS_MODEL_BUNDLE",
+                    str(PROJECT_ROOT / "artifacts" / "model_bundle.joblib"),
+                )
+            ),
             database_url=os.getenv(
                 "FRAUDLENS_DATABASE_URL",
                 f"sqlite:///{(PROJECT_ROOT / 'instance' / 'fraudlens.db').as_posix()}",
             ),
-            secret_key=os.getenv("FRAUDLENS_SECRET_KEY", "development-only-change-me"),
+            secret_key=os.getenv("FRAUDLENS_SECRET_KEY"),
+            api_token=os.getenv("FRAUDLENS_API_TOKEN"),
+            environment=os.getenv("FRAUDLENS_ENV", "development").strip().lower(),
+            rate_limit_storage_uri=os.getenv("FRAUDLENS_RATE_LIMIT_STORAGE_URI", "memory://"),
+            model_public_key_file=Path(public_key) if public_key else None,
             max_upload_mb=int(os.getenv("FRAUDLENS_MAX_UPLOAD_MB", "25")),
+            max_upload_rows=int(os.getenv("FRAUDLENS_MAX_UPLOAD_ROWS", "100000")),
+            max_upload_columns=int(os.getenv("FRAUDLENS_MAX_UPLOAD_COLUMNS", "256")),
         )
+
+    def validate_production(self) -> None:
+        if self.environment != "production":
+            return
+        if not self.secret_key or len(self.secret_key) < 32:
+            raise RuntimeError("FRAUDLENS_SECRET_KEY must contain at least 32 characters in production.")
+        if self.secret_key == "development-only-change-me":
+            raise RuntimeError("The development Flask secret is not allowed in production.")
+        if not self.api_token or len(self.api_token) < 32:
+            raise RuntimeError("FRAUDLENS_API_TOKEN must contain at least 32 characters in production.")
+        if (
+            not self.rate_limit_storage_uri.startswith("rediss://")
+            or "ssl_cert_reqs=required" not in self.rate_limit_storage_uri
+        ):
+            raise RuntimeError(
+                "Production rate limiting requires TLS Redis storage with ssl_cert_reqs=required."
+            )
+        if not self.model_public_key_file or not self.model_public_key_file.is_file():
+            raise RuntimeError("FRAUDLENS_MODEL_PUBLIC_KEY_FILE must point to an Ed25519 public key.")
+        if self.max_upload_rows < 1 or self.max_upload_columns < 1:
+            raise RuntimeError("Upload row and column limits must be positive integers.")
 
 
 def ensure_project_dirs(settings: Settings | None = None) -> None:

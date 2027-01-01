@@ -2,7 +2,7 @@
 
 FraudLens is a portfolio-grade starter application for rare-event transaction monitoring. It trains supervised and anomaly-detection baselines, selects an operating threshold against explicit review costs, ranks incoming transactions, and gives investigators a queue in which to record review outcomes.
 
-> **Important:** This is an educational/prototype system, not a production payment-control product. It has no authentication, authorization, CSRF protection, payment-network integration, or validated regulatory controls. Do not connect it to live cardholder data or use it to automatically decline transactions. Human review is required.
+> **Important:** FraudLens remains a prototype/research platform, not a production payment-control product. The investigator workspace now has local accounts, role checks, CSRF protection and a machine bearer token for scoring ingestion; production startup also requires secrets, shared rate-limit storage and a signed model artifact. It still lacks OIDC/mTLS, trusted issuer-side feature generation, a durable broker, a production model registry, validated regulatory controls and real payment-network integration. Do not connect it to live cardholder data or use it to automatically decline transactions. Human review is required.
 
 ## 1. What the project demonstrates
 
@@ -117,12 +117,16 @@ Choose a specific model with `--model logistic_regression`, `--model random_fore
 After installing the `web` extra and training a model:
 
 ```powershell
+$env:FRAUDLENS_API_TOKEN = python -c "import secrets; print(secrets.token_urlsafe(48))"
+fraudlens create-user --username admin --role security_admin
 fraudlens serve --host 127.0.0.1 --port 5000
 ```
 
-Open `http://127.0.0.1:5000`. Upload a CSV with the trained feature columns. The application creates case records and allows a reviewer to set `NEW`, `IN_REVIEW`, `CONFIRMED_FRAUD`, `FALSE_POSITIVE`, or `ESCALATED`, assign an analyst, and record notes. Case changes create audit events.
+Open `http://127.0.0.1:5000`. Upload a CSV with the trained feature columns. The application creates case records and allows an authenticated reviewer to set `NEW`, `IN_REVIEW`, `CONFIRMED_FRAUD`, `FALSE_POSITIVE`, or `ESCALATED` and record notes. The reviewer identity is taken from the signed-in account. Case changes create audit events.
 
-The interface is intentionally local-only. Before any shared deployment, add authentication, role-based authorization, CSRF protection, rate limits, secure file handling, retention controls, PII minimization, secret management, database migrations, and structured audit logging. Set a strong secret key. Do not expose Flask's development server to the public internet.
+The investigator UI now requires a local account. Create the first administrator interactively with `fraudlens create-user --username admin --role security_admin`; the CLI prompts for a password (minimum 14 characters) and stores a scrypt password hash. Browser POST operations use CSRF tokens. The machine scoring API requires `Authorization: Bearer <FRAUDLENS_API_TOKEN>`. The application has role checks, rate limits, bounded CSV row/column counts, generic external errors, security headers and a tamper-evident audit hash chain. Set `FRAUDLENS_API_TOKEN` before starting the app and simulator. Development generates an ephemeral session secret when `FRAUDLENS_SECRET_KEY` is blank.
+
+Production startup fails closed unless a strong `FRAUDLENS_SECRET_KEY`, a strong `FRAUDLENS_API_TOKEN`, shared Redis-compatible `FRAUDLENS_RATE_LIMIT_STORAGE_URI`, and `FRAUDLENS_MODEL_PUBLIC_KEY_FILE` are configured. Sign a trained bundle with an offline Ed25519 private key using `fraudlens sign-model --bundle artifacts/model_bundle.joblib --private-key model_signing_private.pem`; deploy only the public key and signed manifest with the artifact. The Docker image runs Gunicorn as a non-root user. This is a first security baseline, not a substitute for OIDC/mTLS, external immutable audit storage, database migrations, privacy/retention controls or an independent penetration test. Do not expose the development server to the public internet.
 
 ## 8. Near-real-time transaction simulation
 
@@ -135,9 +139,10 @@ fraudlens demo-data --output data/raw/demo_transactions.csv --rows 12000 --fraud
 fraudlens train --data data/raw/demo_transactions.csv --target-column Class --output artifacts/model_bundle.joblib
 ```
 
-Terminal 1 — start the local dashboard and API:
+Terminal 1 — start the local dashboard and API (use the same API token generated above):
 
 ```powershell
+$env:FRAUDLENS_API_TOKEN = "<copy the random token from section 7>"
 fraudlens serve --host 127.0.0.1 --port 5000
 ```
 
@@ -147,11 +152,12 @@ Terminal 2 — stream 120 transactions at half-second intervals:
 fraudlens simulate --bundle artifacts/model_bundle.joblib --api-url http://127.0.0.1:5000 --count 120 --interval 0.5 --anomaly-rate 0.08
 ```
 
-Set `--count 0` to stream until Ctrl+C. The simulator samples from the model bundle's training background and sometimes injects artificial feature anomalies. This scenario label is metadata for the demo; it is not passed into the model as a feature and does not guarantee the model will flag the event. The simulator is not a realistic card-network simulator.
+Set `--count 0` to stream until Ctrl+C. Set the same random `FRAUDLENS_API_TOKEN` in this terminal as the server terminal. The simulator sends it as a bearer token. The simulator samples from the model bundle's training background and sometimes injects artificial feature anomalies. This scenario label is metadata for the demo; it is not passed into the model as a feature and does not guarantee the model will flag the event. The simulator is not a realistic card-network simulator.
 
 ### Streaming API
 
-- `GET /api/health` — model bundle and local service readiness.
+- `GET /api/health` — public liveness probe only.
+- `GET /api/ready` — database and model readiness (returns only ready/not_ready).
 - `POST /api/transactions` — score one transaction. JSON shape:
 
 ```json
@@ -167,10 +173,12 @@ Set `--count 0` to stream until Ctrl+C. The simulator samples from the model bun
 }
 ```
 
-The `features` object must contain every feature in the trained bundle, with the same units and transformations used during training. The example is abbreviated; use the full feature set from the selected model. The response includes the raw model score, validation-reference percentile, risk tier, and whether an investigation case was opened. A raw score is **not necessarily a calibrated fraud probability**, especially for anomaly-detection models.
-- `GET /api/realtime/summary` — transaction volume, last-minute event count, flagged transactions, and open cases.
-- `GET /api/realtime/events?after=0&limit=50` — persisted events after a given event ID.
-- `GET /api/stream` — Server-Sent Events for browser updates.
+The `features` object must contain every feature in the trained bundle, with the same units and transformations used during training. The example is abbreviated; use the full feature set from the selected model. The external response intentionally contains only the transaction reference, risk tier, and whether a case was opened. Raw scores, percentiles and thresholds are not returned to the producer. A raw score is **not necessarily a calibrated fraud probability**, especially for anomaly-detection models.
+- `GET /api/realtime/summary` — authenticated workspace summary.
+- `GET /api/realtime/events?after=0&limit=50` — authenticated event list.
+- `GET /api/stream` — authenticated Server-Sent Events for browser updates.
+
+Only `/api/health` and `/api/ready` are unauthenticated probes. Scoring POSTs require the machine bearer token; dashboard, case, summary, event and SSE routes require an authenticated user session.
 
 The local implementation polls SQLite for new events and is intended for a single-process demonstration. It is not a durable distributed message broker and should not be horizontally scaled as-is. A shared or production architecture needs a broker (for example Redis Streams or Kafka), a worker/consumer group, retry and dead-letter semantics, idempotency controls, authentication, authorization, CSRF protection for browser workflows, observability, database migrations, and security review. The API does not approve, decline, hold, or block payments. All flagged events go to human review.
 
@@ -237,4 +245,4 @@ fraudlens/
 
 ## 13. What is not implemented yet
 
-This codebase includes a local near-real-time simulation, not a production streaming platform. The next milestones are listed in [`docs/ROADMAP.md`](docs/ROADMAP.md). It does not yet include production authentication, a distributed broker/worker pipeline, model registry/version approvals, calibrated probabilities, delayed-label performance monitoring, investigator feedback retraining, or full rolling-window backtesting.
+This codebase includes a local near-real-time simulation, not a production streaming platform. The next milestones are listed in [`docs/ROADMAP.md`](docs/ROADMAP.md). It does not yet include OIDC/mTLS, per-producer credential lifecycle and tenant isolation, trusted upstream feature generation, external immutable audit storage, a distributed broker/worker pipeline, production model registry/approval and rollback, calibrated probabilities, delayed-label performance monitoring, investigator feedback retraining, or full rolling-window backtesting.
