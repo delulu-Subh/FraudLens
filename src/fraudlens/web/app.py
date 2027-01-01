@@ -44,6 +44,7 @@ from fraudlens.feature_provider import (
 from fraudlens.model_monitoring import (
     evaluate_delayed_label_performance,
     evaluate_matured_label_drift,
+    get_matured_label_monitoring_run,
     list_matured_label_monitoring_alert_events,
     list_matured_label_monitoring_alerts,
     list_matured_label_monitoring_runs,
@@ -908,6 +909,22 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify({"runs": result})
+
+    @app.get("/api/models/monitoring/runs/<run_id>")
+    @login_required
+    @require_roles("platform_ml_engineer", "platform_security_admin")
+    @limiter.limit("30 per hour")
+    def model_monitoring_run_detail(run_id: str):
+        try:
+            result = get_matured_label_monitoring_run(
+                session_factory,
+                tenant_id=current_user.tenant_id,
+                run_id=run_id,
+            )
+        except ValueError as exc:
+            code = 404 if "not found" in str(exc).lower() else 400
+            return jsonify({"error": str(exc)}), code
+        return jsonify(result), (200 if result["integrity_valid"] else 409)
 
     @app.get("/api/models/monitoring/alerts")
     @login_required
