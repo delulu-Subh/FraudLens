@@ -5,12 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import numpy as np
 from sqlalchemy import select
 
 from fraudlens.storage import (
     ModelDeployment,
+    ModelMonitoringAlert,
+    ModelMonitoringAlertEvent,
+    ModelMonitoringNotification,
+    ModelMonitoringRun,
     ModelShadowAssignment,
     ModelShadowPrediction,
     TransactionEvent,
@@ -791,3 +796,360 @@ def evaluate_matured_label_drift(
                 "scope": "One active champion version; tenant-scoped, non-overlapping, fully matured UTC cohorts.",
             },
         }
+
+
+
+def _canonical_report(report: dict) -> tuple[dict, str]:
+    encoded = json.dumps(
+        report,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    return json.loads(encoded.decode("utf-8")), hashlib.sha256(encoded).hexdigest()
+
+
+def _iso(value: datetime | None) -> str | None:
+    return _monitoring_utc(value).isoformat() if value is not None else None
+
+
+def _alert_dict(alert: ModelMonitoringAlert) -> dict:
+    return {
+        "id": alert.id,
+        "tenant_id": alert.tenant_id,
+        "environment": alert.environment,
+        "champion_model_version": alert.champion_model_version_id,
+        "code": alert.alert_code,
+        "severity": alert.severity,
+        "status": alert.status,
+        "first_seen_at": _iso(alert.first_seen_at),
+        "last_seen_at": _iso(alert.last_seen_at),
+        "occurrence_count": alert.occurrence_count,
+        "latest_run_id": alert.latest_run_id,
+        "details": alert.details,
+        "acknowledged_by_user_id": alert.acknowledged_by_user_id,
+        "acknowledged_at": _iso(alert.acknowledged_at),
+        "acknowledgement_rationale": alert.acknowledgement_rationale,
+        "resolved_by_user_id": alert.resolved_by_user_id,
+        "resolved_at": _iso(alert.resolved_at),
+        "resolution_rationale": alert.resolution_rationale,
+    }
+
+
+def persist_matured_label_drift_run(
+    session_factory,
+    report: dict,
+    *,
+    tenant_id: int,
+    environment: str,
+    created_by_user_id: int | None = None,
+    notifications_enabled: bool = False,
+) -> dict:
+    """Persist an immutable aggregate report and upsert its active alert incidents."""
+    if not isinstance(report, dict):
+        raise ValueError("A monitoring report object is required.")
+    if report.get("tenant_id") != tenant_id or report.get("environment") != environment:
+        raise ValueError("Monitoring report tenant and environment do not match the persistence scope.")
+    if environment not in {"development", "testing", "production"}:
+        raise ValueError("Unsupported monitoring environment.")
+    canonical_report, report_sha256 = _canonical_report(report)
+    champion_version = report.get("champion_model_version")
+    alerts = canonical_report.get("alerts", [])
+    if alerts and not champion_version:
+        raise ValueError("Monitoring alerts require an identified active champion model.")
+    evaluated_at = datetime.fromisoformat(canonical_report["evaluated_at"])
+    evaluated_at = _monitoring_utc(evaluated_at)
+    run_id = str(uuid4())
+    now = datetime.now(UTC)
+
+    with tenant_session(session_factory, tenant_id) as session:
+        run = ModelMonitoringRun(
+            id=run_id,
+            tenant_id=tenant_id,
+            environment=environment,
+            champion_model_version_id=champion_version,
+            status=str(canonical_report.get("status", "UNKNOWN"))[:40],
+            evaluated_at=evaluated_at,
+            report=canonical_report,
+            report_sha256=report_sha256,
+            created_by_user_id=created_by_user_id,
+            created_at=now,
+        )
+        session.add(run)
+        session.flush()
+
+        alert_ids = []
+        for item in alerts:
+            code = str(item.get("code", "")).strip()
+            severity = str(item.get("severity", "warning")).strip().lower()
+            if not code or len(code) > 80 or severity not in {"info", "warning", "critical"}:
+                raise ValueError("Monitoring alert contains an unsupported code or severity.")
+            incident = session.scalar(
+                select(ModelMonitoringAlert)
+                .where(
+                    ModelMonitoringAlert.tenant_id == tenant_id,
+                    ModelMonitoringAlert.environment == environment,
+                    ModelMonitoringAlert.champion_model_version_id == champion_version,
+                    ModelMonitoringAlert.alert_code == code,
+                    ModelMonitoringAlert.status.in_(("OPEN", "ACKNOWLEDGED")),
+                )
+                .order_by(ModelMonitoringAlert.id.asc())
+                .limit(1)
+                .with_for_update()
+            )
+            details = item if isinstance(item, dict) else {"message": "Monitoring alert"}
+            if incident is None:
+                incident = ModelMonitoringAlert(
+                    tenant_id=tenant_id,
+                    environment=environment,
+                    champion_model_version_id=champion_version,
+                    alert_code=code,
+                    severity=severity,
+                    status="OPEN",
+                    first_seen_at=evaluated_at,
+                    last_seen_at=evaluated_at,
+                    occurrence_count=1,
+                    latest_run_id=run_id,
+                    details=details,
+                )
+                session.add(incident)
+                session.flush()
+                action = "OPENED"
+            else:
+                action = "REPEATED"
+                incident.last_seen_at = max(
+                    _monitoring_utc(incident.last_seen_at), evaluated_at
+                )
+                incident.occurrence_count += 1
+                incident.latest_run_id = run_id
+                incident.details = details
+                # Acknowledgement is deliberately retained when the same incident recurs.
+            session.add(
+                ModelMonitoringAlertEvent(
+                    tenant_id=tenant_id,
+                    alert_id=incident.id,
+                    run_id=run_id,
+                    action=action,
+                    actor_user_id=None,
+                    rationale="",
+                    details={
+                        "severity": severity,
+                        "report_sha256": report_sha256,
+                    },
+                    created_at=now,
+                )
+            )
+            alert_ids.append(incident.id)
+
+            if notifications_enabled:
+                notification_payload = {
+                    "schema": "fraudlens.monitoring.alert.v1",
+                    "notification_type": action.lower(),
+                    "notification_idempotency_scope": f"alert:{incident.id}:run:{run_id}",
+                    "tenant_id": tenant_id,
+                    "environment": environment,
+                    "model_version": champion_version,
+                    "alert": {
+                        "id": incident.id,
+                        "code": code,
+                        "severity": severity,
+                        "status": incident.status,
+                        "occurrence_count": incident.occurrence_count,
+                        "first_seen_at": _iso(incident.first_seen_at),
+                        "last_seen_at": _iso(incident.last_seen_at),
+                        "details": details,
+                    },
+                    "monitoring_run": {
+                        "id": run_id,
+                        "report_sha256": report_sha256,
+                        "evaluated_at": evaluated_at.isoformat(),
+                        "status": run.status,
+                    },
+                }
+                session.add(
+                    ModelMonitoringNotification(
+                        tenant_id=tenant_id,
+                        alert_id=incident.id,
+                        run_id=run_id,
+                        payload=notification_payload,
+                        status="PENDING",
+                        attempts=0,
+                        available_at=now,
+                        created_at=now,
+                    )
+                )
+        session.commit()
+
+    return {
+        "run_id": run_id,
+        "tenant_id": tenant_id,
+        "environment": environment,
+        "report_sha256": report_sha256,
+        "alert_ids": alert_ids,
+        "alert_count": len(alert_ids),
+        "notifications_queued": len(alert_ids) if notifications_enabled else 0,
+        "notifications_enabled": notifications_enabled,
+    }
+
+
+def list_matured_label_monitoring_runs(
+    session_factory,
+    *,
+    tenant_id: int,
+    limit: int = 20,
+) -> list[dict]:
+    if not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise ValueError("Monitoring run limit must be between 1 and 100.")
+    with tenant_session(session_factory, tenant_id) as session:
+        rows = session.scalars(
+            select(ModelMonitoringRun)
+            .where(ModelMonitoringRun.tenant_id == tenant_id)
+            .order_by(ModelMonitoringRun.evaluated_at.desc(), ModelMonitoringRun.id.desc())
+            .limit(limit)
+        ).all()
+        return [
+            {
+                "run_id": row.id,
+                "environment": row.environment,
+                "champion_model_version": row.champion_model_version_id,
+                "status": row.status,
+                "evaluated_at": _iso(row.evaluated_at),
+                "created_at": _iso(row.created_at),
+                "report_sha256": row.report_sha256,
+                "alert_codes": [
+                    item.get("code")
+                    for item in row.report.get("alerts", [])
+                    if isinstance(item, dict)
+                ],
+                "cohort_count": len(row.report.get("cohorts", [])),
+            }
+            for row in rows
+        ]
+
+
+def list_matured_label_monitoring_alerts(
+    session_factory,
+    *,
+    tenant_id: int,
+    status: str | None = None,
+    limit: int = 100,
+) -> list[dict]:
+    if not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise ValueError("Monitoring alert limit must be between 1 and 200.")
+    allowed = {"OPEN", "ACKNOWLEDGED", "RESOLVED"}
+    if status is not None and status.upper() not in allowed:
+        raise ValueError("Unsupported monitoring alert status.")
+    statement = select(ModelMonitoringAlert).where(
+        ModelMonitoringAlert.tenant_id == tenant_id
+    )
+    if status:
+        statement = statement.where(ModelMonitoringAlert.status == status.upper())
+    with tenant_session(session_factory, tenant_id) as session:
+        rows = session.scalars(
+            statement.order_by(
+                ModelMonitoringAlert.last_seen_at.desc(),
+                ModelMonitoringAlert.id.desc(),
+            ).limit(limit)
+        ).all()
+        return [_alert_dict(row) for row in rows]
+
+
+def list_matured_label_monitoring_alert_events(
+    session_factory,
+    *,
+    tenant_id: int,
+    alert_id: int,
+) -> list[dict]:
+    with tenant_session(session_factory, tenant_id) as session:
+        alert = session.scalar(
+            select(ModelMonitoringAlert).where(
+                ModelMonitoringAlert.id == alert_id,
+                ModelMonitoringAlert.tenant_id == tenant_id,
+            )
+        )
+        if alert is None:
+            raise ValueError("Monitoring alert was not found.")
+        rows = session.scalars(
+            select(ModelMonitoringAlertEvent)
+            .where(
+                ModelMonitoringAlertEvent.alert_id == alert_id,
+                ModelMonitoringAlertEvent.tenant_id == tenant_id,
+            )
+            .order_by(ModelMonitoringAlertEvent.id.asc())
+        ).all()
+        return [
+            {
+                "id": row.id,
+                "action": row.action,
+                "run_id": row.run_id,
+                "actor_user_id": row.actor_user_id,
+                "rationale": row.rationale,
+                "details": row.details,
+                "created_at": _iso(row.created_at),
+            }
+            for row in rows
+        ]
+
+
+def transition_matured_label_monitoring_alert(
+    session_factory,
+    *,
+    tenant_id: int,
+    alert_id: int,
+    actor_user_id: int,
+    action: str,
+    rationale: str,
+) -> dict:
+    """Acknowledge OPEN or resolve ACKNOWLEDGED incidents with immutable operator evidence."""
+    if action not in {"ACKNOWLEDGED", "RESOLVED"}:
+        raise ValueError("Unsupported monitoring alert action.")
+    clean_reason = str(rationale or "").strip()
+    if len(clean_reason) < 20 or len(clean_reason) > 500:
+        raise ValueError("Provide an operator rationale between 20 and 500 characters.")
+    if not isinstance(actor_user_id, int) or actor_user_id < 1:
+        raise ValueError("A valid operator identity is required.")
+
+    now = datetime.now(UTC)
+    with tenant_session(session_factory, tenant_id) as session:
+        alert = session.scalar(
+            select(ModelMonitoringAlert)
+            .where(
+                ModelMonitoringAlert.id == alert_id,
+                ModelMonitoringAlert.tenant_id == tenant_id,
+            )
+            .with_for_update()
+        )
+        if alert is None:
+            raise ValueError("Monitoring alert was not found.")
+        expected = "OPEN" if action == "ACKNOWLEDGED" else "ACKNOWLEDGED"
+        target = action
+        if alert.status != expected:
+            raise ValueError(
+                f"Monitoring alert must be {expected.lower()} before it can be {target.lower()}."
+            )
+        session.add(
+            ModelMonitoringAlertEvent(
+                tenant_id=tenant_id,
+                alert_id=alert.id,
+                run_id=None,
+                action=action,
+                actor_user_id=actor_user_id,
+                rationale=clean_reason,
+                details={},
+                created_at=now,
+            )
+        )
+        session.flush()
+        if action == "ACKNOWLEDGED":
+            alert.status = "ACKNOWLEDGED"
+            alert.acknowledged_by_user_id = actor_user_id
+            alert.acknowledged_at = now
+            alert.acknowledgement_rationale = clean_reason
+        else:
+            alert.status = "RESOLVED"
+            alert.resolved_by_user_id = actor_user_id
+            alert.resolved_at = now
+            alert.resolution_rationale = clean_reason
+        session.commit()
+        return _alert_dict(alert)
