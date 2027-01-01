@@ -20,6 +20,7 @@ class Settings:
     model_bundle: Path = PROJECT_ROOT / "artifacts" / "model_bundle.joblib"
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'instance' / 'fraudlens.db').as_posix()}"
     migration_database_url: str | None = None
+    broker_url: str | None = None
     secret_key: str | None = None
     producer_token: str | None = None
     feature_provider: str | None = None
@@ -46,6 +47,7 @@ class Settings:
                 f"sqlite:///{(PROJECT_ROOT / 'instance' / 'fraudlens.db').as_posix()}",
             ),
             migration_database_url=os.getenv("FRAUDLENS_MIGRATION_DATABASE_URL"),
+            broker_url=os.getenv("FRAUDLENS_BROKER_URL"),
             secret_key=os.getenv("FRAUDLENS_SECRET_KEY"),
             producer_token=os.getenv("FRAUDLENS_PRODUCER_TOKEN"),
             feature_provider=os.getenv("FRAUDLENS_FEATURE_PROVIDER"),
@@ -74,6 +76,14 @@ class Settings:
         ):
             raise RuntimeError(
                 "Production rate limiting requires TLS Redis storage with ssl_cert_reqs=required."
+            )
+        if (
+            not self.broker_url
+            or not self.broker_url.startswith("rediss://")
+            or "ssl_cert_reqs=required" not in self.broker_url
+        ):
+            raise RuntimeError(
+                "Production event delivery requires FRAUDLENS_BROKER_URL using TLS Redis Streams."
             )
         if not self.model_public_key_file or not self.model_public_key_file.is_file():
             raise RuntimeError("FRAUDLENS_MODEL_PUBLIC_KEY_FILE must point to an Ed25519 public key.")
