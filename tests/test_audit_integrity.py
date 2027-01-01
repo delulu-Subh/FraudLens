@@ -7,7 +7,6 @@ from sqlalchemy.exc import DBAPIError
 from fraudlens.storage import (
     AuditEvent,
     Case,
-    TransactionEvent,
     append_audit_event,
     init_database,
     record_realtime_transaction,
