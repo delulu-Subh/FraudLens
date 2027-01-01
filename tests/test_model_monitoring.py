@@ -18,6 +18,7 @@ from fraudlens.storage import (
     ModelShadowAssignment,
     ModelShadowPrediction,
     ModelVersion,
+    TransactionLabelEvent,
     TransactionEvent,
     User,
     append_transaction_label,
@@ -286,20 +287,15 @@ def test_delayed_label_report_uses_latest_revision_and_same_event_pairs(tmp_path
 
     with sessions() as session:
         corrected = session.scalars(
-            select(__import__("fraudlens.storage", fromlist=["TransactionLabelEvent"]).TransactionLabelEvent)
-            .where(
-                __import__("fraudlens.storage", fromlist=["TransactionLabelEvent"]).TransactionLabelEvent.transaction_event_id
-                == event_ids[0]
-            )
-            .order_by(
-                __import__("fraudlens.storage", fromlist=["TransactionLabelEvent"]).TransactionLabelEvent.revision
-            )
+            select(TransactionLabelEvent)
+            .where(TransactionLabelEvent.transaction_event_id == event_ids[0])
+            .order_by(TransactionLabelEvent.revision)
         ).all()
         assert [item.label_code for item in corrected] == ["FALSE_POSITIVE", "CONFIRMED_FRAUD"]
 
 
 def test_promotion_automatically_ends_shadow_assignment(tmp_path):
-    sessions, ids, champion, challenger = _make_database(tmp_path)
+    sessions, ids, _champion, challenger = _make_database(tmp_path)
     with sessions() as session:
         assignment = session.get(ModelShadowAssignment, ("testing", challenger))
         assert assignment is not None and assignment.active
