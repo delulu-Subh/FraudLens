@@ -236,6 +236,26 @@ The configured handler must implement handle_event(session, event). It runs insi
 
 The database receipt makes database-local handler effects atomic with the receipt, but cannot make an arbitrary external HTTP side effect exactly-once. Any handler that calls an external service must pass the stable event_id as that service's idempotency key (or write its own transactional outbox in the handler's database transaction).
 
+### Single-record dead-letter replay
+
+Replay is an explicit operator action. First inspect the DLQ entry and verify why it failed:
+
+~~~powershell
+redis-cli XRANGE fraudlens:events:dead - +
+redis-cli XRANGE fraudlens:events:consumer-dead - +
+~~~
+
+After fixing the underlying broker/handler/configuration problem, replay one entry by its Redis DLQ entry ID:
+
+~~~powershell
+fraudlens replay-dlq --source-stream fraudlens:events:dead --message-id 1800000000000-0
+fraudlens replay-dlq --source-stream fraudlens:events:consumer-dead --message-id 1800000000001-0
+~~~
+
+The command accepts only those two source streams and always writes to fraudlens:events. It validates the stored envelope and stable outbox UUID before publishing. Publisher-DLQ replay additionally locks the tenant outbox row, verifies the DLQ payload and original timestamp against the persisted event, and changes the outbox state from dead to published only after Redis accepts the new entry. Consumer-DLQ replay restores the saved original stream fields; the existing database receipt suppresses a duplicate if the logical consumer group already committed the event.
+
+The source DLQ entry is retained for audit. Replaying is at-least-once: a process crash after XADD but before the publisher outbox status commit can lead to a second replay. Consumers must retain their event-ID receipt records for at least as long as replay is permitted. The replay command refuses malformed or tampered envelopes; it does not repair poison payloads or edit their contents. Do not replay a consumer-DLQ entry until the handler failure has been fixed and the original message has been verified.
+
 ## Expected local data flow
 
 ~~~text
