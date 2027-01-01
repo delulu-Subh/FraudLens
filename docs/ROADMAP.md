@@ -48,8 +48,10 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 
 ## Milestone 5 — Durable event and production operations (not implemented)
 
-- [ ] Transactional outbox and durable broker/worker consumers.
-- [ ] Idempotent event processing across retries, replay and DLQ.
+- [x] Tenant-scoped transactional outbox committed atomically with scored events/cases.
+- [x] Separate Redis Streams publisher worker with leased claims, exponential retry and publisher dead-letter stream.
+- [x] Extend PostgreSQL RLS and CI checks to the outbox table.
+- [ ] Consumer groups/acknowledgements, consumer idempotency store, consumer-side retries/DLQ and replay.
 - [ ] Backpressure, circuit breakers, timeouts and graceful degradation.
 - [ ] Online/offline feature store, trusted entity history and cold-start policies.
 - [ ] Production model registry, approvals, rollback and champion/challenger deployment.
