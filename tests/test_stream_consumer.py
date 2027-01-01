@@ -309,3 +309,48 @@ def test_malformed_stream_message_is_dead_lettered_before_ack():
     assert redis.dead_letters[0][1]["consumer_name"] == "consumer-a"
     assert redis.dead_letter_options == [{}]
     assert handler.calls == []
+
+
+def test_consumer_receipt_prevents_duplicate_signed_webhook_side_effects():
+    from fraudlens.webhook_handler import SignedWebhookEventHandler
+
+    sessions = init_database("sqlite:///:memory:")
+    message_id, fields = _message()
+    sent = []
+
+    class AcceptedResponse:
+        status_code = 202
+
+        def close(self):
+            return None
+
+    def post(url, **kwargs):
+        sent.append((url, kwargs))
+        return AcceptedResponse()
+
+    handler = SignedWebhookEventHandler(
+        url="https://risk-ops.example/events",
+        secret="integration-test-webhook-secret-over-32-bytes",
+        request_post=post,
+    )
+
+    first = process_stream_event(
+        sessions,
+        consumer_group="fraudlens-webhook-workers",
+        message_id=message_id,
+        fields=fields,
+        handler=handler,
+    )
+    second = process_stream_event(
+        sessions,
+        consumer_group="fraudlens-webhook-workers",
+        message_id="1700000000020-0",
+        fields=fields,
+        handler=handler,
+    )
+
+    assert first == "processed"
+    assert second == "duplicate"
+    assert len(sent) == 1
+    assert sent[0][1]["headers"]["Idempotency-Key"] == fields["event_id"]
+    assert sent[0][1]["headers"]["X-FraudLens-Event-ID"] == fields["event_id"]
