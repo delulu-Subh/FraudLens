@@ -6,10 +6,13 @@ import argparse
 import json
 from pathlib import Path
 
+import pandas as pd
+
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.data.loader import read_transactions
 from fraudlens.demo_data import write_demo_transactions
 from fraudlens.drift import compare_drift
+from fraudlens.models.backtest import run_walk_forward_backtest
 from fraudlens.models.train import train_and_evaluate
 from fraudlens.scoring import load_bundle, score_dataframe
 from fraudlens.simulator import run_simulator
@@ -35,6 +38,21 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--skip-autoencoder", action="store_true")
     train.add_argument("--random-seed", type=int, default=42, help="Seed for splitting and model training")
     train.add_argument("--bootstrap-replicates", type=int, default=200, help="Test-set bootstrap replicates; use 0 to disable")
+
+    backtest = sub.add_parser("backtest", help="Run expanding-window chronological backtesting")
+    backtest.add_argument("--data", required=True)
+    backtest.add_argument("--target-column", default=None)
+    backtest.add_argument("--exclude-columns", default="", help="Comma-separated leakage/ID columns to exclude")
+    backtest.add_argument("--time-column", default="Time")
+    backtest.add_argument("--folds", type=int, default=3)
+    backtest.add_argument("--min-train-fraction", type=float, default=0.50)
+    backtest.add_argument("--models", default="logistic_regression,random_forest", help="Comma-separated model names")
+    backtest.add_argument("--include-isolation-forest", action="store_true")
+    backtest.add_argument("--false-positive-cost", type=float, default=5.0)
+    backtest.add_argument("--false-negative-cost", type=float, default=500.0)
+    backtest.add_argument("--review-capacity", type=int, default=None)
+    backtest.add_argument("--random-seed", type=int, default=42)
+    backtest.add_argument("--output", default="reports/walk_forward_backtest.json")
 
     score = sub.add_parser("score", help="Score a CSV and rank transactions for investigation")
     score.add_argument("--data", required=True)
@@ -92,6 +110,33 @@ def main() -> None:
             source_path=args.data,
         )
         print(json.dumps(report, indent=2, default=list))
+        return
+
+    if args.command == "backtest":
+        frame = read_transactions(args.data)
+        models = [name.strip() for name in args.models.split(",") if name.strip()]
+        report = run_walk_forward_backtest(
+            frame,
+            target_column=args.target_column,
+            exclude_columns=[name.strip() for name in args.exclude_columns.split(",") if name.strip()],
+            time_column=args.time_column,
+            n_splits=args.folds,
+            min_train_fraction=args.min_train_fraction,
+            model_names=models,
+            include_isolation_forest=args.include_isolation_forest,
+            false_positive_cost=args.false_positive_cost,
+            false_negative_cost=args.false_negative_cost,
+            review_capacity=args.review_capacity,
+            random_state=args.random_seed,
+        )
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, indent=2, default=list), encoding="utf-8")
+        summary_path = output.with_name(f"{output.stem}_summary.csv")
+        pd.DataFrame(report["model_summary"]).to_csv(summary_path, index=False)
+        print(f"Walk-forward report written to {output}")
+        print(f"Model summary written to {summary_path}")
+        print(pd.DataFrame(report["model_summary"]).to_string(index=False))
         return
 
     if args.command == "score":
