@@ -774,7 +774,7 @@ def test_monitoring_runs_incidents_and_operator_lifecycle_are_durable(tmp_path):
         rationale="Reviewed the drift evidence and assigned the model-risk follow-up.",
     )
     assert acknowledged["status"] == "ACKNOWLEDGED"
-    with pytest.raises(ValueError, match="must be acknowledged"):
+    with pytest.raises(ValueError, match="must be open before it can be acknowledged"):
         transition_matured_label_monitoring_alert(
             sessions,
             tenant_id=ids["tenant"],
