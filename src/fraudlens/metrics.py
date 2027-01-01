@@ -94,12 +94,19 @@ def bootstrap_metric_intervals(
     n_bootstrap: int = 200,
     random_state: int = 42,
     confidence_level: float = 0.95,
-) -> dict[str, dict[str, float | int]]:
-    """Estimate stratified row-bootstrap percentile intervals on a held-out test set.
+    groups=None,
+) -> dict[str, dict[str, float | int | str | dict[str, int]]]:
+    """Estimate percentile intervals on a held-out test set.
 
-    Sampling separately within each class keeps both labels represented and fixes the
-    observed test-set prevalence in each replicate. This is a conditional uncertainty
-    diagnostic; it does not account for temporal, customer, or entity-level dependence.
+    Without groups, this is a stratified row bootstrap that conditions on the
+    observed class counts. With groups, whole entities are sampled within
+    negative-only, positive-only and mixed-label entity strata. This preserves
+    every sampled entity's rows and conditions on the observed number of entity
+    clusters in each label-composition stratum.
+
+    Entity-cluster intervals account for within-entity dependence in the test
+    sample. They do not create entity-disjoint train/test partitions or account
+    for temporal dependence between observations.
     """
     y = np.asarray(y_true, dtype=int)
     values = np.asarray(scores, dtype=float)
@@ -109,10 +116,63 @@ def bootstrap_metric_intervals(
         raise ValueError("Scores must be finite.")
     if not set(np.unique(y)).issubset({0, 1}) or len(np.unique(y)) != 2:
         raise ValueError("Bootstrap requires both binary classes 0 and 1.")
-    if n_bootstrap < 1:
-        raise ValueError("n_bootstrap must be at least 1.")
-    if not 0 < confidence_level < 1:
+    if isinstance(n_bootstrap, bool) or not isinstance(n_bootstrap, (int, np.integer)) or n_bootstrap < 1:
+        raise ValueError("n_bootstrap must be an integer of at least 1.")
+    if not np.isfinite(threshold):
+        raise ValueError("threshold must be finite.")
+    if (
+        not np.isfinite(false_positive_cost)
+        or not np.isfinite(false_negative_cost)
+        or false_positive_cost < 0
+        or false_negative_cost < 0
+    ):
+        raise ValueError("Misclassification costs must be finite and non-negative.")
+    if not np.isfinite(confidence_level) or not 0 < confidence_level < 1:
         raise ValueError("confidence_level must be between 0 and 1.")
+
+    entity_clusters: list[list[int]] | None = None
+    cluster_strata: dict[str, int] = {}
+    if groups is not None:
+        group_values = np.asarray(groups, dtype=object)
+        if group_values.ndim != 1 or len(group_values) != len(y):
+            raise ValueError("groups must be a one-dimensional array matching y_true.")
+        grouped_rows: dict[tuple[str, object], list[int]] = {}
+        for row_index, raw_value in enumerate(group_values):
+            value = raw_value.item() if isinstance(raw_value, np.generic) else raw_value
+            if isinstance(value, bool) or value is None:
+                raise ValueError("Entity group IDs must be non-empty strings or finite numeric values.")
+            if isinstance(value, str):
+                if not value.strip():
+                    raise ValueError("Entity group IDs must be non-empty strings or finite numeric values.")
+            elif isinstance(value, (int, float)):
+                if not np.isfinite(value):
+                    raise ValueError("Entity group IDs must be non-empty strings or finite numeric values.")
+            else:
+                raise ValueError("Entity group IDs must be non-empty strings or finite numeric values.")
+            key = (type(value).__name__, value)
+            grouped_rows.setdefault(key, []).append(row_index)
+
+        if len(grouped_rows) < 10:
+            raise ValueError("Entity-cluster bootstrap requires at least 10 distinct entities.")
+        strata: dict[str, list[list[int]]] = {
+            "negative_only": [],
+            "positive_only": [],
+            "mixed": [],
+        }
+        for indices in grouped_rows.values():
+            cluster_labels = y[np.asarray(indices, dtype=int)]
+            has_negative = bool(np.any(cluster_labels == 0))
+            has_positive = bool(np.any(cluster_labels == 1))
+            stratum = "mixed" if has_negative and has_positive else (
+                "positive_only" if has_positive else "negative_only"
+            )
+            strata[stratum].append(indices)
+        cluster_strata = {name: len(items) for name, items in strata.items()}
+        entity_clusters = [
+            cluster
+            for stratum_clusters in strata.values()
+            for cluster in stratum_clusters
+        ]
 
     negative_indices = np.flatnonzero(y == 0)
     positive_indices = np.flatnonzero(y == 1)
@@ -128,12 +188,27 @@ def bootstrap_metric_intervals(
     samples = {name: np.empty(n_bootstrap, dtype=float) for name in metric_names}
 
     for replicate in range(n_bootstrap):
-        sampled_indices = np.concatenate(
-            [
-                rng.choice(negative_indices, size=len(negative_indices), replace=True),
-                rng.choice(positive_indices, size=len(positive_indices), replace=True),
-            ]
-        )
+        if entity_clusters is None:
+            sampled_indices = np.concatenate(
+                [
+                    rng.choice(negative_indices, size=len(negative_indices), replace=True),
+                    rng.choice(positive_indices, size=len(positive_indices), replace=True),
+                ]
+            )
+        else:
+            sampled_parts = []
+            offset = 0
+            for stratum_count in cluster_strata.values():
+                current_clusters = entity_clusters[offset : offset + stratum_count]
+                offset += stratum_count
+                if not current_clusters:
+                    continue
+                selected = rng.integers(0, len(current_clusters), size=len(current_clusters))
+                sampled_parts.extend(current_clusters[int(index)] for index in selected)
+            sampled_indices = np.asarray(
+                [index for cluster in sampled_parts for index in cluster],
+                dtype=int,
+            )
         rng.shuffle(sampled_indices)
         sampled_y = y[sampled_indices]
         sampled_scores = values[sampled_indices]
@@ -162,18 +237,25 @@ def bootstrap_metric_intervals(
 
     point = evaluate_scores(y, values, threshold, false_positive_cost, false_negative_cost)
     alpha = (1.0 - confidence_level) / 2.0
-    intervals: dict[str, dict[str, float | int]] = {}
+    intervals: dict[str, dict[str, float | int | str | dict[str, int]]] = {}
     for name, observations in samples.items():
         lower, upper = np.quantile(observations, [alpha, 1.0 - alpha])
-        intervals[name] = {
+        interval: dict[str, float | int | str | dict[str, int]] = {
             "estimate": float(point[name]),
             "lower": float(lower),
             "upper": float(upper),
             "replicates": int(n_bootstrap),
             "confidence_level": float(confidence_level),
+            "resampling_unit": "entity_cluster" if entity_clusters is not None else "row",
         }
+        if entity_clusters is not None:
+            interval["entity_clusters"] = len(entity_clusters)
+            interval["cluster_strata"] = cluster_strata
+            interval["conditional_on_cluster_class_composition"] = "true"
+        else:
+            interval["conditional_on_test_class_counts"] = "true"
+        intervals[name] = interval
     return intervals
-
 
 def choose_cost_threshold(
     y_true,
