@@ -454,7 +454,7 @@ def _upgrade_tenant_columns(engine) -> None:
         ))
         connection.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_outbox_tenant_status "
-            "ON outbox_events (tenant_id, status)"
+            "ON outbox_events (tenant_id, status, available_at)"
         ))
         connection.execute(text(
             "UPDATE transaction_events SET event_time = created_at WHERE event_time IS NULL"
