@@ -940,6 +940,9 @@ def persist_matured_label_drift_run(
                     created_at=now,
                 )
             )
+            # Persist the incident's latest-run pointer and matching lifecycle event
+            # before a notification insert is checked by database-level tenant guards.
+            session.flush()
             alert_ids.append(incident.id)
 
             if notifications_enabled:
