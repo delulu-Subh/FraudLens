@@ -5,7 +5,6 @@ import hmac
 import json
 
 import pytest
-import requests
 
 from fraudlens.webhook_handler import (
     SignedWebhookEventHandler,
@@ -101,7 +100,7 @@ def test_signed_webhook_rejects_redirects_and_non_success_statuses(status_code):
 
 def test_signed_webhook_sanitizes_transport_errors():
     def fail_post(*_args, **_kwargs):
-        raise requests.ConnectionError("credential leaked in fake exception")
+        raise OSError("credential leaked in fake exception")
 
     handler = SignedWebhookEventHandler(
         url="https://risk-ops.example/events",
