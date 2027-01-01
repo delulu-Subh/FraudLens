@@ -105,6 +105,8 @@ fraudlens plot --bundle artifacts/model_bundle.joblib --output-dir reports
 
 Training is reproducible with `--random-seed` and `--bootstrap-replicates`. The default 200-replicate stratified row bootstrap produces 95% percentile intervals for average precision, operating precision/recall, estimated cost and top-1% capture. The training report also includes held-out Brier score, log loss, expected/max calibration error and reliability bins for each calibrated model. It conditions on observed class counts and does not account for temporal or card/customer dependence.
 
+When a stable entity key is available, add `--entity-column account_id` to use a whole-entity cluster bootstrap for the final test intervals. The identifier is carried through splitting as metadata and excluded from all model features. The bootstrap resamples entities within negative-only, positive-only and mixed-label strata, and the training manifest records the stratum counts and resampling unit. This accounts for within-entity dependence in the test sample only: it does **not** ensure entity-disjoint train/calibration/validation/test partitions or account for temporal dependence. See [the evaluation protocol](docs/EVALUATION_PROTOCOL.md) before interpreting these intervals.
+
 Additional training outputs:
 
 - `artifacts/training_manifest.json` — run ID, source-file SHA-256 when training from a file, canonical dataset hash, class counts, feature contract/schema version, split boundaries, estimator parameters, package versions, random seed, cost assumptions and bootstrap settings.
