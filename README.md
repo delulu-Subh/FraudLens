@@ -335,6 +335,8 @@ For a full local start-up sequence and troubleshooting, see docs/REALTIME_RUNBOO
 
 ## 9. Drift monitoring
 
+Platform ML engineers and platform security administrators can use `/model-monitoring` in the authenticated web workspace to review persisted matured-label incidents, inspect lifecycle evidence, acknowledge or resolve incidents with an auditable rationale, and inspect report snapshots. The page validates each stored report's SHA-256 digest. It is a read/manage surface only: the scheduled CLI job creates reports, and no fraud action is automated.
+
 PSI compares a reference feature distribution with a current batch:
 
 ```powershell
