@@ -14,6 +14,18 @@ The pipeline uses chronological splits when Time is present:
 
 For datasets without a time field, a stratified random split is used and clearly labelled as a fallback. A production evaluation should use entity-aware and time-aware backtesting, preserve label-maturation windows, and prevent the same card/account/customer from leaking across partitions where applicable.
 
+## Expanding-window walk-forward backtesting
+
+The backtest command builds multiple chronological folds without splitting equal timestamp groups. Each fold uses an expanding historical training period, a later validation period for selecting the cost threshold, and a still-later test period for evaluation. Prior periods can enter the training history of subsequent folds only after they would have become observable.
+
+Run it with:
+
+~~~powershell
+fraudlens backtest --data data/raw/creditcard.csv --target-column Class --folds 3 --min-train-fraction 0.50 --models logistic_regression,random_forest
+~~~
+
+The report includes fold-level dates, class counts, thresholds, validation costs, held-out metrics, and per-model mean, standard deviation, minimum, and maximum across folds. This is a stability diagnostic, not an IID confidence interval: folds are dependent because the historical windows overlap. The Kaggle benchmark covers only two days, so this backtest cannot establish performance across seasons, customer lifecycles, or changing fraud campaigns.
+
 ## Primary and secondary measures
 
 - **Average precision (AP / PR-AUC):** primary ranking metric under severe imbalance. State the convention used; this project uses sklearn.metrics.average_precision_score.
