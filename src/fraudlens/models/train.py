@@ -6,6 +6,7 @@ import hashlib
 import json
 import platform
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -135,6 +136,7 @@ def train_and_evaluate(
     bootstrap_replicates: int = 200,
     source_path: str | Path | None = None,
     feature_schema_version: str = "legacy-pca-v1",
+    entity_column: str | None = None,
 ) -> dict:
     if (
         not isinstance(feature_schema_version, str)
@@ -147,13 +149,55 @@ def train_and_evaluate(
     if bootstrap_replicates < 0:
         raise ValueError("bootstrap_replicates must be non-negative.")
 
-    clean, profile = validate_binary_dataset(frame, target_column, exclude_columns=exclude_columns)
+    if entity_column is not None:
+        if not isinstance(entity_column, str) or not entity_column.strip():
+            raise ValueError("entity_column must be a non-empty column name.")
+        if entity_column not in frame.columns:
+            raise ValueError(f"Entity column {entity_column!r} does not exist.")
+        if frame[entity_column].isna().any():
+            raise ValueError(f"Entity column {entity_column!r} contains missing values.")
+        for value in frame[entity_column].to_numpy():
+            scalar = value.item() if isinstance(value, np.generic) else value
+            if isinstance(scalar, bool) or not (
+                isinstance(scalar, (str, int, float))
+                and (not isinstance(scalar, float) or np.isfinite(scalar))
+                and (not isinstance(scalar, str) or bool(scalar.strip()))
+            ):
+                raise ValueError(
+                    "Entity IDs must be non-empty strings or finite numeric values."
+                )
+        if entity_column == target_column:
+            raise ValueError("entity_column cannot be the target column.")
+
+    feature_exclusions = list(exclude_columns or [])
+    if entity_column is not None and entity_column not in feature_exclusions:
+        feature_exclusions.append(entity_column)
+    clean, profile = validate_binary_dataset(
+        frame,
+        target_column,
+        exclude_columns=feature_exclusions,
+    )
+    if entity_column == profile.target_column:
+        raise ValueError("entity_column cannot be the target column.")
+    split_features = list(profile.feature_columns)
+    if entity_column is not None:
+        split_features.append(entity_column)
     split = split_dataset(
         clean,
-        list(profile.feature_columns),
+        split_features,
         profile.target_column,
         random_state=random_state,
     )
+    entity_groups_test = None
+    if entity_column is not None:
+        entity_groups_test = split.X_test[entity_column].to_numpy(copy=True)
+        split = replace(
+            split,
+            X_train=split.X_train.drop(columns=[entity_column]),
+            X_calibration=split.X_calibration.drop(columns=[entity_column]),
+            X_valid=split.X_valid.drop(columns=[entity_column]),
+            X_test=split.X_test.drop(columns=[entity_column]),
+        )
     if split.y_train.nunique() != 2:
         raise ValueError("The training partition must contain both classes.")
 
@@ -189,6 +233,7 @@ def train_and_evaluate(
                 false_negative_cost,
                 n_bootstrap=bootstrap_replicates,
                 random_state=bootstrap_seed,
+                groups=entity_groups_test,
             )
             if bootstrap_replicates
             else {}
@@ -306,6 +351,35 @@ def train_and_evaluate(
         "sqlalchemy": _package_version("SQLAlchemy"),
         "joblib": _package_version("joblib"),
     }
+    bootstrap_method = (
+        "stratified_entity_cluster_percentile_bootstrap"
+        if entity_groups_test is not None
+        else "stratified_row_percentile_bootstrap"
+    )
+    test_entity_count = (
+        int(len(pd.unique(entity_groups_test)))
+        if entity_groups_test is not None
+        else None
+    )
+    evaluation_limitations = [
+        "Bootstrap intervals condition on the observed test class counts or entity label-composition strata.",
+        "Cost inputs are illustrative assumptions unless externally validated.",
+        "Each raw model is calibrated with a sigmoid fitted only on the dedicated calibration partition.",
+        "Calibration quality may deteriorate under prevalence or feature drift and must be reassessed on matured labels.",
+    ]
+    if entity_groups_test is None:
+        evaluation_limitations.append(
+            "Row bootstrap does not account for temporal or entity-level dependence."
+        )
+    else:
+        evaluation_limitations.extend(
+            [
+                "Entity-cluster bootstrap resamples whole entities within observed negative-only, positive-only and mixed-label strata.",
+                "Entity-cluster bootstrap does not enforce entity-disjoint training, calibration, validation and test partitions.",
+                "Entity-cluster bootstrap does not account for temporal dependence between entities.",
+            ]
+        )
+
     training_manifest = {
         "training_run_id": uuid.uuid4().hex,
         "created_at": created_at,
@@ -334,7 +408,10 @@ def train_and_evaluate(
             "calibration_metrics_reported_on": "final_test",
         },
         "bootstrap": {
-            "method": "stratified_row_percentile_bootstrap",
+            "method": bootstrap_method,
+            "resampling_unit": "entity_cluster" if entity_groups_test is not None else "row",
+            "entity_column": entity_column,
+            "test_entity_count": test_entity_count,
             "replicates": int(bootstrap_replicates),
             "random_state": int(bootstrap_seed),
             "confidence_level": 0.95,
@@ -346,13 +423,7 @@ def train_and_evaluate(
         },
         "model_parameters": {name: _describe_model(model) for name, model in fitted.items()},
         "runtime_versions": runtime_versions,
-        "limitations": [
-            "Bootstrap intervals condition on the observed test class counts.",
-            "Row bootstrap does not account for temporal or entity-level dependence.",
-            "Cost inputs are illustrative assumptions unless externally validated.",
-            "Each raw model is calibrated with a sigmoid fitted only on the dedicated calibration partition.",
-            "Calibration quality may deteriorate under prevalence or feature drift and must be reassessed on matured labels.",
-        ],
+        "limitations": evaluation_limitations,
     }
 
     bundle = {
@@ -407,8 +478,9 @@ def train_and_evaluate(
         "note": (
             "Models were fitted on the training partition; sigmoid calibrators were fitted on the separate "
             "calibration partition; operating thresholds were selected on validation data; and test metrics "
-            "are a one-time final holdout estimate. Bootstrap intervals are stratified row-bootstrap "
-            "diagnostics and do not account for temporal or entity-level dependence."
+            "are a one-time final holdout estimate. Bootstrap uncertainty uses "
+            + ("whole-entity cluster resampling conditioned on test cluster label composition" if entity_groups_test is not None else "stratified row resampling conditioned on test class counts")
+            + ". It does not enforce entity-disjoint partitions or account for temporal dependence."
         ),
     }
     report_path = out.with_name("training_report.json")
