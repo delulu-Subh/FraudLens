@@ -81,6 +81,15 @@ def build_parser() -> argparse.ArgumentParser:
     monitor.add_argument("--output", default="reports/matured_label_drift.json")
     monitor.add_argument("--dispatch-batch-size", type=int, default=25)
 
+    dispatch = sub.add_parser(
+        "dispatch-monitoring-notifications",
+        help="Retry due matured-label monitoring webhook notifications without creating a new report",
+    )
+    dispatch_scope = dispatch.add_mutually_exclusive_group(required=True)
+    dispatch_scope.add_argument("--tenant-id", type=int, action="append", help="Tenant ID; repeat for multiple tenants")
+    dispatch_scope.add_argument("--all-active-tenants", action="store_true", help="Dispatch for every active tenant")
+    dispatch.add_argument("--batch-size", type=int, default=25)
+
     plot = sub.add_parser("plot", help="Create PR-curve and champion confusion-matrix plots")
     plot.add_argument("--bundle", default="artifacts/model_bundle.joblib")
     plot.add_argument("--output-dir", default="reports")
@@ -282,6 +291,60 @@ def main() -> None:
             "tenant_count": len(tenant_ids),
             "runs": results,
         }, sort_keys=True))
+        return
+
+    if args.command == "dispatch-monitoring-notifications":
+        if settings.environment == "production":
+            settings.validate_production()
+        notifications_enabled = settings.validate_monitoring_notifications()
+        if not notifications_enabled:
+            raise SystemExit(
+                "Monitoring notifications are disabled; configure both monitoring webhook settings."
+            )
+        if not 1 <= args.batch_size <= 100:
+            raise SystemExit("Notification dispatch batch size must be between 1 and 100.")
+
+        from sqlalchemy import select
+
+        from fraudlens.monitoring_notifications import deliver_due_monitoring_notifications
+        from fraudlens.storage import Tenant, init_database
+
+        sessions = init_database(settings.database_url)
+        if args.all_active_tenants:
+            with sessions() as session:
+                tenant_ids = session.scalars(
+                    select(Tenant.id).where(Tenant.active.is_(True)).order_by(Tenant.id.asc())
+                ).all()
+        else:
+            tenant_ids = sorted(set(args.tenant_id or []))
+            if not tenant_ids or any(item < 1 for item in tenant_ids):
+                raise SystemExit("Supply one or more positive --tenant-id values.")
+            with sessions() as session:
+                known_ids = set(
+                    session.scalars(select(Tenant.id).where(Tenant.id.in_(tenant_ids))).all()
+                )
+            unknown_ids = sorted(set(tenant_ids) - known_ids)
+            if unknown_ids:
+                raise SystemExit(f"Unknown tenant IDs: {unknown_ids}")
+
+        results = []
+        for tenant_id in tenant_ids:
+            delivery = deliver_due_monitoring_notifications(
+                sessions,
+                tenant_id=tenant_id,
+                webhook_url=settings.monitoring_webhook_url,
+                webhook_secret=settings.monitoring_webhook_secret,
+                batch_size=args.batch_size,
+                timeout_seconds=settings.monitoring_webhook_timeout_seconds,
+            )
+            results.append({"tenant_id": tenant_id, **delivery})
+        print(json.dumps({
+            "notifications_enabled": True,
+            "tenant_count": len(tenant_ids),
+            "delivery": results,
+        }, sort_keys=True))
+        if any(item["dead"] for item in results):
+            raise SystemExit("One or more monitoring notifications reached the dead-letter state.")
         return
 
     if args.command == "replay-dlq":
