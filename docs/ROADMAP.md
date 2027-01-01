@@ -15,10 +15,10 @@
 ## Milestone 2 — Make the evaluation credible
 
 - [ ] Add rolling / expanding-window backtests across multiple chronological windows.
-- [ ] Add top-k precision, recall, fraud capture, and cost at fixed alert budgets.
+- [x] Add top-k precision, recall, and fraud capture at fixed percentage and absolute alert budgets (cost at selected operating thresholds remains in the main metrics).
 - [ ] Add calibrated probability support (e.g., calibration curves and calibration fitted on a dedicated calibration partition).
-- [ ] Add bootstrap confidence intervals for AP, precision, recall, and cost.
-- [ ] Add reproducibility manifest: source hash, row counts, feature contract, split boundaries, package versions, model parameters, and training run ID.
+- [x] Add stratified row-bootstrap confidence intervals for AP, operating precision/recall, cost, and top-1% capture (temporal/entity block bootstrap remains future work).
+- [x] Add reproducibility manifest: source/canonical hashes, row counts, class counts, feature contract, split boundaries, package versions, model parameters, seeds, and training run ID.
 - [ ] Add feature ablations and leakage probes.
 - [ ] Add score / alert distribution monitoring and delayed-label performance reporting.
 

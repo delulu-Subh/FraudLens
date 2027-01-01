@@ -6,7 +6,7 @@ Fraud detection is a rare-event decision problem with a finite investigator capa
 
 ## Data partitioning
 
-The pipeline uses chronological splits when `Time` is present:
+The pipeline uses chronological splits when Time is present:
 
 - 60% earliest rows: training.
 - Next 20%: validation and threshold selection.
@@ -16,15 +16,23 @@ For datasets without a time field, a stratified random split is used and clearly
 
 ## Primary and secondary measures
 
-- **Average precision (AP / PR-AUC):** primary ranking metric under severe imbalance. State the convention used; this project uses `sklearn.metrics.average_precision_score`.
+- **Average precision (AP / PR-AUC):** primary ranking metric under severe imbalance. State the convention used; this project uses sklearn.metrics.average_precision_score.
 - **Precision:** fraction of alerts that are fraud among reviewed alerts.
 - **Recall:** fraction of all labelled fraud captured by the alert threshold.
 - **F1:** a single operating-point harmonic mean, secondary to the cost/capacity view.
 - **ROC-AUC:** secondary ranking measure; it can look optimistic under extreme imbalance.
 - **Alert volume / alert rate:** review workload.
-- **Precision@K / Recall@K:** capture quality at fixed alert budgets (0.1%, 0.25%, 0.5%, 1%, and 2% of scored transactions).
+- **Precision@K / Recall@K:** capture quality at fixed percentage budgets (0.1%, 0.25%, 0.5%, 1%, and 2%) and absolute review budgets (top 10, 25, 50, 100, 250, and 500 transactions). Absolute budgets represent the number of cases an investigation team could review in the test window.
 - **TP / FP / TN / FN:** expose the operational error types.
-- **Estimated cost:** `FP × false_positive_cost + FN × false_negative_cost`.
+- **Estimated cost:** FP × false_positive_cost + FN × false_negative_cost.
+
+## Uncertainty intervals
+
+The report computes 95% stratified row-bootstrap percentile intervals for average precision, operating-point precision and recall, estimated operating cost, and top-1% precision/recall. Each replicate samples positive and negative rows separately with replacement, preserving the observed number of each class. This makes the intervals reproducible and avoids replicates with no fraud cases, but it conditions on the observed test-set prevalence.
+
+These intervals are not a correction for temporal dependence, repeated cards/accounts/customers, or a short observation window. The Kaggle dataset spans only two days, so row-bootstrap intervals can understate uncertainty under dependence. Stronger evidence requires multiple chronological holdout windows and, where entity identifiers exist, customer/card-aware or time-block resampling. Treat the intervals as a diagnostic, not a guarantee about future performance.
+
+The training_manifest.json records the training run ID, source file hash (when training from a file), canonical dataset hash, feature/target contract, class counts, split boundaries, model parameters, package versions, random seed, cost assumptions, review capacity, and bootstrap settings.
 
 ## Threshold optimization
 
@@ -46,8 +54,8 @@ The supplied costs are assumptions, not empirically estimated loss. Run a sensit
 ## Reporting rules
 
 1. Report fraud prevalence in each partition.
-2. Compare model performance at a fixed threshold policy and at a fixed alert budget. Use the `fraudlens plot` command for held-out PR curves and the champion confusion matrix.
-3. Include PR curve and confusion matrix for the chosen operating point.
+2. Compare model performance at a fixed threshold policy and at a fixed alert budget. Use the fraudlens plot command for held-out test PR curves and the champion confusion matrix.
+3. Include PR curve and confusion matrix for the chosen operating point, plus absolute top-K capture at relevant investigator budgets.
 4. Never imply synthetic demo performance is benchmark performance.
 5. Never state raw anomaly outputs are calibrated probabilities.
 6. Record random seeds, feature list, library versions, data hash, and split boundaries for reproducibility.

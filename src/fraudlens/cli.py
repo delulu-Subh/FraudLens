@@ -33,6 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--false-negative-cost", type=float, default=500.0)
     train.add_argument("--review-capacity", type=int, default=None)
     train.add_argument("--skip-autoencoder", action="store_true")
+    train.add_argument("--random-seed", type=int, default=42, help="Seed for splitting and model training")
+    train.add_argument("--bootstrap-replicates", type=int, default=200, help="Test-set bootstrap replicates; use 0 to disable")
 
     score = sub.add_parser("score", help="Score a CSV and rank transactions for investigation")
     score.add_argument("--data", required=True)
@@ -85,6 +87,9 @@ def main() -> None:
             review_capacity=args.review_capacity,
             include_autoencoder=not args.skip_autoencoder,
             exclude_columns=[name.strip() for name in args.exclude_columns.split(",") if name.strip()],
+            random_state=args.random_seed,
+            bootstrap_replicates=args.bootstrap_replicates,
+            source_path=args.data,
         )
         print(json.dumps(report, indent=2, default=list))
         return
@@ -134,7 +139,7 @@ def main() -> None:
         try:
             from fraudlens.web.app import create_app
         except ImportError as exc:
-            raise SystemExit("Install the web dependencies with `pip install -e '.[web]'`.") from exc
+            raise SystemExit("Install web dependencies using pip install -e '.[web]'.") from exc
         app = create_app()
         app.run(host=args.host, port=args.port, debug=args.debug)
 
