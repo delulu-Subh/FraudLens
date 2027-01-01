@@ -357,8 +357,6 @@ def _dead_letter(
                     ensure_ascii=False,
                 ),
             },
-            maxlen=100_000,
-            approximate=True,
         )
         return True
     except Exception:
