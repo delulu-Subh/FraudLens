@@ -134,6 +134,20 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
             session.flush()
         session.rollback()
 
+    # Outbox rows are tenant-isolated and cannot be written into another tenant.
+    with tenant_session(sessions, tenant_a_id) as session:
+        session.add(
+            OutboxEvent(
+                tenant_id=tenant_b_id,
+                event_type="cross.tenant.test",
+                payload={"test": True},
+                status="pending",
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.flush()
+        session.rollback()
+
     # Repeat for tenant B and assert there is no cross-tenant visibility.
     with tenant_session(sessions, tenant_b_id) as session:
         cases = session.scalars(select(Case)).all()
