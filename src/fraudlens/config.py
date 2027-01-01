@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
+from sqlalchemy.engine import make_url
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -18,6 +19,7 @@ class Settings:
     report_dir: Path = PROJECT_ROOT / "reports"
     model_bundle: Path = PROJECT_ROOT / "artifacts" / "model_bundle.joblib"
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'instance' / 'fraudlens.db').as_posix()}"
+    migration_database_url: str | None = None
     secret_key: str | None = None
     producer_token: str | None = None
     feature_provider: str | None = None
@@ -43,6 +45,7 @@ class Settings:
                 "FRAUDLENS_DATABASE_URL",
                 f"sqlite:///{(PROJECT_ROOT / 'instance' / 'fraudlens.db').as_posix()}",
             ),
+            migration_database_url=os.getenv("FRAUDLENS_MIGRATION_DATABASE_URL"),
             secret_key=os.getenv("FRAUDLENS_SECRET_KEY"),
             producer_token=os.getenv("FRAUDLENS_PRODUCER_TOKEN"),
             feature_provider=os.getenv("FRAUDLENS_FEATURE_PROVIDER"),
@@ -63,6 +66,32 @@ class Settings:
             raise RuntimeError("Production requires PostgreSQL; SQLite is restricted to local development and tests.")
         if "sslmode=verify-full" not in self.database_url:
             raise RuntimeError("Production PostgreSQL connections must use sslmode=verify-full.")
+        if not self.migration_database_url:
+            raise RuntimeError(
+                "Production requires FRAUDLENS_MIGRATION_DATABASE_URL for a separate migration identity."
+            )
+        runtime_url = make_url(self.database_url)
+        migration_url = make_url(self.migration_database_url)
+        if (
+            runtime_url.get_backend_name() != "postgresql"
+            or migration_url.get_backend_name() != "postgresql"
+            or not runtime_url.username
+            or not migration_url.username
+            or runtime_url.username == migration_url.username
+        ):
+            raise RuntimeError(
+                "The PostgreSQL migration URL must use a distinct login role from the runtime URL."
+            )
+        if (
+            runtime_url.host != migration_url.host
+            or runtime_url.port != migration_url.port
+            or runtime_url.database != migration_url.database
+        ):
+            raise RuntimeError(
+                "The migration and runtime URLs must target the same PostgreSQL database server and database."
+            )
+        if migration_url.query.get("sslmode") != "verify-full":
+            raise RuntimeError("The PostgreSQL migration connection must also use sslmode=verify-full.")
         if not self.feature_provider or ":" not in self.feature_provider:
             raise RuntimeError("FRAUDLENS_FEATURE_PROVIDER must be module:factory in production.")
         if (
