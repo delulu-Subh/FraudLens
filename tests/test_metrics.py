@@ -150,7 +150,7 @@ def test_row_bootstrap_reports_its_conditional_resampling_unit():
     scores = np.linspace(0.0, 1.0, len(y))
     intervals = bootstrap_metric_intervals(y, scores, 0.7, n_bootstrap=8)
     assert all(item["resampling_unit"] == "row" for item in intervals.values())
-    assert all(item["conditional_on_test_class_counts"] == "true" for item in intervals.values())
+    assert all(item["conditional_on_test_class_counts"] is True for item in intervals.values())
 
 
 def test_entity_cluster_bootstrap_rejects_missing_or_insufficient_group_ids():
