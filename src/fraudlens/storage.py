@@ -997,8 +997,7 @@ def _install_audit_guards(engine) -> None:
                 SELECT 1 FROM model_monitoring_alerts a
                 JOIN model_monitoring_runs r ON r.id = NEW.run_id
                 WHERE a.id = NEW.alert_id AND a.tenant_id = NEW.tenant_id
-                  AND a.latest_run_id = NEW.run_id
-                  AND r.tenant_id = NEW.tenant_id
+                                    AND r.tenant_id = NEW.tenant_id
                   AND r.environment = a.environment
                   AND r.champion_model_version_id IS a.champion_model_version_id
              ))
