@@ -87,7 +87,7 @@ def validate_binary_dataset(
     if clean[target].isna().any():
         raise ValueError(f"Target column {target!r} contains missing or non-numeric labels.")
     labels = set(clean[target].unique().tolist())
-    if not labels.issubset({0, 1, 0.0, 1.0}) or len(labels) != 2:
+    if not labels.issubset({0, 1}) or len(labels) != 2:
         raise ValueError(f"Expected both binary labels 0 and 1; found {sorted(labels)}")
     clean[target] = clean[target].astype("int8")
     features = infer_feature_columns(clean, target, feature_columns, exclude_columns)
