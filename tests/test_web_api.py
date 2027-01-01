@@ -559,3 +559,50 @@ def test_operations_summary_emits_stalled_consumer_and_dlq_alerts(tmp_path: Path
     assert "PUBLISHER_DLQ_NOT_EMPTY" in summary["alerts"]
     assert "CONSUMER_DLQ_NOT_EMPTY" in summary["alerts"]
     assert "CONSUMER_MESSAGES_STALLED" in summary["alerts"]
+
+
+def test_operations_summary_warns_when_pending_age_metrics_are_unavailable(
+    tmp_path: Path, monkeypatch
+):
+    from fraudlens.security import create_local_user
+    from fraudlens.web import app as web_module
+
+    app = make_test_app(tmp_path)
+    sessions = app.extensions["fraudlens_session_factory"]
+    create_local_user(
+        sessions,
+        username="ops-metric-admin",
+        password="ops-metric-admin-passphrase-987",
+        role="security_admin",
+    )
+    admin = app.test_client()
+    sign_in(
+        admin,
+        username="ops-metric-admin",
+        password="ops-metric-admin-passphrase-987",
+    )
+    monkeypatch.setattr(
+        web_module,
+        "_broker_metrics",
+        lambda _url: {
+            "status": "connected",
+            "scope": "shared_broker_global",
+            "publisher_dead_letter_length": 0,
+            "consumer_dead_letter_length": 0,
+            "consumer_groups": [
+                {
+                    "name": "fraudlens-workers",
+                    "pending": 1,
+                    "pending_age_status": "unavailable",
+                    "stale_pending_sample_count": 0,
+                    "max_sampled_pending_idle_ms": None,
+                }
+            ],
+        },
+    )
+
+    response = admin.get("/api/ops/summary")
+    assert response.status_code == 200
+    summary = response.get_json()
+    assert summary["status"] == "degraded"
+    assert "CONSUMER_PENDING_AGE_UNAVAILABLE" in summary["alerts"]
