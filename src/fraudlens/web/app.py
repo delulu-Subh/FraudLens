@@ -330,7 +330,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                     "SELECT 1 FROM pg_class c "
                     "JOIN pg_namespace n ON n.oid = c.relnamespace "
                     "WHERE n.nspname = 'public' "
-                    "AND c.relname IN ('cases', 'transaction_events', 'audit_events', 'outbox_events', 'producer_access_tokens', 'consumed_event_receipts') "
+                    "AND c.relname IN ('cases', 'transaction_events', 'audit_events', 'outbox_events', 'producer_access_tokens', 'consumed_event_receipts', 'model_shadow_predictions', 'transaction_label_events') "
                     "AND (c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user) OR pg_has_role(current_user, c.relowner, 'MEMBER'))"
                     ") "
                     "FROM pg_roles WHERE rolname = current_user"

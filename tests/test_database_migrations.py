@@ -113,6 +113,19 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
     finally:
         engine.dispose()
 
+    command.upgrade(config, "0008_model_governance_registry")
+    engine = create_engine(database_url)
+    try:
+        tables_at_0008 = set(inspect(engine).get_table_names())
+        assert "model_versions" in tables_at_0008
+        assert "model_shadow_predictions" not in tables_at_0008
+        event_columns_at_0008 = {
+            column["name"] for column in inspect(engine).get_columns("transaction_events")
+        }
+        assert "model_version_id" not in event_columns_at_0008
+    finally:
+        engine.dispose()
+
     command.upgrade(config, "head")
     engine = create_engine(database_url)
     try:
@@ -127,6 +140,9 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             "source_key_id",
             "provenance_verified",
             "provenance",
+            "model_version_id",
+            "score_kind",
+            "decision_threshold",
         }.issubset(event_columns)
         assert "uq_transaction_source_record" in {
             item["name"] for item in inspect(engine).get_indexes("transaction_events")
@@ -151,6 +167,9 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             "model_deployments",
             "model_governance_events",
             "model_governance_chain_head",
+            "model_shadow_assignments",
+            "model_shadow_predictions",
+            "transaction_label_events",
         }.issubset(tables)
         with engine.connect() as connection:
             revision = connection.execute(
