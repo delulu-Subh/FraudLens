@@ -254,3 +254,29 @@ def test_oidc_callback_only_authenticates_prelinked_active_users(tmp_path):
     assert rejected.status_code == 403
     with sessions() as session:
         assert session.scalar(select(User).where(User.oidc_subject == "unlinked-subject")) is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "//evil.example/",
+        "/\\\\evil.example/",
+        "/\\tevil.example/",
+        "/\\nevil.example/",
+        "/\\revil.example/",
+        "/\\x00evil.example/",
+    ],
+)
+def test_safe_redirect_target_rejects_browser_normalized_external_urls(target):
+    pytest.importorskip("flask")
+    from fraudlens.web.app import _safe_redirect_target
+
+    assert _safe_redirect_target(target) is None
+
+
+@pytest.mark.parametrize("target", ["/", "/dashboard", "/cases/42?tab=history"])
+def test_safe_redirect_target_allows_local_relative_paths(target):
+    pytest.importorskip("flask")
+    from fraudlens.web.app import _safe_redirect_target
+
+    assert _safe_redirect_target(target) == target
