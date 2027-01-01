@@ -285,6 +285,7 @@ class SignedIssuerRestFeatureProvider:
             f"{self.base_url}/v1/tenants/{tenant_id}/producers/"
             f"{quote(producer_id, safe='')}/transactions/{quote(transaction_id, safe='')}"
         )
+        response = None
         try:
             response = self.request_get(
                 url,
@@ -300,6 +301,8 @@ class SignedIssuerRestFeatureProvider:
                 allow_redirects=False,
                 stream=True,
             )
+            if response.status_code != 200:
+                raise FeatureProviderError("Issuer source returned an unexpected HTTP status.")
             response.raise_for_status()
             content = bytearray()
             for chunk in response.iter_content(chunk_size=16 * 1024):
@@ -313,6 +316,9 @@ class SignedIssuerRestFeatureProvider:
             raise
         except (requests.RequestException, OSError, ValueError):
             raise FeatureProviderError("Issuer source lookup failed or returned invalid JSON.") from None
+        finally:
+            if response is not None:
+                response.close()
 
         if not isinstance(envelope, dict):
             raise FeatureProviderError("Issuer response must be a signed JSON object.")
