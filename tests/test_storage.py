@@ -1,7 +1,15 @@
 import pandas as pd
+import pytest
 from sqlalchemy import select
 
-from fraudlens.storage import Case, create_cases, init_database
+from fraudlens.storage import (
+    Case,
+    DuplicateTransactionError,
+    TransactionEvent,
+    create_cases,
+    init_database,
+    record_realtime_transaction,
+)
 
 
 def test_create_cases_persists_case_and_audit_event():
@@ -30,8 +38,6 @@ def test_create_cases_persists_case_and_audit_event():
 
 
 def test_realtime_event_is_persisted_and_flagged_event_opens_case():
-    from fraudlens.storage import TransactionEvent, record_realtime_transaction
-
     sessions = init_database("sqlite:///:memory:")
     scored_row = {
         "model_name": "logistic_regression",
@@ -59,8 +65,6 @@ def test_realtime_event_is_persisted_and_flagged_event_opens_case():
 
 
 def test_low_risk_realtime_event_does_not_open_case():
-    from fraudlens.storage import record_realtime_transaction
-
     sessions = init_database("sqlite:///:memory:")
     with sessions() as session:
         event, case = record_realtime_transaction(
@@ -78,9 +82,6 @@ def test_low_risk_realtime_event_does_not_open_case():
 
 
 def test_realtime_event_rejects_duplicate_reference():
-    import pytest
-    from fraudlens.storage import DuplicateTransactionError, record_realtime_transaction
-
     sessions = init_database("sqlite:///:memory:")
     scored = {
         "model_name": "baseline", "model_score": 0.2,

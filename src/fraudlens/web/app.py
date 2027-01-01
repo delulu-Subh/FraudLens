@@ -16,7 +16,7 @@ from flask import (
 )
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from flask_login import LoginManager, current_user, login_user, login_required, logout_user
+from flask_login import LoginManager, current_user, login_required, login_user, logout_user
 from flask_wtf.csrf import CSRFProtect
 from sqlalchemy import func, select, text
 from werkzeug.security import check_password_hash
@@ -30,8 +30,15 @@ from fraudlens.security import (
     require_api_token, require_roles,
 )
 from fraudlens.storage import (
-    Case, DuplicateTransactionError, TransactionEvent, User,
-    append_audit_event, create_cases, init_database, record_realtime_transaction,
+    AuditEvent,
+    Case,
+    DuplicateTransactionError,
+    TransactionEvent,
+    User,
+    append_audit_event,
+    create_cases,
+    init_database,
+    record_realtime_transaction,
 )
 
 ALLOWED_STATUSES = {"NEW", "IN_REVIEW", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "ESCALATED"}

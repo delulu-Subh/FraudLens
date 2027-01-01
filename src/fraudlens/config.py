@@ -28,7 +28,7 @@ class Settings:
     max_upload_columns: int = 256
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         load_dotenv(PROJECT_ROOT / ".env", override=False)
         public_key = os.getenv("FRAUDLENS_MODEL_PUBLIC_KEY_FILE")
         return cls(

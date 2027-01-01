@@ -2,18 +2,11 @@
 
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pytest
 
-flask = pytest.importorskip("flask")
-pytest.importorskip("flask_login")
-pytest.importorskip("flask_wtf")
-pytest.importorskip("flask_limiter")
-joblib = pytest.importorskip("joblib")
-
 from fraudlens.config import Settings
-from fraudlens.security import create_local_user
-from fraudlens.web.app import create_app
 
 
 class AmountProbabilityModel:
@@ -23,6 +16,13 @@ class AmountProbabilityModel:
 
 
 def make_test_app(tmp_path: Path):
+    pytest.importorskip("flask")
+    pytest.importorskip("flask_login")
+    pytest.importorskip("flask_wtf")
+    pytest.importorskip("flask_limiter")
+    from fraudlens.security import create_local_user
+    from fraudlens.web.app import create_app
+
     bundle_path = tmp_path / "bundle.joblib"
     joblib.dump(
         {
@@ -142,6 +142,8 @@ def test_secure_headers_are_set(tmp_path: Path):
 
 
 def test_auditor_cannot_change_investigation_status(tmp_path: Path):
+    from fraudlens.security import create_local_user
+
     app = make_test_app(tmp_path)
     sessions = app.extensions["fraudlens_session_factory"]
     create_local_user(

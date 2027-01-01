@@ -5,7 +5,11 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from fraudlens.storage import (
-    AuditEvent, Case, append_audit_event, init_database, verify_audit_chain
+    AuditEvent,
+    Case,
+    append_audit_event,
+    init_database,
+    verify_audit_chain,
 )
 
 

@@ -3,6 +3,7 @@
 import re
 
 import pytest
+from sqlalchemy import select
 
 pytest.importorskip("flask")
 pytest.importorskip("flask_login")
@@ -11,7 +12,7 @@ pytest.importorskip("flask_limiter")
 
 from fraudlens.config import Settings
 from fraudlens.security import create_local_user
-from fraudlens.storage import init_database
+from fraudlens.storage import User, init_database
 from fraudlens.web.app import create_app
 
 
@@ -82,9 +83,6 @@ def test_passwords_are_not_stored_in_plaintext(tmp_path):
         password="correct-horse-battery-staple-123",
         role="auditor",
     )
-    from sqlalchemy import select
-    from fraudlens.storage import User
-
     with sessions() as session:
         user = session.scalar(select(User).where(User.username == "hashed-user"))
         assert user is not None

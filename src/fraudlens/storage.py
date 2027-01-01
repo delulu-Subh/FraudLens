@@ -12,8 +12,18 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sqlalchemy import (
-    Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, create_engine,
-    event as sqlalchemy_event, select, text,
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    event as sqlalchemy_event,
+    select,
+    text,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
@@ -69,7 +79,7 @@ class Case(Base):
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
-    audit_events: Mapped[list["AuditEvent"]] = relationship(
+    audit_events: Mapped[list[AuditEvent]] = relationship(
         back_populates="case", order_by="AuditEvent.id", passive_deletes=True
     )
 
@@ -233,7 +243,7 @@ def _install_audit_guards(engine) -> None:
         with engine.begin() as connection:
             connection.execute(text(
                 "CREATE OR REPLACE FUNCTION fraudlens_reject_audit_mutation() RETURNS trigger "
-                "LANGUAGE plpgsql AS $ BEGIN RAISE EXCEPTION 'audit records are append-only'; RETURN NULL; END; $"
+                "LANGUAGE plpgsql AS $fn$ BEGIN RAISE EXCEPTION 'audit records are append-only'; RETURN NULL; END; $fn$"
             ))
             for table in ("audit_events", "audit_integrity"):
                 connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_append_only ON {table}"))
