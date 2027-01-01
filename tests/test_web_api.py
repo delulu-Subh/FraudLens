@@ -834,3 +834,38 @@ def test_monitoring_run_detail_is_platform_only_and_reports_digest_integrity(
     sign_in(analyst)
     forbidden = analyst.get("/api/models/monitoring/runs/monitoring-run-123")
     assert forbidden.status_code == 403
+
+
+def test_model_monitoring_dashboard_is_platform_only_and_renders_controls(tmp_path: Path):
+    from fraudlens.security import create_local_user
+
+    app = make_test_app(tmp_path)
+    sessions = app.extensions["fraudlens_session_factory"]
+    create_local_user(
+        sessions,
+        username="platform-dashboard-user",
+        password="platform-dashboard-password-123",
+        role="platform_ml_engineer",
+    )
+
+    anonymous = app.test_client()
+    assert anonymous.get("/model-monitoring").status_code == 302
+
+    platform_client = app.test_client()
+    sign_in(
+        platform_client,
+        username="platform-dashboard-user",
+        password="platform-dashboard-password-123",
+    )
+    response = platform_client.get("/model-monitoring")
+    assert response.status_code == 200
+    page = response.get_data(as_text=True)
+    assert "Drift incidents" in page
+    assert "Monitoring reports" in page
+    assert "Acknowledge incident" in page
+    assert "operator rationale" in page.lower()
+    assert 'name="csrf-token"' in page
+
+    investigator = app.test_client()
+    sign_in(investigator)
+    assert investigator.get("/model-monitoring").status_code == 403
