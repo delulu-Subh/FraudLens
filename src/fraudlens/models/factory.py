@@ -7,6 +7,8 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from fraudlens.models.compat import logistic_regularization_kwargs
+
 
 def build_supervised_models(y_train, random_state: int = 42) -> dict[str, object]:
     negative = int((y_train == 0).sum())
@@ -20,6 +22,7 @@ def build_supervised_models(y_train, random_state: int = 42) -> dict[str, object
                 (
                     "classifier",
                     LogisticRegression(
+                        **logistic_regularization_kwargs(1.0),
                         class_weight="balanced",
                         max_iter=2_000,
                         solver="liblinear",
