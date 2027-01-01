@@ -64,7 +64,14 @@ def _candidate(version: str, *, engineer_id: int, suffix: str) -> ModelVersion:
         dataset_sha256=(("d" if suffix == "a" else "e") * 64),
         feature_schema_version="monitoring-v1",
         champion_model="baseline",
-        test_metrics={"baseline": {"average_precision": 0.6}},
+        test_metrics={
+            "baseline": {
+                "average_precision": 0.6,
+                "roc_auc": 0.8,
+                "brier_score": 0.12,
+                "log_loss": 0.38,
+            }
+        },
         status="CANDIDATE",
         registered_by_user_id=engineer_id,
         registration_reason="Test model registration for delayed outcome evaluation.",
