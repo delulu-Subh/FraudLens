@@ -17,6 +17,7 @@ from sqlalchemy.exc import DBAPIError
 from fraudlens.storage import (
     AuditEvent,
     Case,
+    DuplicateTransactionError,
     OutboxEvent,
     TransactionEvent,
     create_tenant,
@@ -86,8 +87,43 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
             producer_id=producer_a,
             event_time=event_time,
             schema_version="rls-test-v1",
+            provenance={
+                "source_system": "issuer-sandbox",
+                "source_record_id": f"source-record-{suffix}",
+                "source_version": "v1",
+                "signing_key_id": "issuer-key-1",
+                "source_event_time": event_time,
+                "source_schema_version": "rls-test-v1",
+                "source_signed_at": event_time,
+                "fetched_at": event_time,
+                "signature_verified": True,
+            },
         )
         assert case_a is not None
+
+    # A changed client transaction reference cannot replay the same signed source record.
+    with tenant_session(sessions, tenant_a_id) as session:
+        with pytest.raises(DuplicateTransactionError):
+            record_realtime_transaction(
+                session,
+                transaction_ref=f"t{tenant_a_id}:p{producer_a}:replayed-source-{suffix}",
+                scored_row=_scored(26.0),
+                tenant_id=tenant_a_id,
+                producer_id=producer_a,
+                event_time=event_time,
+                schema_version="rls-test-v1",
+                provenance={
+                    "source_system": "issuer-sandbox",
+                    "source_record_id": f"source-record-{suffix}",
+                    "source_version": "v1",
+                    "signing_key_id": "issuer-key-1",
+                    "source_event_time": event_time,
+                    "source_schema_version": "rls-test-v1",
+                    "source_signed_at": event_time,
+                    "fetched_at": event_time,
+                    "signature_verified": True,
+                },
+            )
 
     with tenant_session(sessions, tenant_b_id) as session:
         event_b, case_b = record_realtime_transaction(
@@ -116,6 +152,8 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         assert stored_event is not None
         assert stored_event.schema_version == "rls-test-v1"
         assert stored_event.event_time is not None
+        assert stored_event.provenance_verified is True
+        assert stored_event.source_record_id == f"source-record-{suffix}"
 
     # A tenant-A transaction must not be able to write a tenant-B case.
     with tenant_session(sessions, tenant_a_id) as session:
