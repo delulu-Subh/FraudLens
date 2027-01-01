@@ -102,9 +102,34 @@ The production endpoint rejects caller-supplied features and facts. An authentic
 }
 ~~~
 
-Production must be configured with an installed FRAUDLENS_FEATURE_PROVIDER=module:factory adapter implementing build_features(tenant_id, producer_id, transaction_id, facts, event_time, schema_version). The production app passes facts=None; the adapter must independently fetch canonical transaction facts from trusted issuer/processor systems using the tenant/producer-scoped transaction reference and return the exact feature schema embedded in the model bundle. Producer-supplied facts and feature vectors are rejected in production. This repository does not include a production issuer adapter; the operator must implement and validate that trust boundary.
+Production requires FRAUDLENS_FEATURE_PROVIDER=module:factory implementing build_features(...). The repository includes a generic signed mTLS issuer REST adapter at fraudlens.feature_provider:create_issuer_feature_provider; it is selected with FRAUDLENS_FEATURE_PROVIDER=fraudlens.feature_provider:create_issuer_feature_provider. The production app passes facts=None; the adapter independently fetches canonical transaction facts from the issuer endpoint, verifies the Ed25519 signature and issuer key ID, checks source-system/tenant/producer/transaction/schema/event-time bindings and freshness, maps only configured numeric fields beneath facts, and returns the exact feature schema embedded in the model bundle together with source provenance. Producer-supplied facts and feature vectors are rejected in production. The generic contract has test coverage but is not wired to a real issuer; the operator must implement the endpoint, mTLS credentials, signing key publication and field mapping in an issuer sandbox.
 
 The feature schema version must match the model bundle's feature_schema_version. Retrain or promote the model and adapter together when changing the feature contract.
+
+### Bundled signed issuer adapter configuration
+
+For the bundled adapter set:
+
+~~~text
+FRAUDLENS_FEATURE_PROVIDER=fraudlens.feature_provider:create_issuer_feature_provider
+FRAUDLENS_ISSUER_API_BASE_URL=https://issuer-adapter.example
+FRAUDLENS_ISSUER_API_TOKEN=<service token, 32+ characters>
+FRAUDLENS_ISSUER_SOURCE_SYSTEM=issuer-sandbox
+FRAUDLENS_ISSUER_RESPONSE_PUBLIC_KEY_FILE=/run/secrets/issuer-response-ed25519.pem
+FRAUDLENS_ISSUER_RESPONSE_KEY_ID=issuer-ed25519-2027
+FRAUDLENS_ISSUER_FEATURE_MAP_JSON={"Amount":"facts.amount","MCC":"facts.mcc"}
+FRAUDLENS_ISSUER_CLIENT_CERT_FILE=/run/secrets/fraudlens-client.crt
+FRAUDLENS_ISSUER_CLIENT_KEY_FILE=/run/secrets/fraudlens-client.key
+FRAUDLENS_ISSUER_CA_FILE=/run/secrets/issuer-ca.pem
+FRAUDLENS_ISSUER_API_TIMEOUT_SECONDS=5
+~~~
+
+The adapter performs an HTTPS GET at /v1/tenants/{tenant_id}/producers/{producer_id}/transactions/{transaction_id} with event_time and schema_version query parameters. Requests use the issuer service token and mutual TLS; server certificates are verified against the configured CA. Redirects are disabled. The issuer must return HTTP 200 and a JSON record containing key_id, source_system, record_id, record_version, tenant_id, producer_id, transaction_id, event_time, schema_version, signed_at, facts and Base64 signature.
+
+The signature covers the canonical UTF-8 JSON object with the signature field removed, sorted keys, compact separators, Unicode preserved and NaN/Infinity rejected. The response signing key must be Ed25519 and its configured key ID must exactly match. The signed time must be no more than five minutes old or one minute in the future. The feature map is a JSON object from model input names to safe dotted paths under facts; values must be finite numeric values. The adapter rejects sensitive payment-authentication fields, duplicate JSON keys, oversized responses, mismatched identity/schema/event timestamps and invalid signatures. The verified source record ID/version/key ID and verification status are persisted. A unique index blocks replay of the same source record for a tenant/producer, even if the producer changes its transaction ID.
+
+The issuer contract is application-defined. A bank/processor must explicitly implement and test this API; do not assume an existing issuer provides it. Protect the service token, client private key and CA/public key material through the deployment secret-management process. Rotate signing keys by publishing a new trusted public key and key ID, then update the FraudLens configuration through a controlled deployment.
+
 
 ## API behaviour
 
@@ -115,7 +140,9 @@ The feature schema version must match the model bundle's feature_schema_version.
 - GET /api/realtime/events?after=0&limit=50 — signed-in user's tenant event feed.
 - GET /api/stream — signed-in user's tenant SSE stream.
 
-Each producer has an independent credential. The credential digest, producer ID and tenant ID are stored server-side; the request cannot choose its tenant. Transaction references are namespaced by tenant and producer. A repeated event ID from the same producer returns HTTP 409; the same external ID from another producer is a separate event. Producer rate limits use the authenticated producer ID.
+Each producer has an independent OAuth client credential. The public ID and one-time client secret are stored/issued separately; only the SHA-256 secret digest is persisted. The request cannot choose its tenant. Transaction references are namespaced by tenant and producer. A repeated event ID from the same producer returns HTTP 409; the same external ID from another producer is a separate event. Producer rate limits use the authenticated producer ID.
+
+In production, the producer exchanges its public ID/client secret at POST /oauth/token using HTTP Basic authentication and grant_type=client_credentials&scope=transactions:write. The endpoint returns an opaque access token valid for 900 seconds; only the token digest is stored. Use Authorization: Bearer <access_token> on POST /api/transactions. POST /oauth/revoke revokes one token; revoking the parent producer credential disables the client and all its previously issued tokens. The long-lived client secret is not accepted by the production ingestion endpoint. FRAUDLENS_PRODUCER_TOKEN remains a local development simulator convenience only.
 
 Event time and model feature-schema version are persisted separately from the server receive timestamp. A model's raw score is not necessarily a calibrated fraud probability. No payment action is taken; MEDIUM/HIGH results enter a human investigation workflow.
 
@@ -129,8 +156,9 @@ Production requires:
 - A durable Redis Streams broker configured through FRAUDLENS_BROKER_URL using TLS (rediss://...ssl_cert_reqs=required). It can be a separate Redis/Valkey instance from rate-limit storage.
 - A strong FRAUDLENS_SECRET_KEY (32+ characters).
 - An Ed25519 public key and a matching signed model artifact.
-- An installed trusted feature-provider adapter configured through FRAUDLENS_FEATURE_PROVIDER=module:factory.
-- Individually issued producer credentials; set FRAUDLENS_PRODUCER_TOKEN only in the producer process that needs it.
+- An installed trusted feature-provider adapter configured through FRAUDLENS_FEATURE_PROVIDER=module:factory; for the bundled signed issuer connector, configure the issuer service token, mTLS certificate/key, CA, Ed25519 response public key/key ID and JSON field map.
+- An HTTPS OIDC provider configured through FRAUDLENS_OIDC_ISSUER, FRAUDLENS_OIDC_CLIENT_ID, FRAUDLENS_OIDC_CLIENT_SECRET and FRAUDLENS_OIDC_REDIRECT_URI. Link each existing investigator account with fraudlens link-oidc-user; local-password login is disabled when OIDC is active.
+- Individually issued producer client credentials. Production producers exchange the client secret for scoped OAuth2 access tokens; FRAUDLENS_PRODUCER_TOKEN is only for a development simulator.
 
 ### Migration and runtime role separation
 
@@ -210,6 +238,6 @@ Producer credential
 
 ## Remaining production gap
 
-The local SSE implementation polls the database and is a demonstration architecture, not a horizontally scalable stream processor. FraudLens still needs a transactional outbox, durable broker/worker processing, retries and dead-letter queues, replay/backpressure, online/offline feature-store parity, identity-provider integration (OIDC/mTLS), external immutable audit replication, privacy/retention workflows, load/recovery testing and an independent penetration test.
+The local SSE implementation polls the database and is not a horizontally scalable browser event transport. The publisher outbox/Redis Streams path is at-least-once; downstream consumer groups, acknowledgements, consumer-side idempotency, retries/DLQ, replay/backpressure, and broker failover are not implemented. The generic signed issuer contract still requires a real issuer/processor sandbox integration and verified field semantics, data lineage, freshness/replay policies and online/offline feature parity. Deployment-specific OIDC tenant configuration, producer/client secret provisioning, external immutable audit replication, privacy/retention workflows, production load/latency and recovery tests, and an independent penetration test remain outstanding.
 
 FraudLens remains a prototype/research platform. Do not connect it to live payment authorization or real cardholder data.
