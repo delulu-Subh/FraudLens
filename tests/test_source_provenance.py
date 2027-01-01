@@ -7,6 +7,7 @@ import pytest
 from fraudlens.storage import (
     DuplicateTransactionError,
     TransactionEvent,
+    create_tenant,
     init_database,
     record_realtime_transaction,
 )
@@ -84,6 +85,11 @@ def test_verified_source_lineage_is_persisted_and_unique_per_tenant_producer():
 def test_same_upstream_source_record_can_be_used_by_another_tenant():
     sessions = init_database("sqlite:///:memory:")
     provenance = _provenance()
+    tenant_two_id = create_tenant(
+        sessions,
+        slug="lineage-tenant-two",
+        name="Lineage Tenant Two",
+    )
     with sessions() as session:
         record_realtime_transaction(
             session,
@@ -98,9 +104,9 @@ def test_same_upstream_source_record_can_be_used_by_another_tenant():
     with sessions() as session:
         event, _case = record_realtime_transaction(
             session,
-            transaction_ref="t2:pbbbbbbbbbbbbbbbb:tenant2",
+            transaction_ref=f"t{tenant_two_id}:pbbbbbbbbbbbbbbbb:tenant2",
             scored_row=_scored_row(),
-            tenant_id=2,
+            tenant_id=tenant_two_id,
             producer_id="b" * 16,
             event_time=provenance["source_event_time"],
             schema_version="issuer-v1",
