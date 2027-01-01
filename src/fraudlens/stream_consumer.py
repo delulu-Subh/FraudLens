@@ -90,13 +90,16 @@ def _decode_stream_event(message_id: str, fields: dict[str, Any]) -> dict[str, A
         raise ConsumerEventError("Redis Stream created_at timestamp is invalid.") from None
     if parsed_created_at.tzinfo is None or parsed_created_at.utcoffset() is None:
         raise ConsumerEventError("Redis Stream created_at timestamp must include a timezone.")
-    canonical = json.dumps(
-        {"event_type": event_type, "payload": payload},
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    ).encode("utf-8")
+    try:
+        canonical = json.dumps(
+            {"event_type": event_type, "payload": payload},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError):
+        raise ConsumerEventError("Redis Stream payload cannot be canonicalized.") from None
     return {
         "event_id": event_id,
         "tenant_id": tenant_id,
@@ -197,9 +200,11 @@ def consume_once(
     consumer_name: str,
     group_name: str = "fraudlens-workers",
     stream_name: str = "fraudlens:events",
+    dead_letter_stream: str = "fraudlens:events:consumer-dead",
     batch_size: int = 100,
     block_ms: int = 1000,
     claim_idle_ms: int = 60_000,
+    max_delivery_attempts: int = 8,
 ) -> dict[str, int]:
     """Claim stale pending messages, then read new messages and acknowledge only committed work."""
     if not consumer_name or len(consumer_name) > 80:
@@ -212,6 +217,8 @@ def consume_once(
         raise ValueError("Consumer block time must be between 0 and 30000 milliseconds.")
     if claim_idle_ms < 1_000:
         raise ValueError("Consumer claim idle time must be at least 1000 milliseconds.")
+    if max_delivery_attempts < 1:
+        raise ValueError("Consumer max delivery attempts must be positive.")
 
     _ensure_consumer_group(redis_client, stream_name, group_name)
     claimed = redis_client.xautoclaim(
@@ -238,6 +245,7 @@ def consume_once(
         "processed": 0,
         "duplicates": 0,
         "acknowledged": 0,
+        "dead_lettered": 0,
         "failed": 0,
     }
     for message_id, fields in messages:
@@ -251,10 +259,101 @@ def consume_once(
             )
             result["processed" if disposition == "processed" else "duplicates"] += 1
             result["acknowledged"] += int(redis_client.xack(stream_name, group_name, message_id) > 0)
-        except Exception:
-            # Do not ACK failed work. It remains pending and is reclaimed after claim_idle_ms.
-            result["failed"] += 1
+        except ConsumerEventError as exc:
+            if _dead_letter(
+                redis_client,
+                dead_letter_stream,
+                stream_name,
+                group_name,
+                consumer_name,
+                message_id,
+                fields,
+                type(exc).__name__,
+            ):
+                result["dead_lettered"] += 1
+                result["acknowledged"] += int(
+                    redis_client.xack(stream_name, group_name, message_id) > 0
+                )
+            else:
+                result["failed"] += 1
+        except Exception as exc:
+            deliveries = _delivery_count(redis_client, stream_name, group_name, message_id)
+            if deliveries >= max_delivery_attempts and _dead_letter(
+                redis_client,
+                dead_letter_stream,
+                stream_name,
+                group_name,
+                consumer_name,
+                message_id,
+                fields,
+                type(exc).__name__,
+            ):
+                result["dead_lettered"] += 1
+                result["acknowledged"] += int(
+                    redis_client.xack(stream_name, group_name, message_id) > 0
+                )
+            else:
+                # Do not ACK transient handler failures. They remain pending for retry.
+                result["failed"] += 1
     return result
+
+
+def _delivery_count(redis_client, stream_name: str, group_name: str, message_id: str) -> int:
+    """Return Redis's persistent delivery count for one pending entry."""
+    try:
+        pending = redis_client.xpending_range(
+            stream_name,
+            group_name,
+            min=message_id,
+            max=message_id,
+            count=1,
+        )
+    except Exception:
+        return 0
+    if not pending:
+        return 0
+    item = pending[0]
+    value = item.get("times_delivered", item.get(b"times_delivered", 0))
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _dead_letter(
+    redis_client,
+    dead_letter_stream: str,
+    source_stream: str,
+    group_name: str,
+    consumer_name: str,
+    message_id: str,
+    fields: dict[str, Any],
+    error_type: str,
+) -> bool:
+    """Persist a minimal forensic record before a poison entry is acknowledged."""
+    try:
+        redis_client.xadd(
+            dead_letter_stream,
+            {
+                "event_id": str(message_id),
+                "source_stream": source_stream,
+                "consumer_group": group_name,
+                "consumer_name": consumer_name,
+                "error_type": error_type[:80],
+                "failed_at": datetime.now(UTC).isoformat(),
+                "original_fields": json.dumps(
+                    fields,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                ),
+            },
+            maxlen=100_000,
+            approximate=True,
+        )
+        return True
+    except Exception:
+        return False
 
 
 def run_consumer(
@@ -268,6 +367,7 @@ def run_consumer(
     batch_size: int = 100,
     block_ms: int = 1000,
     claim_idle_ms: int = 60_000,
+    max_delivery_attempts: int = 8,
     once: bool = False,
 ) -> None:
     """Run a supervised Redis Streams consumer process."""
@@ -282,6 +382,7 @@ def run_consumer(
             batch_size=batch_size,
             block_ms=block_ms,
             claim_idle_ms=claim_idle_ms,
+            max_delivery_attempts=max_delivery_attempts,
         )
         if result["received"]:
             print(json.dumps(result, sort_keys=True))
