@@ -105,6 +105,11 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             item["name"] for item in inspect(engine).get_indexes("outbox_events")
         }
         assert "ix_outbox_tenant_status" in outbox_indexes_at_0007
+        outbox_index = next(
+            item for item in inspect(engine).get_indexes("outbox_events")
+            if item["name"] == "ix_outbox_tenant_status"
+        )
+        assert outbox_index["column_names"] == ["tenant_id", "status", "available_at"]
     finally:
         engine.dispose()
 
