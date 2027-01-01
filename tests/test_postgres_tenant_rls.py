@@ -163,7 +163,7 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         session.add(
             ConsumedEventReceipt(
                 tenant_id=tenant_b_id,
-                consumer_name="rls-test",
+                consumer_group="fraudlens-workers",
                 event_id=f"cross-{suffix}",
                 event_type="transaction.scored",
                 payload_hash="f" * 64,
