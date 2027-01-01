@@ -672,3 +672,36 @@ def test_final_outcome_requires_senior_reviewer_and_records_label_revisions(tmp_
         assert rows[0].label is True
         assert rows[1].label is False
         assert rows[0].tenant_id == rows[1].tenant_id
+
+
+
+def test_matured_label_drift_endpoint_requires_platform_model_governance_role(tmp_path: Path):
+    app = make_test_app(tmp_path)
+    sessions = app.extensions["fraudlens_session_factory"]
+    from fraudlens.security import create_local_user
+
+    create_local_user(
+        sessions,
+        username="platform-monitor",
+        password="platform-monitor-passphrase-strong-789",
+        role="platform_ml_engineer",
+    )
+
+    anonymous_client = app.test_client()
+    assert anonymous_client.get("/api/models/monitoring/delayed-label-drift").status_code == 401
+
+    platform_client = app.test_client()
+    sign_in(
+        platform_client,
+        username="platform-monitor",
+        password="platform-monitor-passphrase-strong-789",
+    )
+    response = platform_client.get("/api/models/monitoring/delayed-label-drift")
+    assert response.status_code == 200
+    assert response.get_json()["status"] == "NO_ACTIVE_CHAMPION"
+    assert response.get_json()["alerts"] == []
+
+    investigator_client = app.test_client()
+    sign_in(investigator_client)
+    forbidden = investigator_client.get("/api/models/monitoring/delayed-label-drift")
+    assert forbidden.status_code == 403
