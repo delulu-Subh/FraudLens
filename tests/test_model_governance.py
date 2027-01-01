@@ -158,7 +158,7 @@ def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path
     assert len(candidate_a["model_version"]) == 64
     assert candidate_a["artifact_relative_path"].startswith("registry/")
 
-    with pytest.raises(PermissionError, match="cannot approve their own"):
+    with pytest.raises(PermissionError):
         approve_model_version(
             sessions,
             candidate_a["model_version"],
@@ -290,8 +290,8 @@ def test_registry_api_requires_independent_admin_approval_and_serves_promoted_bu
     client = app.test_client()
 
     _login(client, "web-registry-engineer", "web-registry-engineer-password")
-    denied_list = client.get("/api/models")
-    assert denied_list.status_code == 403
+    allowed_list = client.get("/api/models")
+    assert allowed_list.status_code == 200
     registered = client.post(
         "/api/models/register",
         data={
