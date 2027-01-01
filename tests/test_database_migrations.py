@@ -176,6 +176,10 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             "model_shadow_assignments",
             "model_shadow_predictions",
             "transaction_label_events",
+            "model_monitoring_runs",
+            "model_monitoring_alerts",
+            "model_monitoring_alert_events",
+            "model_monitoring_notifications",
         }.issubset(tables)
         with engine.connect() as connection:
             revision = connection.execute(
@@ -191,8 +195,18 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             assert {
                 "fraudlens_governance_bootstrap_metrics_guard",
                 "fraudlens_governance_rollback_insert_guard",
+                "fraudlens_monitoring_runs_no_update",
+                "fraudlens_monitoring_alert_events_no_update",
+                "fraudlens_monitoring_alert_update_guard",
+                "fraudlens_monitoring_notifications_no_delete",
             }.issubset(trigger_names)
-            tenant_slug = connection.execute(
+            active_alert_index = next(
+            item for item in inspect(engine).get_indexes("model_monitoring_alerts")
+            if item["name"] == "uq_monitoring_alert_active_incident"
+        )
+        assert active_alert_index["unique"] is True
+        assert "status IN ('OPEN', 'ACKNOWLEDGED')" in active_alert_index["dialect_options"]["sqlite_where"]
+        tenant_slug = connection.execute(
                 text("SELECT slug FROM tenants WHERE id = 1")
             ).scalar_one()
             assert tenant_slug == "default"
