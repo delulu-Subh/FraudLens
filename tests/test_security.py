@@ -249,7 +249,6 @@ def test_oidc_callback_only_authenticates_prelinked_active_users(tmp_path):
     assert callback.status_code == 302
     assert client.get("/").status_code == 200
 
-    client.get("/logout")  # logout is POST-only; login session remains until POST below
     fake.subject = "unlinked-subject"
     rejected = client.get("/auth/oidc/callback")
     assert rejected.status_code == 403
