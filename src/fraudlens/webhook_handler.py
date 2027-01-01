@@ -120,6 +120,7 @@ class SignedWebhookEventHandler:
                     "X-FraudLens-Signature": f"sha256={signature}",
                 },
                 timeout=(3.0, self.timeout_seconds),
+                verify=True,
                 allow_redirects=False,
                 stream=True,
             )
@@ -134,7 +135,12 @@ class SignedWebhookEventHandler:
             raise WebhookDeliveryError("Downstream webhook delivery failed.") from None
         finally:
             if response is not None:
-                response.close()
+                try:
+                    response.close()
+                except Exception:
+                    raise WebhookDeliveryError(
+                        "Downstream webhook response cleanup failed."
+                    ) from None
 
 
 def create_webhook_event_handler() -> SignedWebhookEventHandler:
