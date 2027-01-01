@@ -28,6 +28,13 @@ class FakeResponse:
     def raise_for_status(self):
         return None
 
+    @property
+    def status_code(self):
+        return 200
+
+    def close(self):
+        return None
+
     def iter_content(self, chunk_size):
         yield self.content
 
