@@ -16,6 +16,7 @@ dependencies = [
   "scikit-learn>=1.5,<2.0",
   "joblib>=1.4,<2.0",
   "SQLAlchemy>=2.0,<3.0",
+  "alembic>=1.13,<2.0",
   "python-dotenv>=1.0,<2.0",
   "cryptography>=50.0,<51.0",
   "psycopg[binary]>=3.2,<4.0",
@@ -75,4 +76,5 @@ select = ["E", "F", "I", "B", "UP"]
 ignore = ["E501"]
 
 [tool.setuptools.package-data]
+"fraudlens" = ["migrations/env.py", "migrations/script.py.mako", "migrations/versions/*.py"]
 "fraudlens.web" = ["templates/*.html", "static/*.css"]
