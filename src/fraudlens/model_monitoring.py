@@ -924,6 +924,8 @@ def persist_matured_label_drift_run(
                 incident.occurrence_count += 1
                 incident.latest_run_id = run_id
                 incident.details = details
+                # Persist the new incident-to-run pointer before its REPEATED event is inserted.
+                session.flush()
                 # Acknowledgement is deliberately retained when the same incident recurs.
             session.add(
                 ModelMonitoringAlertEvent(
