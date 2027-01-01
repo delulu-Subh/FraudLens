@@ -81,7 +81,9 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Direct-SQL bootstrap guard requiring signed held-out AP, ROC-AUC, Brier and log-loss metrics; rollback restricted to an approved target previously deployed in the same environment with a live predecessor.
 - [ ] Tenant-specific model routing.
 - [x] Append-only adjudicated label revisions and delayed-label cohort evaluation.
-- [ ] Broader feedback governance, matured-label drift alerting, and automated monitoring across multiple matured cohorts.
+- [x] Read-only matured-label drift monitoring across eight non-overlapping UTC cohorts, with a three-cohort baseline, latest-label revisions, sample sufficiency checks, advisory AP/Brier/prevalence/coverage alerts, and tenant-scoped API/CLI access.
+- [ ] Schedule recurring monitoring per tenant and integrate alerts with an external notification/on-call service.
+- [ ] Broader feedback governance and governed retraining from adjudicated outcomes.
 - [ ] External immutable audit replication, production backup retention and disaster-recovery verification.
 - [ ] p50/p95/p99 latency, concurrency, sustained load and failure-recovery evidence.
 - [ ] Independent penetration test, threat-model review, SBOM and container image scanning.
