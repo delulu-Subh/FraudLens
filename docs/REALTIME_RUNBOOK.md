@@ -140,7 +140,8 @@ The issuer contract is application-defined. A bank/processor must explicitly imp
 - POST /oauth/revoke — authenticated access-token revocation.
 - GET /api/realtime/summary — signed-in user's tenant summary.
 - GET /api/realtime/events?after=0&limit=50 — signed-in user's tenant event feed.
-- GET /api/stream — signed-in user's tenant SSE stream.
+- GET /api/stream — signed-in user's tenant SSE stream in development/testing; production returns `503 STREAM_TRANSPORT_DISABLED` and the dashboard polls the tenant event feed every five seconds.
+- GET /api/ops/summary — security-admin-only tenant queue health (pending/processing/dead outbox records, oldest unpublished age, configured backlog limit and consumer receipt count).
 
 Each producer has an independent OAuth client credential. The public ID and one-time client secret are stored/issued separately; only the SHA-256 secret digest is persisted. The request cannot choose its tenant. Transaction references are namespaced by tenant and producer. A repeated event ID from the same producer returns HTTP 409; the same external ID from another producer is a separate event. Producer rate limits use the authenticated producer ID.
 
@@ -156,6 +157,9 @@ Production requires:
 - A dedicated migration login and a separate DML-only runtime login. Neither may be SUPERUSER or BYPASSRLS; only the migration identity owns schema objects.
 - TLS-protected Redis rate-limit storage, for example rediss://redis-host:6379/0?ssl_cert_reqs=required.
 - A durable Redis Streams broker configured through FRAUDLENS_BROKER_URL using TLS (rediss://...ssl_cert_reqs=required). It can be a separate Redis/Valkey instance from rate-limit storage.
+- FRAUDLENS_MAX_PENDING_OUTBOX_EVENTS sets the per-tenant pending + processing outbox high-water mark (default 10000); ingestion fails closed with HTTP 503 while the queue is saturated or its state cannot be checked.
+- The migration URL must exist only in the one-shot migration job; production web/worker startup rejects it when present.
+- Production CSV batch scoring is disabled until a signed/trusted batch-source adapter is implemented. Use authenticated producers plus the trusted feature-provider contract.
 - A strong FRAUDLENS_SECRET_KEY (32+ characters).
 - An Ed25519 public key and a matching signed model artifact.
 - An installed trusted feature-provider adapter configured through FRAUDLENS_FEATURE_PROVIDER=module:factory; for the bundled signed issuer connector, configure the issuer service token, mTLS certificate/key, CA, Ed25519 response public key/key ID and JSON field map.
@@ -196,7 +200,7 @@ The PostgreSQL 16 CI job verifies migration under the migrator identity, tenant 
 
 A scored transaction, its optional investigation case/audit record, and a compact `outbox_events` row are committed in the same database transaction. The web request does not synchronously publish to Redis. If the broker is unavailable, the event remains pending in PostgreSQL and the ingestion response still reflects the committed scoring result.
 
-The separate worker claims rows using a bounded lease. PostgreSQL workers use `FOR UPDATE SKIP LOCKED`; each claim also carries a random lease token so a late worker cannot overwrite a newer claim. The worker publishes a Redis Stream record with a stable outbox event ID, then marks the row published. Failed publishes use exponential backoff and eventually go to `fraudlens:events:dead` after the configured attempt limit. The outbox row remains available for investigation.
+The separate worker claims rows using a bounded lease. PostgreSQL workers use `FOR UPDATE SKIP LOCKED`; each claim also carries a random lease token so a late worker cannot overwrite a newer claim. The worker publishes a Redis Stream record with a stable outbox event ID, then marks the row published. Failed publishes use exponential backoff and eventually go to `fraudlens:events:dead` after the configured attempt limit. The outbox row remains available for investigation. Primary and dead-letter streams are not automatically trimmed: automatic `MAXLEN` trimming can delete messages that a consumer group has not acknowledged. Configure Redis persistence and storage alarms, and define retention only after checking consumer-group delivery/ACK state and forensic retention requirements.
 
 Run one pass from a separate process:
 
@@ -257,6 +261,6 @@ Producer credential
 
 ## Remaining production gap
 
-The local SSE implementation polls the database and is not a horizontally scalable browser event transport. The publisher and consumer-group infrastructure now includes tenant-scoped idempotency receipts, ACK-after-commit, stale-message reclaim and consumer DLQ handling. A production domain handler must still be installed and any external side effect must use the event_id as its idempotency key. Replay/backpressure, broker failover and consumer/business observability remain to be configured. The generic signed issuer contract still requires a real issuer/processor sandbox integration and verified field semantics, data lineage, freshness/replay policies and online/offline feature parity. Deployment-specific OIDC tenant configuration, producer/client secret provisioning, external immutable audit replication, privacy/retention workflows, production load/latency and recovery tests, and an independent penetration test remain outstanding.
+The dashboard uses local SSE only in development/testing. Production disables persistent SSE connections and polls the authenticated tenant event endpoint every five seconds to avoid tying up Gunicorn threads. Ingestion enforces per-tenant outbox high-water backpressure and `/api/ops/summary` exposes tenant-scoped database queue metrics to security administrators. Redis consumer-group lag, broker connectivity/retention alarms, broker failover and end-to-end consumer/business observability still require deployment-level monitoring. The publisher and consumer workers include tenant-scoped idempotency receipts, ACK-after-commit, stale-message reclaim and consumer DLQ handling. A production domain handler must still be installed and any external side effect must use stable event_id as its idempotency key. The generic signed issuer contract still requires a real issuer/processor sandbox integration and verified field semantics, data lineage, freshness/replay policies and online/offline feature parity. Deployment-specific OIDC tenant configuration, producer/client secret provisioning, external immutable audit replication, privacy/retention workflows, production load/latency and recovery tests, and an independent penetration test remain outstanding.
 
 FraudLens remains a prototype/research platform. Do not connect it to live payment authorization or real cardholder data.
