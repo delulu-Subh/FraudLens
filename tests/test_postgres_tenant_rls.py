@@ -19,6 +19,7 @@ from fraudlens.storage import (
     Case,
     ConsumedEventReceipt,
     DuplicateTransactionError,
+    ModelMonitoringRun,
     OutboxEvent,
     TransactionEvent,
     create_tenant,
@@ -64,6 +65,25 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         ).one()
         assert flags == (False, False, False, False, False, False)
 
+    monitoring_tables = {
+        row[0]: (row[1], row[2])
+        for row in session.execute(
+            text(
+                "SELECT relname, relrowsecurity, relforcerowsecurity "
+                "FROM pg_class WHERE relname IN ("
+                "'model_monitoring_runs', 'model_monitoring_alerts', "
+                "'model_monitoring_alert_events', 'model_monitoring_notifications')"
+            )
+        ).all()
+    }
+    assert set(monitoring_tables) == {
+        "model_monitoring_runs",
+        "model_monitoring_alerts",
+        "model_monitoring_alert_events",
+        "model_monitoring_notifications",
+    }
+    assert all(rls and forced for rls, forced in monitoring_tables.values())
+
     suffix = uuid4().hex[:8]
     tenant_a_id = create_tenant(
         sessions,
@@ -78,6 +98,52 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
     producer_a = "a" * 16
     producer_b = "b" * 16
     event_time = datetime.now(UTC).isoformat()
+
+    from fraudlens.model_monitoring import persist_matured_label_drift_run
+
+    monitoring_run_a = persist_matured_label_drift_run(
+        sessions,
+        {
+            "tenant_id": tenant_a_id,
+            "environment": "testing",
+            "champion_model_version": None,
+            "status": "NO_ACTIVE_CHAMPION",
+            "evaluated_at": datetime.now(UTC).isoformat(),
+            "alerts": [],
+        },
+        tenant_id=tenant_a_id,
+        environment="testing",
+    )
+    monitoring_run_b = persist_matured_label_drift_run(
+        sessions,
+        {
+            "tenant_id": tenant_b_id,
+            "environment": "testing",
+            "champion_model_version": None,
+            "status": "NO_ACTIVE_CHAMPION",
+            "evaluated_at": datetime.now(UTC).isoformat(),
+            "alerts": [],
+        },
+        tenant_id=tenant_b_id,
+        environment="testing",
+    )
+    with tenant_session(sessions, tenant_a_id) as session:
+        visible_runs = session.scalars(select(ModelMonitoringRun)).all()
+        assert {row.id for row in visible_runs} == {monitoring_run_a["run_id"]}
+        session.add(
+            ModelMonitoringRun(
+                id=str(uuid4()),
+                tenant_id=tenant_b_id,
+                environment="testing",
+                status="CROSS_TENANT_WRITE",
+                evaluated_at=datetime.now(UTC),
+                report={},
+                report_sha256="0" * 64,
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.flush()
+        session.rollback()
 
     with tenant_session(sessions, tenant_a_id) as session:
         event_a, case_a = record_realtime_transaction(
