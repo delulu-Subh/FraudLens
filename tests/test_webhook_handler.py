@@ -4,8 +4,8 @@ import hashlib
 import hmac
 import json
 
-import requests
 import pytest
+import requests
 
 from fraudlens.webhook_handler import (
     SignedWebhookEventHandler,
