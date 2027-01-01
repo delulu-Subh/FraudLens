@@ -75,6 +75,18 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
         }.issubset(event_columns_at_0005)
         indexes = {item["name"] for item in inspect(engine).get_indexes("transaction_events")}
         assert "uq_transaction_source_record" in indexes
+        assert "consumed_event_receipts" not in set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "0006_stream_consumer_receipts")
+    engine = create_engine(database_url)
+    try:
+        assert "consumed_event_receipts" in set(inspect(engine).get_table_names())
+        receipt_indexes = {
+            item["name"] for item in inspect(engine).get_indexes("consumed_event_receipts")
+        }
+        assert "uq_consumed_event_receipt" in receipt_indexes
     finally:
         engine.dispose()
 
@@ -108,6 +120,7 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             "audit_chain_head",
             "outbox_events",
             "producer_access_tokens",
+            "consumed_event_receipts",
         }.issubset(tables)
         with engine.connect() as connection:
             revision = connection.execute(
