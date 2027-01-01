@@ -59,10 +59,10 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Configurable consumer delivery ceiling and consumer-side dead-letter stream.
 - [ ] Install a production domain handler and verify every external side effect uses event-ID idempotency.
 - [x] Per-tenant outbox high-water backpressure with retryable HTTP 503 responses and an indexed queue-depth query.
-- [x] Security-admin-only tenant queue summary with pending/processing/dead counts and oldest unpublished age.
+- [x] Security-admin-only tenant operations summary with pending/processing/dead counts, oldest unpublished age, Redis stream depth, consumer-group pending counts and DLQ lengths.
 - [x] Disable persistent SSE on production web workers and use bounded five-second tenant polling; retain SSE for local development.
 - [x] Remove automatic Redis Stream/DLQ trimming so unacknowledged records are not discarded by MAXLEN policies.
-- [ ] Broker failover, consumer-group lag/claim-age metrics, alert routing and production retention automation.
+- [ ] Broker failover, consumer-group claim-age metrics, alert routing and production retention automation.
 - [ ] Replay procedures, circuit breakers for all upstream dependencies and graceful degradation under broker/provider outages.
 - [ ] Online/offline feature store, trusted entity history and cold-start policies.
 - [ ] Production model registry, approvals, rollback and champion/challenger deployment.
