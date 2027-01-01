@@ -22,6 +22,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Index,
     String,
     Text,
     UniqueConstraint,
@@ -238,6 +239,9 @@ class OutboxEvent(Base):
     """Durable notification committed atomically with the scored transaction."""
 
     __tablename__ = "outbox_events"
+    __table_args__ = (
+        Index("ix_outbox_tenant_status", "tenant_id", "status"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
