@@ -41,7 +41,10 @@ from fraudlens.feature_provider import (
     load_feature_provider,
     validate_provider_result,
 )
-from fraudlens.model_monitoring import evaluate_delayed_label_performance
+from fraudlens.model_monitoring import (
+    evaluate_delayed_label_performance,
+    evaluate_matured_label_drift,
+)
 from fraudlens.model_registry import (
     ModelRegistryConflictError,
     ModelRegistryError,
@@ -864,6 +867,24 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                 environment=cfg.environment,
                 window_days=window_days,
                 maturation_hours=maturation_hours,
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(result)
+
+    @app.get("/api/models/monitoring/delayed-label-drift")
+    @login_required
+    @require_roles("platform_ml_engineer", "platform_security_admin")
+    @limiter.limit("10 per hour")
+    def model_matured_label_drift():
+        try:
+            result = evaluate_matured_label_drift(
+                session_factory,
+                tenant_id=current_user.tenant_id,
+                environment=cfg.environment,
+                cohort_count=int(request.args.get("cohort_count", "8")),
+                cohort_days=int(request.args.get("cohort_days", "7")),
+                maturation_hours=int(request.args.get("maturation_hours", "24")),
             )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
