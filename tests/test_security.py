@@ -260,11 +260,11 @@ def test_oidc_callback_only_authenticates_prelinked_active_users(tmp_path):
     "target",
     [
         "//evil.example/",
-        "/\\\\evil.example/",
-        "/\\tevil.example/",
-        "/\\nevil.example/",
-        "/\\revil.example/",
-        "/\\x00evil.example/",
+        "/" + chr(92) + "evil.example/",
+        "/" + chr(9) + "evil.example/",
+        "/" + chr(10) + "evil.example/",
+        "/" + chr(13) + "evil.example/",
+        "/" + chr(0) + "evil.example/",
     ],
 )
 def test_safe_redirect_target_rejects_browser_normalized_external_urls(target):
