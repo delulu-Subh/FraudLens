@@ -33,7 +33,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0001_fraudlens_bootstrap"
+CURRENT_SCHEMA_REVISION = "0002_transactional_outbox"
 
 
 class Base(DeclarativeBase):
@@ -168,6 +168,25 @@ class TransactionEvent(Base):
     case_id: Mapped[int | None] = mapped_column(ForeignKey("cases.id"), nullable=True, index=True)
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True)
+
+
+class OutboxEvent(Base):
+    """Durable notification committed atomically with the scored transaction."""
+
+    __tablename__ = "outbox_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    event_type: Mapped[str] = mapped_column(String(80), index=True)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 def _json_safe(value: Any) -> Any:
@@ -624,6 +643,25 @@ def record_realtime_transaction(
             )
             event_record.case_id = case.id
         session.add(event_record)
+        session.flush()
+        outbox_payload = {
+            "event_id": event_record.id,
+            "transaction_ref": event_record.transaction_ref,
+            "risk_tier": event_record.risk_tier,
+            "case_id": case.id if case is not None else None,
+            "event_time": event_record.event_time.isoformat(),
+            "schema_version": event_record.schema_version,
+        }
+        session.add(
+            OutboxEvent(
+                tenant_id=tenant_id,
+                event_type="transaction.scored",
+                payload=outbox_payload,
+                status="pending",
+                attempts=0,
+                available_at=datetime.now(UTC),
+            )
+        )
         session.commit()
     except IntegrityError as exc:
         session.rollback()
