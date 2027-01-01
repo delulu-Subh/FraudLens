@@ -41,6 +41,7 @@ from fraudlens.feature_provider import (
     load_feature_provider,
     validate_provider_result,
 )
+from fraudlens.model_monitoring import evaluate_delayed_label_performance
 from fraudlens.model_registry import (
     ModelRegistryConflictError,
     ModelRegistryError,
@@ -656,10 +657,12 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         versions = list_model_versions(session_factory)
         deployment = get_active_model_deployment(session_factory, cfg.environment)
         events = list_governance_events(session_factory, limit=50)
+        shadows = list_active_model_shadows(session_factory, cfg.environment)
         integrity = verify_model_governance_chain(session_factory)
         return jsonify({
             "versions": versions,
             "deployment": deployment,
+            "shadow_assignments": shadows,
             "recent_events": events,
             "governance_chain": integrity,
         })
@@ -789,6 +792,79 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         except ModelRegistryConflictError as exc:
             return jsonify({"error": str(exc)}), 409
         except ModelRegistryError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(result)
+
+
+    @app.post("/api/models/<model_version>/shadow/start")
+    @login_required
+    @require_roles("platform_security_admin")
+    @limiter.limit("10 per hour")
+    def model_shadow_start(model_version: str):
+        if cfg.model_public_key_file is None or not cfg.model_public_key_file.is_file():
+            return jsonify({"error": "Model artifact verification is not configured."}), 503
+        try:
+            descriptor = describe_model_version(session_factory, model_version)
+            champion = get_bundle_cached()
+            # Verify the challenger signature, content hashes and feature contract before assignment.
+            get_shadow_bundle_cached(descriptor, champion)
+            result = start_model_shadow(
+                session_factory,
+                model_version,
+                environment=cfg.environment,
+                actor_user_id=current_user.id,
+                rationale=(request.get_json(silent=True) or {}).get("rationale", ""),
+            )
+        except ModelRegistryPermissionError as exc:
+            return jsonify({"error": str(exc)}), 403
+        except ModelRegistryNotFoundError as exc:
+            return jsonify({"error": str(exc)}), 404
+        except ModelRegistryConflictError as exc:
+            return jsonify({"error": str(exc)}), 409
+        except (ModelRegistryError, ValueError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        except OSError:
+            app.logger.exception("Shadow model artifact verification failed")
+            return jsonify({"error": "The signed shadow model artifact is unavailable."}), 503
+        return jsonify(result), 201
+
+    @app.post("/api/models/<model_version>/shadow/stop")
+    @login_required
+    @require_roles("platform_security_admin")
+    def model_shadow_stop(model_version: str):
+        try:
+            result = stop_model_shadow(
+                session_factory,
+                model_version,
+                environment=cfg.environment,
+                actor_user_id=current_user.id,
+                rationale=(request.get_json(silent=True) or {}).get("rationale", ""),
+            )
+        except ModelRegistryPermissionError as exc:
+            return jsonify({"error": str(exc)}), 403
+        except ModelRegistryNotFoundError as exc:
+            return jsonify({"error": str(exc)}), 404
+        except ModelRegistryConflictError as exc:
+            return jsonify({"error": str(exc)}), 409
+        except ModelRegistryError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(result)
+
+    @app.get("/api/models/evaluation")
+    @login_required
+    @require_roles("platform_ml_engineer", "platform_security_admin")
+    def model_evaluation():
+        try:
+            window_days = int(request.args.get("window_days", "90"))
+            maturation_hours = int(request.args.get("maturation_hours", "24"))
+            result = evaluate_delayed_label_performance(
+                session_factory,
+                tenant_id=current_user.tenant_id,
+                environment=cfg.environment,
+                window_days=window_days,
+                maturation_hours=maturation_hours,
+            )
+        except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify(result)
 
@@ -1258,6 +1334,14 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         if status not in ALLOWED_STATUSES:
             flash("Invalid case status.", "error")
             return redirect(url_for("case_detail", case_id=case_id))
+        final_outcome = status in {"CONFIRMED_FRAUD", "FALSE_POSITIVE"}
+        if final_outcome and current_user.role not in {"senior_investigator", "security_admin"}:
+            flash("Final fraud outcomes require a senior investigator or security administrator.", "error")
+            return redirect(url_for("case_detail", case_id=case_id))
+        if final_outcome and len(notes) < 20:
+            flash("Provide an adjudication rationale of at least 20 characters for a final outcome.", "error")
+            return redirect(url_for("case_detail", case_id=case_id))
+        label_saved = False
         with tenant_session(session_factory, current_user.tenant_id) as session:
             case = session.scalar(
                 select(Case).where(Case.id == case_id, Case.tenant_id == current_user.tenant_id)
@@ -1277,8 +1361,34 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                 action="CASE_REVIEW_UPDATED",
                 details=f"status: {old_status} -> {status}; notes_updated={bool(notes)}",
             )
+            if final_outcome:
+                event_id = session.scalar(
+                    select(TransactionEvent.id).where(
+                        TransactionEvent.case_id == case.id,
+                        TransactionEvent.tenant_id == current_user.tenant_id,
+                    )
+                )
+                if event_id is not None:
+                    append_transaction_label(
+                        session,
+                        transaction_event_id=event_id,
+                        case_id=case.id,
+                        tenant_id=current_user.tenant_id,
+                        actor_user_id=current_user.id,
+                        label_code=status,
+                        rationale=notes,
+                    )
+                    label_saved = True
             session.commit()
-        flash("Review decision saved.", "success")
+        if final_outcome and not label_saved:
+            flash(
+                "Review decision saved; this case has no realtime model event for performance evaluation.",
+                "warning",
+            )
+        elif label_saved:
+            flash("Review decision and adjudicated outcome saved.", "success")
+        else:
+            flash("Review decision saved.", "success")
         return redirect(url_for("case_detail", case_id=case_id))
 
     @app.post("/score")
