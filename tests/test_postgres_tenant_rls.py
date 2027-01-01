@@ -327,7 +327,7 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
     deploy_approved_model(
         sessions,
         candidate_a,
-        environment=f"pg-test-{suffix}",
+        environment="testing",
         actor_user_id=admin_id,
         rationale="Deploy the approved model through the audited PostgreSQL service path.",
     )
