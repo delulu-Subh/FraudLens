@@ -83,6 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
     revoke = sub.add_parser("revoke-producer", help="Revoke a producer credential immediately")
     revoke.add_argument("--public-id", required=True)
 
+    worker = sub.add_parser("outbox-worker", help="Publish transactional outbox events to Redis Streams")
+    worker.add_argument("--once", action="store_true", help="Process one pass and exit")
+    worker.add_argument("--poll-interval", type=float, default=1.0)
+    worker.add_argument("--batch-size", type=int, default=100)
+    worker.add_argument("--max-attempts", type=int, default=8)
+
     database = sub.add_parser("db-upgrade", help="Apply versioned database migrations")
     database.add_argument("--revision", default="head", help="Alembic revision target (default: head)")
 
@@ -116,6 +122,34 @@ def main() -> None:
         alembic_config.set_main_option("sqlalchemy.url", target_database_url.replace("%", "%%"))
         command.upgrade(alembic_config, args.revision)
         print(f"Database migration completed: {args.revision}")
+        return
+
+    if args.command == "outbox-worker":
+        if settings.environment == "production":
+            settings.validate_production()
+        if not settings.broker_url:
+            raise SystemExit("Set FRAUDLENS_BROKER_URL to a Redis Streams endpoint.")
+        if args.batch_size < 1 or args.max_attempts < 1 or args.poll_interval <= 0:
+            raise SystemExit("Worker batch size, max attempts and poll interval must be positive.")
+        try:
+            from redis import Redis
+        except ImportError as exc:
+            raise SystemExit("Install Redis support with pip install -e '.[web]'.") from exc
+        from fraudlens.outbox import run_worker
+
+        broker = Redis.from_url(settings.broker_url, decode_responses=True)
+        try:
+            broker.ping()
+            run_worker(
+                init_database(settings.database_url),
+                broker,
+                poll_interval_seconds=args.poll_interval,
+                batch_size=args.batch_size,
+                max_attempts=args.max_attempts,
+                once=args.once,
+            )
+        finally:
+            broker.close()
         return
 
     if args.command == "demo-data":
