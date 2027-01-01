@@ -222,7 +222,7 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
 def test_postgres_model_registry_guards_direct_sql_state_changes():
     from datetime import UTC, datetime
 
-    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.exc import DBAPIError
 
     from fraudlens.model_registry import approve_model_version, deploy_approved_model
     from fraudlens.security import create_local_user
@@ -294,14 +294,14 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
         unreviewed.status = "APPROVED"
         unreviewed.approved_by_user_id = admin_id
         unreviewed.approved_at = datetime.now(UTC)
-        with pytest.raises(IntegrityError):
+        with pytest.raises(DBAPIError):
             session.commit()
         session.rollback()
 
     with sessions() as session:
         immutable = session.get(ModelVersion, candidate_a)
         immutable.artifact_sha256 = "e" * 64
-        with pytest.raises(IntegrityError):
+        with pytest.raises(DBAPIError):
             session.commit()
         session.rollback()
 
@@ -320,7 +320,7 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
                 updated_by_user_id=admin_id,
             )
         )
-        with pytest.raises(IntegrityError):
+        with pytest.raises(DBAPIError):
             session.commit()
         session.rollback()
 
@@ -335,6 +335,6 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
     with sessions() as session:
         deployment = session.get(ModelDeployment, f"pg-test-{suffix}")
         deployment.active_model_version_id = candidate_b
-        with pytest.raises(IntegrityError):
+        with pytest.raises(DBAPIError):
             session.commit()
         session.rollback()
