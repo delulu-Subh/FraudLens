@@ -271,7 +271,7 @@ This is a provider contract, not a mock of a bank API. A real issuer must implem
 - GET /api/realtime/summary — authenticated, tenant-scoped workspace summary.
 - GET /api/realtime/events?after=0&limit=50 — authenticated, tenant-scoped event list.
 - GET /api/stream — authenticated, tenant-scoped Server-Sent Events in development/testing only; production returns `503 STREAM_TRANSPORT_DISABLED` and the dashboard uses bounded polling.
-- GET /api/ops/summary — security-admin-only tenant queue summary (pending/processing/dead outbox counts, oldest unpublished age, backlog limit, consumer receipt count, Redis stream depth, consumer-group pending count and dead-letter lengths).
+- GET /api/ops/summary — security-admin-only tenant outbox health plus shared-broker health, including pending-age samples (messages idle at least five minutes, sample capped at 100 per consumer group) and explicit alert codes for backlog saturation, dead rows, broker unavailability, DLQ growth and stalled consumers. Shared-broker metrics are global aggregates, not tenant-attributed.
 
 The ingestion response contains only the producer's transaction ID, risk tier and case-created flag; it omits raw score, percentile, model identity and threshold. A model score is not necessarily a calibrated probability. The API does not approve, decline, hold or block payments. Human review is required.
 
