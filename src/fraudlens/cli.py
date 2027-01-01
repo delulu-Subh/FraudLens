@@ -83,6 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
     revoke = sub.add_parser("revoke-producer", help="Revoke a producer credential immediately")
     revoke.add_argument("--public-id", required=True)
 
+    database = sub.add_parser("db-upgrade", help="Apply versioned database migrations")
+    database.add_argument("--revision", default="head", help="Alembic revision target (default: head)")
+
     sign = sub.add_parser("sign-model", help="Sign a trained model bundle with an offline Ed25519 key")
     sign.add_argument("--bundle", required=True)
     sign.add_argument("--private-key", required=True, help="Path to an Ed25519 PEM private key")
@@ -93,6 +96,28 @@ def main() -> None:
     args = build_parser().parse_args()
     settings = Settings.from_env()
     ensure_project_dirs(settings)
+
+    if args.command == "db-upgrade":
+        if settings.environment == "production":
+            settings.validate_production()
+            target_database_url = settings.migration_database_url
+        else:
+            target_database_url = settings.migration_database_url or settings.database_url
+        if not target_database_url:
+            raise SystemExit("FRAUDLENS_MIGRATION_DATABASE_URL is required.")
+        from alembic import command
+        from alembic.config import Config as AlembicConfig
+
+        alembic_config = AlembicConfig()
+        alembic_config.set_main_option(
+            "script_location",
+            str(Path(__file__).resolve().parent / "migrations"),
+        )
+        # ConfigParser treats '%' as interpolation syntax; preserve URL-escaped credentials.
+        alembic_config.set_main_option("sqlalchemy.url", target_database_url.replace("%", "%%"))
+        command.upgrade(alembic_config, args.revision)
+        print(f"Database migration completed: {args.revision}")
+        return
 
     if args.command == "demo-data":
         print(f"Synthetic demo data written to {write_demo_transactions(args.output, args.rows, args.fraud_rate)}")
