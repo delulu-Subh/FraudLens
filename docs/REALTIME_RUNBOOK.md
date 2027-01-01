@@ -124,16 +124,42 @@ Event time and model feature-schema version are persisted separately from the se
 Production requires:
 
 - PostgreSQL configured through FRAUDLENS_DATABASE_URL using sslmode=verify-full and a trusted sslrootcert path.
-- A non-superuser PostgreSQL application role without BYPASSRLS.
+- A dedicated migration login and a separate DML-only runtime login. Neither may be SUPERUSER or BYPASSRLS; only the migration identity owns schema objects.
 - TLS-protected Redis rate-limit storage, for example rediss://redis-host:6379/0?ssl_cert_reqs=required.
 - A strong FRAUDLENS_SECRET_KEY (32+ characters).
 - An Ed25519 public key and a matching signed model artifact.
 - An installed trusted feature-provider adapter configured through FRAUDLENS_FEATURE_PROVIDER=module:factory.
 - Individually issued producer credentials; set FRAUDLENS_PRODUCER_TOKEN only in the producer process that needs it.
 
-The startup migration adds tenant and event-contract columns, backfills existing records into the default tenant and installs forced PostgreSQL row-level security policies for cases, transaction events and case audit events. Web database sessions set a transaction-local tenant identifier; the application checks that its PostgreSQL role is neither SUPERUSER nor BYPASSRLS. Policy installation currently requires schema ownership and is not yet split into a separate Alembic migration role. Do not grant this role SUPERUSER or BYPASSRLS.
+### Migration and runtime role separation
 
-A dedicated GitHub Actions integration job passes PostgreSQL RLS tests under a non-superuser, non-BYPASSRLS database owner. The test checks cross-tenant SELECT isolation and rejects a cross-tenant INSERT. Backup/restore, a least-privilege migration/runtime-role split and deployment-specific database failover tests remain outstanding.
+Provision two PostgreSQL login roles with a database administrator. Set their passwords interactively; do not store passwords in SQL files or source control:
+
+```sql
+CREATE ROLE fraudlens_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+CREATE ROLE fraudlens_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+GRANT CONNECT ON DATABASE fraudlens TO fraudlens_migrator, fraudlens_runtime;
+GRANT USAGE, CREATE ON SCHEMA public TO fraudlens_migrator;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+```
+
+Run `fraudlens db-upgrade` with FRAUDLENS_MIGRATION_DATABASE_URL set to the migrator URL. FRAUDLENS_DATABASE_URL must target the same PostgreSQL host, port and database, but use the distinct runtime username. Both URLs must use sslmode=verify-full and the trusted sslrootcert. After migration, grant the runtime role the DML and sequence privileges required by the application:
+
+```sql
+GRANT USAGE ON SCHEMA public TO fraudlens_runtime;
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO fraudlens_runtime;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO fraudlens_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE fraudlens_migrator IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE ON TABLES TO fraudlens_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE fraudlens_migrator IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO fraudlens_runtime;
+```
+
+The web process refuses runtime roles with SUPERUSER, BYPASSRLS, CREATEROLE, CREATEDB, public-schema CREATE, or ownership of cases, transaction_events or audit_events. Do not grant DELETE or DDL rights unless a separately reviewed application feature requires them.
+
+Alembic applies the tenant/event backfill and forced RLS policies before the web service starts. SQLite retains automatic schema setup for local development/tests; PostgreSQL never changes schema during app startup.
+
+The PostgreSQL 16 CI job verifies migration under the migrator identity, tenant isolation under the restricted runtime identity, and a pg_dump/pg_restore round-trip followed by a second RLS test. Production backup retention, off-site protection, point-in-time recovery, restore RTO/RPO and failover still require environment-specific exercises.
 
 ## Expected local data flow
 
@@ -160,6 +186,6 @@ Producer credential
 
 ## Remaining production gap
 
-The local SSE implementation polls the database and is a demonstration architecture, not a horizontally scalable stream processor. FraudLens still needs a transactional outbox, durable broker/worker processing, retries and dead-letter queues, replay/backpressure, online/offline feature-store parity, identity-provider integration (OIDC/mTLS), a full Alembic migration history, external immutable audit replication, privacy/retention workflows, load/recovery testing and an independent penetration test.
+The local SSE implementation polls the database and is a demonstration architecture, not a horizontally scalable stream processor. FraudLens still needs a transactional outbox, durable broker/worker processing, retries and dead-letter queues, replay/backpressure, online/offline feature-store parity, identity-provider integration (OIDC/mTLS), external immutable audit replication, privacy/retention workflows, load/recovery testing and an independent penetration test.
 
 FraudLens remains a prototype/research platform. Do not connect it to live payment authorization or real cardholder data.
