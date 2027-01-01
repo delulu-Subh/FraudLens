@@ -1046,6 +1046,26 @@ def _install_audit_guards(engine) -> None:
              OR NEW.severity IS NOT OLD.severity
              OR NEW.first_seen_at IS NOT OLD.first_seen_at
              OR (
+                (
+                    NEW.latest_run_id IS NOT OLD.latest_run_id
+                    OR NEW.details IS NOT OLD.details
+                    OR NEW.occurrence_count != OLD.occurrence_count
+                    OR NEW.last_seen_at IS NOT OLD.last_seen_at
+                )
+                AND (
+                    NEW.latest_run_id IS OLD.latest_run_id
+                    OR NEW.occurrence_count != OLD.occurrence_count + 1
+                    OR NOT EXISTS (
+                        SELECT 1 FROM model_monitoring_alert_events e
+                        WHERE e.alert_id = OLD.id
+                          AND e.tenant_id = OLD.tenant_id
+                          AND e.action = 'REPEATED'
+                          AND e.run_id = NEW.latest_run_id
+                          AND e.actor_user_id IS NULL
+                    )
+                )
+             )
+             OR (
                 NEW.status IS NOT OLD.status
                 AND NOT (
                     OLD.status = 'OPEN' AND NEW.status = 'ACKNOWLEDGED'
