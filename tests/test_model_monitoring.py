@@ -938,3 +938,92 @@ def test_monitoring_notification_outbox_retries_with_backoff_and_dead_letters(
         assert notification.status == "DEAD"
         assert notification.attempts == 2
         assert notification.last_error == "HTTP_503"
+
+
+
+def test_monitoring_notification_outbox_retries_with_backoff_and_dead_letters(
+    tmp_path,
+    monkeypatch,
+):
+    import fraudlens.monitoring_notifications as notifications
+
+    sessions, ids, champion, _challenger = _make_database(tmp_path)
+    report = {
+        "tenant_id": ids["tenant"],
+        "environment": "testing",
+        "champion_model_version": champion,
+        "status": "ALERTS_PRESENT",
+        "evaluated_at": datetime.now(UTC).isoformat(),
+        "alerts": [
+            {
+                "code": "BRIER_SCORE_DEGRADATION",
+                "severity": "warning",
+                "observed": 0.24,
+                "baseline": 0.10,
+            }
+        ],
+    }
+    persist_matured_label_drift_run(
+        sessions,
+        report,
+        tenant_id=ids["tenant"],
+        environment="testing",
+        notifications_enabled=True,
+    )
+
+    disabled = notifications.deliver_due_monitoring_notifications(
+        sessions,
+        tenant_id=ids["tenant"],
+        webhook_url=None,
+        webhook_secret=None,
+    )
+    assert disabled == {
+        "enabled": False,
+        "claimed": 0,
+        "sent": 0,
+        "retried": 0,
+        "dead": 0,
+    }
+
+    calls = []
+
+    def failed_delivery(**kwargs):
+        calls.append(kwargs)
+        raise RuntimeError("HTTP_503")
+
+    monkeypatch.setattr(notifications, "_send_signed_webhook", failed_delivery)
+    first_attempt = notifications.deliver_due_monitoring_notifications(
+        sessions,
+        tenant_id=ids["tenant"],
+        webhook_url="https://hooks.example.com/fraudlens",
+        webhook_secret="test-signing-secret-that-is-at-least-32-characters",
+        max_attempts=2,
+    )
+    assert first_attempt["claimed"] == 1
+    assert first_attempt["retried"] == 1
+    assert first_attempt["dead"] == 0
+
+    with sessions() as session:
+        notification = session.scalar(select(ModelMonitoringNotification))
+        assert notification.status == "PENDING"
+        assert notification.attempts == 1
+        assert notification.last_error == "HTTP_503"
+        retry_at = notification.available_at + timedelta(seconds=1)
+
+    second_attempt = notifications.deliver_due_monitoring_notifications(
+        sessions,
+        tenant_id=ids["tenant"],
+        webhook_url="https://hooks.example.com/fraudlens",
+        webhook_secret="test-signing-secret-that-is-at-least-32-characters",
+        max_attempts=2,
+        now=retry_at,
+    )
+    assert second_attempt["claimed"] == 1
+    assert second_attempt["dead"] == 1
+    assert len(calls) == 2
+
+    with sessions() as session:
+        notification = session.scalar(select(ModelMonitoringNotification))
+        assert notification.status == "DEAD"
+        assert notification.attempts == 2
+        assert notification.last_error == "HTTP_503"
