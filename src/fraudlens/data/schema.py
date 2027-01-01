@@ -8,6 +8,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
+
 TARGET_ALIASES = ("class", "fraud", "is_fraud", "target", "label", "isfraud")
 IGNORED_FEATURES = {"id", "transaction_id", "transactionid", "unnamed: 0"}
 
@@ -46,6 +48,7 @@ def infer_feature_columns(
     requested: Iterable[str] | None = None,
     exclude_columns: Iterable[str] | None = None,
 ) -> list[str]:
+    reject_prohibited_sensitive_columns(frame.columns)
     requested_exclusions = set(exclude_columns or [])
     unknown_exclusions = sorted(requested_exclusions - set(frame.columns))
     if unknown_exclusions:
@@ -84,7 +87,7 @@ def validate_binary_dataset(
     if clean[target].isna().any():
         raise ValueError(f"Target column {target!r} contains missing or non-numeric labels.")
     labels = set(clean[target].unique().tolist())
-    if not labels.issubset({0, 1}) or len(labels) != 2:
+    if not labels.issubset({0, 1, 0.0, 1.0}) or len(labels) != 2:
         raise ValueError(f"Expected both binary labels 0 and 1; found {sorted(labels)}")
     clean[target] = clean[target].astype("int8")
     features = infer_feature_columns(clean, target, feature_columns, exclude_columns)

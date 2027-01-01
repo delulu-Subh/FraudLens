@@ -302,17 +302,32 @@ def init_database(database_url: str):
     return sessions
 
 
-def create_cases(session, scored_frame, *, actor: str = "system:batch-score") -> int:
-    """Create cases without inventing a new ID when a batch contains a duplicate."""
+def create_cases(
+    session,
+    scored_frame,
+    *,
+    actor: str = "system:batch-score",
+    feature_columns: list[str] | None = None,
+) -> int:
+    """Create cases using only declared model features; never retain arbitrary CSV columns."""
+    metadata_columns = {
+        "transaction_id", "TransactionID", "model_name", "model_score",
+        "risk_percentile", "risk_tier", "rank", "decision_threshold",
+    }
+    retained_features = feature_columns or [
+        column for column in scored_frame.columns if column not in metadata_columns
+    ]
     created = 0
     for row_index, row in scored_frame.iterrows():
         ref = str(row.get("transaction_id", row.get("TransactionID", f"batch-{row_index}")))
         exists = session.scalar(select(Case.id).where(Case.transaction_ref == ref))
         if exists:
             continue
-        payload = _json_safe(row.to_dict())
-        for key in ("model_score", "risk_percentile", "risk_tier", "model_name", "rank", "decision_threshold"):
-            payload.pop(key, None)
+        payload = _json_safe({
+            column: row[column]
+            for column in retained_features
+            if column in row.index
+        })
         case = Case(
             transaction_ref=ref,
             model_name=str(row["model_name"]),

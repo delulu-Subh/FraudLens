@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
 
-from fraudlens.artifact_security import verify_model_artifact
+from fraudlens.artifact_security import read_verified_model_artifact
+from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
 
 def load_bundle(
@@ -23,11 +25,12 @@ def load_bundle(
     if require_signature:
         if public_key_file is None:
             raise ValueError("Model verification key is required.")
-        verify_model_artifact(file_path, public_key_file)
-
-    # joblib/pickle deserialization can execute code. Never load an artifact from an
-    # untrusted location; production callers verify its Ed25519 signature first.
-    bundle = joblib.load(file_path)  # nosec B301 - production verifies Ed25519 signature and SHA256 first.
+        verified_bytes = read_verified_model_artifact(file_path, public_key_file)
+        # Deserialize the same immutable in-memory bytes that passed signature verification.
+        bundle = joblib.load(io.BytesIO(verified_bytes))  # nosec B301 - verified Ed25519 bytes only.
+    else:
+        # Local research artifacts are trusted workspace files, not user uploads.
+        bundle = joblib.load(file_path)  # nosec B301 - local development artifact path only.
     if not isinstance(bundle, dict) or bundle.get("format_version") != 1:
         raise ValueError("Unsupported or invalid model bundle format.")
     required = {"champion", "models", "feature_columns", "thresholds", "validation_scores"}
@@ -49,6 +52,8 @@ def score_dataframe(
     bundle: dict,
     model_name: str | None = None,
 ) -> pd.DataFrame:
+    reject_prohibited_sensitive_columns(frame.columns)
+    reject_prohibited_sensitive_columns(bundle["feature_columns"])
     chosen = model_name or bundle["champion"]
     if chosen not in bundle["models"]:
         raise ValueError(f"Unknown model {chosen!r}. Available: {list(bundle['models'])}")

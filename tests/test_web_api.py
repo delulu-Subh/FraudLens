@@ -2,11 +2,18 @@
 
 from pathlib import Path
 
-import joblib
 import numpy as np
 import pytest
 
+flask = pytest.importorskip("flask")
+pytest.importorskip("flask_login")
+pytest.importorskip("flask_wtf")
+pytest.importorskip("flask_limiter")
+joblib = pytest.importorskip("joblib")
+
 from fraudlens.config import Settings
+from fraudlens.security import create_local_user
+from fraudlens.web.app import create_app
 
 
 class AmountProbabilityModel:
@@ -16,13 +23,6 @@ class AmountProbabilityModel:
 
 
 def make_test_app(tmp_path: Path):
-    pytest.importorskip("flask")
-    pytest.importorskip("flask_login")
-    pytest.importorskip("flask_wtf")
-    pytest.importorskip("flask_limiter")
-    from fraudlens.security import create_local_user
-    from fraudlens.web.app import create_app
-
     bundle_path = tmp_path / "bundle.joblib"
     joblib.dump(
         {
@@ -142,8 +142,6 @@ def test_secure_headers_are_set(tmp_path: Path):
 
 
 def test_auditor_cannot_change_investigation_status(tmp_path: Path):
-    from fraudlens.security import create_local_user
-
     app = make_test_app(tmp_path)
     sessions = app.extensions["fraudlens_session_factory"]
     create_local_user(
@@ -165,3 +163,28 @@ def test_auditor_cannot_change_investigation_status(tmp_path: Path):
         data={"status": "CONFIRMED_FRAUD", "notes": "not allowed"},
     )
     assert denied.status_code == 403
+
+
+def test_api_enforces_body_limit_even_with_chunked_style_missing_length(tmp_path: Path):
+    app = make_test_app(tmp_path)
+    client = app.test_client()
+    payload = {"padding": "x" * (1024 * 1024 + 10)}
+    response = client.post(
+        "/api/transactions",
+        data=__import__("json").dumps(payload),
+        content_type="application/json",
+        headers={"Authorization": "Bearer test-api-token-0123456789-abcdef"},
+    )
+    assert response.status_code == 413
+    assert response.get_json()["code"] == "PAYLOAD_TOO_LARGE"
+
+
+def test_api_rejects_non_json_content_type(tmp_path: Path):
+    app = make_test_app(tmp_path)
+    client = app.test_client()
+    response = client.post(
+        "/api/transactions",
+        data='{"transaction_id":"not-json-content-type"}',
+        headers={"Authorization": "Bearer test-api-token-0123456789-abcdef"},
+    )
+    assert response.status_code == 415

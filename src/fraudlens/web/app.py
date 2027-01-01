@@ -291,13 +291,21 @@ def create_app(settings: Settings | None = None) -> Flask:
     def ingest_transaction():
         if request.content_length is not None and request.content_length > API_BODY_LIMIT:
             return jsonify({"error": "Request body exceeds the API limit.", "code": "PAYLOAD_TOO_LARGE"}), 413
+        if not request.is_json:
+            return jsonify({"error": "Content-Type must be application/json.", "code": "UNSUPPORTED_MEDIA_TYPE"}), 415
+        raw_body = request.get_data(cache=True)
+        if len(raw_body) > API_BODY_LIMIT:
+            return jsonify({"error": "Request body exceeds the API limit.", "code": "PAYLOAD_TOO_LARGE"}), 413
+        try:
+            body = json.loads(raw_body)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return jsonify({"error": "Request body is not valid JSON.", "code": "INVALID_JSON"}), 400
         try:
             bundle = get_bundle_cached()
         except (FileNotFoundError, ValueError, OSError):
             app.logger.exception("Scoring model is unavailable or failed integrity verification")
             return jsonify({"error": "Scoring model is not ready.", "code": "MODEL_NOT_READY"}), 503
 
-        body = request.get_json(silent=True)
         try:
             transaction_ref, features, source, scenario = validate_transaction_payload(
                 body, bundle["feature_columns"]
@@ -479,7 +487,12 @@ def create_app(settings: Settings | None = None) -> Flask:
             bundle = get_bundle_cached()
             scored = score_dataframe(frame, bundle)
             with session_factory() as session:
-                count = create_cases(session, scored, actor=current_user.username)
+                count = create_cases(
+                    session,
+                    scored,
+                    actor=current_user.username,
+                    feature_columns=bundle["feature_columns"],
+                )
             flash(f"Scored {len(scored)} transactions; added {count} cases to the queue.", "success")
         except Exception:
             app.logger.exception("Batch scoring failed for authenticated user %s", current_user.username)

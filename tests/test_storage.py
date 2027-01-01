@@ -111,3 +111,21 @@ def test_duplicate_flagged_transaction_is_converted_to_idempotency_conflict():
     with sessions() as session:
         with pytest.raises(DuplicateTransactionError):
             record_realtime_transaction(session, transaction_ref="same-flagged", scored_row=scored)
+
+
+def test_batch_case_persistence_retains_only_declared_model_features():
+    sessions = init_database("sqlite:///:memory:")
+    frame = pd.DataFrame({
+        "transaction_id": ["privacy-test"],
+        "Amount": [75.0],
+        "V1": [0.5],
+        "customer_email": ["customer@example.invalid"],
+        "model_name": ["baseline"],
+        "model_score": [0.9],
+        "risk_percentile": [99.0],
+        "risk_tier": ["HIGH"],
+    })
+    with sessions() as session:
+        assert create_cases(session, frame, feature_columns=["Amount", "V1"]) == 1
+        case = session.scalar(select(Case).where(Case.transaction_ref == "privacy-test"))
+        assert case.payload == {"Amount": 75.0, "V1": 0.5}
