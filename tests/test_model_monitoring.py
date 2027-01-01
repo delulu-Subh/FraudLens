@@ -10,6 +10,10 @@ from sqlalchemy.exc import IntegrityError
 from fraudlens.model_monitoring import (
     evaluate_delayed_label_performance,
     evaluate_matured_label_drift,
+    list_matured_label_monitoring_alert_events,
+    list_matured_label_monitoring_alerts,
+    persist_matured_label_drift_run,
+    transition_matured_label_monitoring_alert,
 )
 from fraudlens.model_registry import (
     ModelRegistryConflictError,
@@ -22,6 +26,9 @@ from fraudlens.security import create_local_user
 from fraudlens.storage import (
     Case,
     ModelDeployment,
+    ModelMonitoringAlertEvent,
+    ModelMonitoringNotification,
+    ModelMonitoringRun,
     ModelShadowAssignment,
     ModelShadowPrediction,
     ModelVersion,
@@ -661,3 +668,183 @@ def test_matured_label_drift_suppresses_performance_alerts_without_baseline_evid
         }
         for alert in report["alerts"]
     )
+
+
+
+def test_monitoring_runs_incidents_and_operator_lifecycle_are_durable(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    now = datetime.now(UTC)
+    first_report = {
+        "tenant_id": ids["tenant"],
+        "environment": "testing",
+        "champion_model_version": champion,
+        "status": "ALERTS_PRESENT",
+        "evaluated_at": now.isoformat(),
+        "alerts": [
+            {
+                "code": "AVERAGE_PRECISION_DEGRADATION",
+                "severity": "warning",
+                "observed": 0.30,
+                "baseline": 0.55,
+                "delta": -0.25,
+                "message": "Latest matured cohort has degraded.",
+            }
+        ],
+        "cohorts": [],
+    }
+    first = persist_matured_label_drift_run(
+        sessions,
+        first_report,
+        tenant_id=ids["tenant"],
+        environment="testing",
+        notifications_enabled=True,
+    )
+    second_report = {
+        **first_report,
+        "evaluated_at": (now + timedelta(hours=1)).isoformat(),
+        "alerts": [
+            {
+                **first_report["alerts"][0],
+                "observed": 0.28,
+                "delta": -0.27,
+            }
+        ],
+    }
+    second = persist_matured_label_drift_run(
+        sessions,
+        second_report,
+        tenant_id=ids["tenant"],
+        environment="testing",
+        notifications_enabled=True,
+    )
+
+    assert first["run_id"] != second["run_id"]
+    assert first["report_sha256"] != second["report_sha256"]
+    assert first["alert_ids"] == second["alert_ids"]
+    assert first["notifications_queued"] == second["notifications_queued"] == 1
+
+    alert_id = first["alert_ids"][0]
+    alerts = list_matured_label_monitoring_alerts(
+        sessions,
+        tenant_id=ids["tenant"],
+        status="OPEN",
+    )
+    assert len(alerts) == 1
+    assert alerts[0]["id"] == alert_id
+    assert alerts[0]["occurrence_count"] == 2
+    assert alerts[0]["status"] == "OPEN"
+    assert len(list_matured_label_monitoring_alert_events(
+        sessions,
+        tenant_id=ids["tenant"],
+        alert_id=alert_id,
+    )) == 2
+
+    with pytest.raises(ValueError, match="between 20 and 500"):
+        transition_matured_label_monitoring_alert(
+            sessions,
+            tenant_id=ids["tenant"],
+            alert_id=alert_id,
+            actor_user_id=ids["admin"],
+            action="ACKNOWLEDGED",
+            rationale="Too short.",
+        )
+
+    acknowledged = transition_matured_label_monitoring_alert(
+        sessions,
+        tenant_id=ids["tenant"],
+        alert_id=alert_id,
+        actor_user_id=ids["admin"],
+        action="ACKNOWLEDGED",
+        rationale="Reviewed the drift evidence and assigned the model-risk follow-up.",
+    )
+    assert acknowledged["status"] == "ACKNOWLEDGED"
+    with pytest.raises(ValueError, match="must be acknowledged"):
+        transition_matured_label_monitoring_alert(
+            sessions,
+            tenant_id=ids["tenant"],
+            alert_id=alert_id,
+            actor_user_id=ids["admin"],
+            action="ACKNOWLEDGED",
+            rationale="Attempt to acknowledge the same incident more than once.",
+        )
+
+    resolved = transition_matured_label_monitoring_alert(
+        sessions,
+        tenant_id=ids["tenant"],
+        alert_id=alert_id,
+        actor_user_id=ids["admin"],
+        action="RESOLVED",
+        rationale="Reviewed the refreshed cohort and confirmed the alert condition cleared.",
+    )
+    assert resolved["status"] == "RESOLVED"
+    history = list_matured_label_monitoring_alert_events(
+        sessions,
+        tenant_id=ids["tenant"],
+        alert_id=alert_id,
+    )
+    assert [item["action"] for item in history] == [
+        "OPENED",
+        "REPEATED",
+        "ACKNOWLEDGED",
+        "RESOLVED",
+    ]
+    assert history[-1]["actor_user_id"] == ids["admin"]
+
+    third_report = {
+        **first_report,
+        "evaluated_at": (now + timedelta(hours=2)).isoformat(),
+    }
+    third = persist_matured_label_drift_run(
+        sessions,
+        third_report,
+        tenant_id=ids["tenant"],
+        environment="testing",
+    )
+    assert third["alert_ids"][0] != alert_id
+    assert list_matured_label_monitoring_alerts(
+        sessions,
+        tenant_id=ids["tenant"],
+        status="OPEN",
+    )[0]["status"] == "OPEN"
+
+    with sessions() as session:
+        assert session.scalar(select(func.count(ModelMonitoringRun.id))) == 3
+        assert session.scalar(select(func.count(ModelMonitoringAlertEvent.id))) == 5
+        assert session.scalar(select(func.count(ModelMonitoringNotification.id))) == 2
+        immutable_run = session.get(ModelMonitoringRun, first["run_id"])
+        immutable_run.report_sha256 = "0" * 64
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+
+def test_monitoring_alert_state_cannot_change_without_append_only_audit_event(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    report = {
+        "tenant_id": ids["tenant"],
+        "environment": "testing",
+        "champion_model_version": champion,
+        "status": "ALERTS_PRESENT",
+        "evaluated_at": datetime.now(UTC).isoformat(),
+        "alerts": [{"code": "LABEL_PREVALENCE_SHIFT", "severity": "info", "ratio": 3.0}],
+    }
+    persisted = persist_matured_label_drift_run(
+        sessions,
+        report,
+        tenant_id=ids["tenant"],
+        environment="testing",
+    )
+    alert_id = persisted["alert_ids"][0]
+    with sessions() as session:
+        alert = session.get(__import__("fraudlens.storage", fromlist=["ModelMonitoringAlert"]).ModelMonitoringAlert, alert_id)
+        alert.status = "RESOLVED"
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+    with sessions() as session:
+        event = session.scalar(select(ModelMonitoringAlertEvent))
+        event.rationale = "Tampered audit evidence."
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
