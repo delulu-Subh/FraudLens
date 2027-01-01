@@ -17,11 +17,34 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
     config = Config()
     config.set_main_option("script_location", str(migration_dir))
     config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
-    command.upgrade(config, "head")
+    # Assert each revision applies only its own schema changes.
+    command.upgrade(config, "0001_fraudlens_bootstrap")
+    engine = create_engine(database_url)
+    try:
+        tables_at_0001 = set(inspect(engine).get_table_names())
+        users_at_0001 = {column["name"] for column in inspect(engine).get_columns("users")}
+        assert "outbox_events" not in tables_at_0001
+        assert "oidc_issuer" not in users_at_0001
+        assert "oidc_subject" not in users_at_0001
+    finally:
+        engine.dispose()
 
+    command.upgrade(config, "0002_transactional_outbox")
+    engine = create_engine(database_url)
+    try:
+        assert "outbox_events" in set(inspect(engine).get_table_names())
+        users_at_0002 = {column["name"] for column in inspect(engine).get_columns("users")}
+        assert "oidc_issuer" not in users_at_0002
+        assert "oidc_subject" not in users_at_0002
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
     engine = create_engine(database_url)
     try:
         tables = set(inspect(engine).get_table_names())
+        user_columns = {column["name"] for column in inspect(engine).get_columns("users")}
+        assert {"oidc_issuer", "oidc_subject"}.issubset(user_columns)
         assert {
             "alembic_version",
             "tenants",
