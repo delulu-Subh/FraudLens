@@ -37,12 +37,12 @@ from fraudlens.feature_provider import (
     DevelopmentFeatureVectorProvider,
     FeatureProviderError,
     load_feature_provider,
+    validate_provider_result,
 )
 from fraudlens.realtime import (
     TransactionValidationError,
     scoped_transaction_reference,
     score_transaction,
-    validate_provider_features,
     validate_transaction_envelope,
 )
 from fraudlens.scoring import load_bundle, score_dataframe
@@ -90,6 +90,13 @@ def _event_dict(event: TransactionEvent) -> dict:
         "case_id": event.case_id,
         "created_at": event.created_at.isoformat() if event.created_at else None,
         "amount": event.payload.get("Amount", event.payload.get("amount")),
+        "source_provenance": {
+            "verified": bool(event.provenance_verified),
+            "source_system": event.source_system,
+            "source_record_id": event.source_record_id,
+            "source_version": event.source_version,
+            "signing_key_id": event.source_key_id,
+        } if event.provenance_verified else None,
     }
 
 
@@ -578,6 +585,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                     facts=None,
                     event_time=event_time,
                     schema_version=schema_version,
+                    provenance=provenance,
                 )
             else:
                 derived = provider.build_features(
@@ -588,7 +596,11 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                     event_time=event_time,
                     schema_version=schema_version,
                 )
-            features = validate_provider_features(derived, bundle["feature_columns"])
+            features, provenance = validate_provider_result(
+                derived,
+                bundle["feature_columns"],
+                require_provenance=cfg.environment == "production",
+            )
         except (TransactionValidationError, FeatureProviderError, ValueError):
             return jsonify({"error": "Transaction does not match the approved ingestion contract.", "code": "INVALID_TRANSACTION"}), 400
         except Exception:
