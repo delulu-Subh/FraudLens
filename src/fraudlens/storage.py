@@ -805,6 +805,68 @@ def create_cases(
     return created
 
 
+def _validate_source_provenance(
+    provenance: dict | None,
+    *,
+    event_time: datetime,
+    schema_version: str,
+) -> dict | None:
+    """Re-check the narrow provenance contract at the persistence boundary."""
+    if provenance is None:
+        return None
+    required = {
+        "source_system": 80,
+        "source_record_id": 255,
+        "source_version": 80,
+        "signing_key_id": 80,
+        "source_event_time": 64,
+        "source_schema_version": 32,
+        "source_signed_at": 64,
+        "fetched_at": 64,
+    }
+    if not isinstance(provenance, dict) or provenance.get("signature_verified") is not True:
+        raise ValueError("Verified source provenance is required.")
+    normalized: dict[str, Any] = {}
+    for field, max_length in required.items():
+        value = provenance.get(field)
+        if not isinstance(value, str) or not value or len(value) > max_length:
+            raise ValueError(f"Source provenance field {field} is invalid.")
+        normalized[field] = value
+
+    def parse_time(field: str) -> datetime:
+        try:
+            value = datetime.fromisoformat(normalized[field].replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError(f"Source provenance timestamp {field} is invalid.") from None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError(f"Source provenance timestamp {field} must include a timezone.")
+        return value.astimezone(UTC)
+
+    source_event_time = parse_time("source_event_time")
+    signed_at = parse_time("source_signed_at")
+    fetched_at = parse_time("fetched_at")
+    event_time_utc = (
+        event_time.replace(tzinfo=UTC)
+        if event_time.tzinfo is None
+        else event_time.astimezone(UTC)
+    )
+    if source_event_time != event_time_utc:
+        raise ValueError("Verified source event time does not match the scored event.")
+    if normalized["source_schema_version"] != schema_version:
+        raise ValueError("Verified source schema version does not match the scored event.")
+    now = datetime.now(UTC)
+    signed_age = (now - signed_at).total_seconds()
+    fetched_age = (now - fetched_at).total_seconds()
+    if signed_age > 300 or signed_age < -60 or fetched_age < -60 or fetched_age > 300:
+        raise ValueError("Source provenance timestamps are outside the permitted freshness window.")
+    if signed_at > fetched_at + timedelta(seconds=60):
+        raise ValueError("Source signature time is later than the fetch time.")
+    return {
+        **normalized,
+        "signature_verified": True,
+    }
+
+
 def record_realtime_transaction(
     session,
     *,
@@ -828,6 +890,11 @@ def record_realtime_transaction(
         raise ValueError("Transaction event_time must include a timezone.")
     if not isinstance(schema_version, str) or not schema_version or len(schema_version) > 32:
         raise ValueError("Transaction schema_version must be a non-empty short identifier.")
+    safe_provenance = _validate_source_provenance(
+        provenance,
+        event_time=parsed_event_time,
+        schema_version=schema_version,
+    )
     risk_tier = str(scored_row["risk_tier"])
     event_record = TransactionEvent(
         transaction_ref=transaction_ref,
@@ -835,12 +902,12 @@ def record_realtime_transaction(
         producer_id=producer_id,
         event_time=parsed_event_time,
         schema_version=schema_version,
-        source_system=str(provenance["source_system"])[:80] if provenance else None,
-        source_record_id=str(provenance["source_record_id"])[:255] if provenance else None,
-        source_version=str(provenance["source_version"])[:80] if provenance else None,
-        source_key_id=str(provenance["signing_key_id"])[:80] if provenance else None,
-        provenance_verified=bool(provenance and provenance.get("signature_verified") is True),
-        provenance=_json_safe(provenance or {}),
+        source_system=safe_provenance["source_system"] if safe_provenance else None,
+        source_record_id=safe_provenance["source_record_id"] if safe_provenance else None,
+        source_version=safe_provenance["source_version"] if safe_provenance else None,
+        source_key_id=safe_provenance["signing_key_id"] if safe_provenance else None,
+        provenance_verified=safe_provenance is not None,
+        provenance=_json_safe(safe_provenance or {}),
         model_name=str(scored_row["model_name"]),
         model_score=float(scored_row["model_score"]),
         risk_percentile=float(scored_row["risk_percentile"]),
