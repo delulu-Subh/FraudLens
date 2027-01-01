@@ -288,7 +288,7 @@ def record_model_promotion_evidence(
     maturation_hours: int = 24,
 ) -> dict:
     """Persist a server-computed, tenant-scoped shadow evaluation in the hash-chained audit log."""
-    clean_reason = _reason(rationale)
+    _reason(rationale)
     if environment not in ALLOWED_ENVIRONMENTS:
         raise ModelRegistryError("Unsupported deployment environment.")
     if not 1 <= window_days <= 365 or not 0 <= maturation_hours <= 720:
