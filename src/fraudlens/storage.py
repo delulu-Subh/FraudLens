@@ -240,7 +240,7 @@ class OutboxEvent(Base):
 
     __tablename__ = "outbox_events"
     __table_args__ = (
-        Index("ix_outbox_tenant_status", "tenant_id", "status"),
+        Index("ix_outbox_tenant_status", "tenant_id", "status", "available_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
