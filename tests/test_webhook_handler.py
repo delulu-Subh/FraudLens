@@ -4,12 +4,13 @@ import hashlib
 import hmac
 import json
 
+import pytest
+
 from fraudlens.webhook_handler import (
     SignedWebhookEventHandler,
     WebhookDeliveryError,
     create_webhook_event_handler,
 )
-import pytest
 
 
 EVENT_ID = "11111111-1111-4111-8111-111111111111"
