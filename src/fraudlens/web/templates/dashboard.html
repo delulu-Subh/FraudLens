@@ -6,9 +6,9 @@
       <p class="eyebrow">FRAUD OPERATIONS / LOCAL SIMULATION</p>
       <h1>Live transaction monitoring</h1>
       <p class="muted">Stream transactions into the scoring API, prioritize risk, and route flagged events for human investigation.</p>
-      <div class="connection-line"><span id="stream-dot" class="connection-dot {% if model_ready %}online{% else %}offline{% endif %}"></span><span id="stream-status">{% if model_ready %}Waiting for live events{% else %}Model bundle required or not verified{% endif %}</span><span class="pill">1-second event updates</span></div>
+      <div class="connection-line"><span id="stream-dot" class="connection-dot {% if model_ready %}online{% else %}offline{% endif %}"></span><span id="stream-status">{% if model_ready %}Waiting for live events{% else %}Model bundle required or not verified{% endif %}</span><span class="pill">{% if stream_transport == "sse" %}Local SSE updates{% else %}5-second polling{% endif %}</span></div>
     </div>
-    {% if current_user.role in ['fraud_analyst', 'senior_investigator', 'ml_engineer', 'security_admin'] %}
+    {% if batch_upload_enabled and current_user.role in ['fraud_analyst', 'senior_investigator', 'ml_engineer', 'security_admin'] %}
     <form class="upload-form" action="{{ url_for('score_upload') }}" method="post" enctype="multipart/form-data">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label for="file">Batch scoring (CSV)</label>
@@ -29,7 +29,7 @@
   </section>
 
   <section class="panel live-panel">
-    <div class="panel-heading"><div><h2>Incoming transaction stream</h2><p class="muted">Every event is scored independently by the selected champion model.</p></div><span id="live-indicator" class="pill live-pill">LIVE FEED</span></div>
+    <div class="panel-heading"><div><h2>Incoming transaction stream</h2><p class="muted">Every event is scored independently by the selected champion model.</p></div><span id="live-indicator" class="pill live-pill">{% if stream_transport == "sse" %}LIVE FEED{% else %}POLLING FEED{% endif %}</span></div>
     <div class="table-wrap"><table>
       <thead><tr><th>Transaction</th><th>Received</th><th>Risk</th><th>Raw score</th><th>Percentile</th><th>Source / scenario</th><th>Investigation</th></tr></thead>
       <tbody id="live-events-body">
@@ -99,17 +99,53 @@
         body.prepend(row);
         while (body.querySelectorAll("tr[data-event-id]").length > 30) body.lastElementChild.remove();
       };
-      const stream = new EventSource("{{ url_for('event_stream', after=(recent_events[0].id if recent_events else 0)) }}");
-      stream.addEventListener("open", () => setConnected(true, "Live event stream connected"));
-      stream.addEventListener("error", () => setConnected(false, "Reconnecting to event stream…"));
-      stream.addEventListener("transaction", (message) => addEvent(JSON.parse(message.data)));
-      stream.addEventListener("summary", (message) => {
-        const summary = JSON.parse(message.data);
+      const applySummary = (summary) => {
         number("metric-total", summary.total_transactions);
         number("metric-rate", summary.transactions_last_minute);
         number("metric-flagged", summary.flagged_transactions);
         number("metric-open", summary.open_cases);
-      });
+      };
+      {% if stream_transport == "sse" %}
+      const stream = new EventSource("{{ url_for('event_stream', after=latest_event_id) }}");
+      stream.addEventListener("open", () => setConnected(true, "Local event stream connected"));
+      stream.addEventListener("error", () => setConnected(false, "Reconnecting to local event stream…"));
+      stream.addEventListener("transaction", (message) => addEvent(JSON.parse(message.data)));
+      stream.addEventListener("summary", (message) => applySummary(JSON.parse(message.data)));
+      {% else %}
+      let cursor = {{ latest_event_id|int }};
+      let refreshInFlight = false;
+      const refresh = async () => {
+        if (refreshInFlight) return;
+        refreshInFlight = true;
+        try {
+          const eventsResponse = await fetch("/api/realtime/events?after=" + encodeURIComponent(cursor) + "&limit=100", {
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: { "Accept": "application/json" }
+          });
+          if (!eventsResponse.ok) throw new Error("event feed unavailable");
+          const eventPayload = await eventsResponse.json();
+          for (const event of eventPayload.events || []) {
+            addEvent(event);
+            cursor = Math.max(cursor, Number(event.id) || 0);
+          }
+          const summaryResponse = await fetch("/api/realtime/summary", {
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: { "Accept": "application/json" }
+          });
+          if (!summaryResponse.ok) throw new Error("summary unavailable");
+          applySummary(await summaryResponse.json());
+          setConnected(true, "Production polling feed connected");
+        } catch (_error) {
+          setConnected(false, "Polling feed temporarily unavailable");
+        } finally {
+          refreshInFlight = false;
+        }
+      };
+      refresh();
+      window.setInterval(refresh, 5000);
+      {% endif %}
     })();
   </script>
 {% endblock %}
