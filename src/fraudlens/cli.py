@@ -98,13 +98,12 @@ def main() -> None:
     ensure_project_dirs(settings)
 
     if args.command == "db-upgrade":
-        if settings.environment == "production":
-            settings.validate_production()
-            target_database_url = settings.migration_database_url
+        if settings.migration_database_url:
+            target_database_url = settings.validate_migration_target()
+        elif settings.environment == "production":
+            raise SystemExit("FRAUDLENS_MIGRATION_DATABASE_URL is required in production.")
         else:
-            target_database_url = settings.migration_database_url or settings.database_url
-        if not target_database_url:
-            raise SystemExit("FRAUDLENS_MIGRATION_DATABASE_URL is required.")
+            target_database_url = settings.database_url
         from alembic import command
         from alembic.config import Config as AlembicConfig
 
