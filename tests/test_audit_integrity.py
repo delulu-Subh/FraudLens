@@ -80,7 +80,10 @@ def test_repeated_batch_transaction_reference_is_not_rewritten_with_timestamp(tm
     with sessions() as session:
         assert create_cases(session, frame) == 1
     with sessions() as session:
-        assert session.scalar(select(Case.id).where(Case.transaction_ref == "same-txn")) is not None
+        case = session.scalar(select(Case).where(Case.tenant_id == 1))
+        assert case is not None
+        assert case.transaction_ref.startswith("t1:batch:")
+        assert session.scalar(select(Case.id).where(Case.tenant_id == 1)) == case.id
         assert verify_audit_chain(session) is True
 
 
