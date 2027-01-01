@@ -12,6 +12,7 @@ from fraudlens.model_registry import (
     ModelRegistryConflictError,
     approve_model_version,
     deploy_approved_model,
+    record_model_promotion_evidence,
     start_model_shadow,
 )
 from fraudlens.security import create_local_user
@@ -416,3 +417,123 @@ def test_shadow_predictions_and_label_events_are_append_only(tmp_path):
         with pytest.raises(IntegrityError):
             session.commit()
         session.rollback()
+
+
+
+def test_500_matured_paired_labels_create_immutable_promotion_evidence(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    now = datetime.now(UTC)
+    cohort_time = now - timedelta(hours=48)
+    tenant_id = ids["tenant"]
+
+    # Build one deterministic, fully paired matured cohort in a single transaction.
+    with sessions() as session:
+        for index in range(500):
+            is_fraud = index < 50
+            label_code = "CONFIRMED_FRAUD" if is_fraud else "FALSE_POSITIVE"
+            score = 0.95 if is_fraud else 0.05
+            transaction_ref = f"promotion-evidence-{index:04d}"
+            case = Case(
+                transaction_ref=transaction_ref,
+                tenant_id=tenant_id,
+                model_name="baseline",
+                model_score=score,
+                risk_percentile=99.0 if is_fraud else 1.0,
+                risk_tier="HIGH" if is_fraud else "LOW",
+                status=label_code,
+                payload={"Amount": 90.0 if is_fraud else 5.0},
+                created_at=cohort_time,
+                updated_at=cohort_time,
+            )
+            session.add(case)
+            session.flush()
+            event = TransactionEvent(
+                transaction_ref=transaction_ref,
+                tenant_id=tenant_id,
+                producer_id="e" * 16,
+                event_time=cohort_time,
+                schema_version="monitoring-v1",
+                model_name="baseline",
+                model_score=score,
+                score_kind="calibrated_fraud_probability",
+                decision_threshold=0.5,
+                model_version_id=champion,
+                risk_percentile=99.0 if is_fraud else 1.0,
+                risk_tier="HIGH" if is_fraud else "LOW",
+                source="promotion-evidence-test",
+                case_id=case.id,
+                payload={"Amount": 90.0 if is_fraud else 5.0},
+                created_at=cohort_time,
+            )
+            session.add(event)
+            session.flush()
+            session.add_all(
+                [
+                    TransactionLabelEvent(
+                        transaction_event_id=event.id,
+                        case_id=case.id,
+                        tenant_id=tenant_id,
+                        revision=1,
+                        label=is_fraud,
+                        label_code=label_code,
+                        actor_user_id=ids["reviewer"],
+                        rationale="Issuer-confirmed outcome adjudicated by a senior investigator.",
+                        created_at=now,
+                    ),
+                    ModelShadowPrediction(
+                        transaction_event_id=event.id,
+                        tenant_id=tenant_id,
+                        model_version_id=challenger,
+                        prediction_status="SCORED",
+                        model_score=score,
+                        score_kind="calibrated_fraud_probability",
+                        decision_threshold=0.5,
+                        risk_tier="HIGH" if is_fraud else "LOW",
+                        created_at=cohort_time,
+                    ),
+                ]
+            )
+        session.commit()
+
+    evidence = record_model_promotion_evidence(
+        sessions,
+        challenger,
+        environment="testing",
+        actor_user_id=ids["engineer"],
+        rationale="Record a reproducible and fully matured paired evaluation cohort.",
+        window_days=30,
+        maturation_hours=24,
+    )
+    assert evidence["gate"] == "ELIGIBLE_FOR_HUMAN_REVIEW"
+    assert evidence["labeled_count"] == 500
+    assert evidence["positive_count"] == 50
+    assert evidence["negative_count"] == 450
+    assert evidence["paired_coverage"] == 1.0
+
+    with pytest.raises(ModelRegistryConflictError, match="exact shadow evaluation cohort"):
+        record_model_promotion_evidence(
+            sessions,
+            challenger,
+            environment="testing",
+            actor_user_id=ids["engineer"],
+            rationale="The exact same evidence cohort cannot be recorded twice.",
+            window_days=30,
+            maturation_hours=24,
+        )
+
+    from fraudlens.model_registry import deploy_approved_model
+
+    deployment = deploy_approved_model(
+        sessions,
+        challenger,
+        environment="testing",
+        actor_user_id=ids["admin"],
+        rationale="Promote after independent review of the recorded matured-label evidence.",
+    )
+    assert deployment["model_version"] == challenger
+    assert deployment["governance_action"] == "PROMOTE"
+    assert deployment["promotion_evidence_event_id"] == evidence["evidence_event_id"]
+
+    with sessions() as session:
+        assignment = session.get(ModelShadowAssignment, ("testing", challenger))
+        assert assignment is not None and not assignment.active
