@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -996,6 +997,44 @@ def persist_matured_label_drift_run(
         "notifications_queued": len(alert_ids) if notifications_enabled else 0,
         "notifications_enabled": notifications_enabled,
     }
+
+
+def get_matured_label_monitoring_run(
+    session_factory,
+    *,
+    tenant_id: int,
+    run_id: str,
+) -> dict:
+    """Fetch a tenant-scoped immutable snapshot and verify its canonical digest."""
+    if not isinstance(run_id, str) or not run_id or len(run_id) > 36:
+        raise ValueError("A valid monitoring run ID is required.")
+    with tenant_session(session_factory, tenant_id) as session:
+        row = session.scalar(
+            select(ModelMonitoringRun).where(
+                ModelMonitoringRun.id == run_id,
+                ModelMonitoringRun.tenant_id == tenant_id,
+            )
+        )
+        if row is None:
+            raise ValueError("Monitoring run was not found.")
+        _canonical, calculated_sha256 = _canonical_report(row.report)
+        integrity_valid = hmac.compare_digest(
+            calculated_sha256,
+            row.report_sha256,
+        )
+        return {
+            "run_id": row.id,
+            "tenant_id": row.tenant_id,
+            "environment": row.environment,
+            "champion_model_version": row.champion_model_version_id,
+            "status": row.status,
+            "evaluated_at": _iso(row.evaluated_at),
+            "created_at": _iso(row.created_at),
+            "report_sha256": row.report_sha256,
+            "calculated_sha256": calculated_sha256,
+            "integrity_valid": integrity_valid,
+            "report": row.report,
+        }
 
 
 def list_matured_label_monitoring_runs(
