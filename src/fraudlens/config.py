@@ -66,32 +66,6 @@ class Settings:
             raise RuntimeError("Production requires PostgreSQL; SQLite is restricted to local development and tests.")
         if "sslmode=verify-full" not in self.database_url:
             raise RuntimeError("Production PostgreSQL connections must use sslmode=verify-full.")
-        if not self.migration_database_url:
-            raise RuntimeError(
-                "Production requires FRAUDLENS_MIGRATION_DATABASE_URL for a separate migration identity."
-            )
-        runtime_url = make_url(self.database_url)
-        migration_url = make_url(self.migration_database_url)
-        if (
-            runtime_url.get_backend_name() != "postgresql"
-            or migration_url.get_backend_name() != "postgresql"
-            or not runtime_url.username
-            or not migration_url.username
-            or runtime_url.username == migration_url.username
-        ):
-            raise RuntimeError(
-                "The PostgreSQL migration URL must use a distinct login role from the runtime URL."
-            )
-        if (
-            runtime_url.host != migration_url.host
-            or runtime_url.port != migration_url.port
-            or runtime_url.database != migration_url.database
-        ):
-            raise RuntimeError(
-                "The migration and runtime URLs must target the same PostgreSQL database server and database."
-            )
-        if migration_url.query.get("sslmode") != "verify-full":
-            raise RuntimeError("The PostgreSQL migration connection must also use sslmode=verify-full.")
         if not self.feature_provider or ":" not in self.feature_provider:
             raise RuntimeError("FRAUDLENS_FEATURE_PROVIDER must be module:factory in production.")
         if (
@@ -105,6 +79,42 @@ class Settings:
             raise RuntimeError("FRAUDLENS_MODEL_PUBLIC_KEY_FILE must point to an Ed25519 public key.")
         if self.max_upload_rows < 1 or self.max_upload_columns < 1:
             raise RuntimeError("Upload row and column limits must be positive integers.")
+
+
+    def validate_migration_target(self) -> str:
+        """Validate the separate migration connection; call only in the migration process."""
+        if not self.migration_database_url:
+            raise RuntimeError(
+                "FRAUDLENS_MIGRATION_DATABASE_URL is required for database migrations."
+            )
+        runtime_url = make_url(self.database_url)
+        migration_url = make_url(self.migration_database_url)
+        if (
+            runtime_url.get_backend_name() != "postgresql"
+            or migration_url.get_backend_name() != "postgresql"
+            or not runtime_url.username
+            or not migration_url.username
+            or runtime_url.username == migration_url.username
+        ):
+            raise RuntimeError(
+                "The migration URL must use a distinct PostgreSQL login role from the runtime URL."
+            )
+        if (
+            runtime_url.host != migration_url.host
+            or runtime_url.port != migration_url.port
+            or runtime_url.database != migration_url.database
+        ):
+            raise RuntimeError(
+                "Migration and runtime URLs must target the same PostgreSQL host, port and database."
+            )
+        if self.environment == "production" and (
+            runtime_url.query.get("sslmode") != "verify-full"
+            or migration_url.query.get("sslmode") != "verify-full"
+        ):
+            raise RuntimeError(
+                "Both production PostgreSQL connections must use sslmode=verify-full."
+            )
+        return self.migration_database_url
 
 
 def ensure_project_dirs(settings: Settings | None = None) -> None:
