@@ -19,8 +19,13 @@ def test_production_requires_a_server_side_feature_provider():
         Settings(
             environment="production",
             secret_key="s" * 48,
+            oidc_issuer="https://identity.example/issuer",
+            oidc_client_id="fraudlens-test",
+            oidc_client_secret="not-a-real-secret",
+            oidc_redirect_uri="https://fraudlens.example/auth/oidc/callback",
             database_url="postgresql+psycopg://user:password@localhost/fraudlens?sslmode=verify-full",
             rate_limit_storage_uri="rediss://redis.example:6379/0?ssl_cert_reqs=required",
+            broker_url="rediss://broker.example:6379/1?ssl_cert_reqs=required",
         ).validate_production()
 
 
@@ -97,9 +102,14 @@ def test_production_rejects_sqlite_database(tmp_path):
         Settings(
             environment="production",
             secret_key="s" * 48,
+            oidc_issuer="https://identity.example/issuer",
+            oidc_client_id="fraudlens-test",
+            oidc_client_secret="not-a-real-secret",
+            oidc_redirect_uri="https://fraudlens.example/auth/oidc/callback",
             database_url="sqlite:///not-production.sqlite",
             feature_provider="trusted_features:build_provider",
             rate_limit_storage_uri="rediss://redis.example:6379/0?ssl_cert_reqs=required",
+            broker_url="rediss://broker.example:6379/1?ssl_cert_reqs=required",
             model_public_key_file=tmp_path / "public.pem",
         ).validate_production()
 
@@ -109,9 +119,14 @@ def test_production_rejects_plaintext_redis_rate_limit_storage(tmp_path):
         Settings(
             environment="production",
             secret_key="s" * 48,
+            oidc_issuer="https://identity.example/issuer",
+            oidc_client_id="fraudlens-test",
+            oidc_client_secret="not-a-real-secret",
+            oidc_redirect_uri="https://fraudlens.example/auth/oidc/callback",
             database_url="postgresql+psycopg://user:password@localhost/fraudlens?sslmode=verify-full",
             feature_provider="trusted_features:build_provider",
             rate_limit_storage_uri="redis://localhost:6379/0",
+            broker_url="rediss://broker.example:6379/1?ssl_cert_reqs=required",
             model_public_key_file=tmp_path / "public.pem",
         ).validate_production()
 
@@ -121,8 +136,13 @@ def test_production_rejects_unverified_postgresql_tls(tmp_path):
         Settings(
             environment="production",
             secret_key="s" * 48,
+            oidc_issuer="https://identity.example/issuer",
+            oidc_client_id="fraudlens-test",
+            oidc_client_secret="not-a-real-secret",
+            oidc_redirect_uri="https://fraudlens.example/auth/oidc/callback",
             database_url="postgresql+psycopg://user:password@localhost/fraudlens",
             feature_provider="trusted_features:build_provider",
             rate_limit_storage_uri="rediss://redis.example:6379/0?ssl_cert_reqs=required",
+            broker_url="rediss://broker.example:6379/1?ssl_cert_reqs=required",
             model_public_key_file=tmp_path / "public.pem",
         ).validate_production()
