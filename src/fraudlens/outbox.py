@@ -14,7 +14,7 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select, update
 
-from fraudlens.storage import OutboxEvent
+from fraudlens.storage import OutboxEvent, Tenant, tenant_session
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -31,6 +31,7 @@ def dispatch_once(
     session_factory,
     redis_client,
     *,
+    tenant_id: int,
     batch_size: int = 100,
     max_attempts: int = 8,
     lease_seconds: int = 60,
@@ -46,11 +47,13 @@ def dispatch_once(
     if base_backoff_seconds <= 0 or max_backoff_seconds < base_backoff_seconds:
         raise ValueError("Retry backoff limits are invalid.")
 
+    if not isinstance(tenant_id, int) or tenant_id < 1:
+        raise ValueError("A positive tenant_id is required for outbox dispatch.")
     now = datetime.now(UTC)
     lease_deadline = now + timedelta(seconds=lease_seconds)
     claimed: list[dict[str, Any]] = []
 
-    with session_factory() as session:
+    with tenant_session(session_factory, tenant_id) as session:
         dialect = session.bind.dialect.name if session.bind is not None else ""
         eligible = and_(
             OutboxEvent.available_at <= now,
@@ -65,7 +68,7 @@ def dispatch_once(
         )
         statement = (
             select(OutboxEvent)
-            .where(eligible)
+            .where(eligible, OutboxEvent.tenant_id == tenant_id)
             .order_by(OutboxEvent.created_at.asc(), OutboxEvent.id.asc())
             .limit(batch_size)
             .with_for_update(skip_locked=dialect == "postgresql")
@@ -115,6 +118,7 @@ def dispatch_once(
                 redis_client,
                 item,
                 exc,
+                tenant_id=tenant_id,
                 now=datetime.now(UTC),
                 max_attempts=max_attempts,
                 base_backoff_seconds=base_backoff_seconds,
@@ -122,7 +126,7 @@ def dispatch_once(
                 dead_letter_stream=dead_letter_stream,
                 stream_maxlen=stream_maxlen,
             )
-            with session_factory() as session:
+            with tenant_session(session_factory, tenant_id) as session:
                 current = session.get(OutboxEvent, item["id"])
                 if current is not None and current.lease_token != item["lease_token"]:
                     continue
@@ -133,7 +137,7 @@ def dispatch_once(
                 counters["retried"] += 1
             continue
 
-        with session_factory() as session:
+        with tenant_session(session_factory, tenant_id) as session:
             result = session.execute(
                 update(OutboxEvent)
                 .where(
@@ -166,6 +170,7 @@ def _record_failure(
     item: dict[str, Any],
     error: Exception,
     *,
+    tenant_id: int,
     now: datetime,
     max_attempts: int,
     base_backoff_seconds: float,
@@ -173,7 +178,7 @@ def _record_failure(
     dead_letter_stream: str,
     stream_maxlen: int,
 ) -> None:
-    message = f"{type(error).__name__}: {error}"[:1000]
+    # Never persist arbitrary connector exception text; it can contain endpoints or credentials.\n    message = type(error).__name__[:1000]
     should_dead_letter = item["attempts"] >= max_attempts
     dead_letter_published = False
 
@@ -198,7 +203,7 @@ def _record_failure(
             # Keep it retryable; never mark a row dead if the DLQ write failed.
             dead_letter_published = False
 
-    with session_factory() as session:
+    with tenant_session(session_factory, tenant_id) as session:
         result = session.execute(
             update(OutboxEvent)
             .where(
@@ -239,14 +244,20 @@ def run_worker(
     if poll_interval_seconds <= 0:
         raise ValueError("poll_interval_seconds must be positive.")
     while True:
-        result = dispatch_once(
-            session_factory,
-            redis_client,
-            batch_size=batch_size,
-            max_attempts=max_attempts,
-        )
-        if result["claimed"]:
-            print(json.dumps(result, sort_keys=True))
+        with session_factory() as session:
+            tenant_ids = session.scalars(
+                select(Tenant.id).where(Tenant.active.is_(True)).order_by(Tenant.id.asc())
+            ).all()
+        for tenant_id in tenant_ids:
+            result = dispatch_once(
+                session_factory,
+                redis_client,
+                tenant_id=tenant_id,
+                batch_size=batch_size,
+                max_attempts=max_attempts,
+            )
+            if result["claimed"]:
+                print(json.dumps({"tenant_id": tenant_id, **result}, sort_keys=True))
         if once:
             return
         time.sleep(poll_interval_seconds)
