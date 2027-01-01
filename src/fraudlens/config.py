@@ -46,6 +46,7 @@ class Settings:
     max_upload_mb: int = 25
     max_upload_rows: int = 100_000
     max_upload_columns: int = 256
+    max_pending_outbox_events: int = 10_000
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -100,11 +101,18 @@ class Settings:
             max_upload_mb=int(os.getenv("FRAUDLENS_MAX_UPLOAD_MB", "25")),
             max_upload_rows=int(os.getenv("FRAUDLENS_MAX_UPLOAD_ROWS", "100000")),
             max_upload_columns=int(os.getenv("FRAUDLENS_MAX_UPLOAD_COLUMNS", "256")),
+            max_pending_outbox_events=int(os.getenv("FRAUDLENS_MAX_PENDING_OUTBOX_EVENTS", "10000")),
         )
 
     def validate_production(self) -> None:
         if self.environment != "production":
             return
+        if self.migration_database_url:
+            raise RuntimeError(
+                "FRAUDLENS_MIGRATION_DATABASE_URL must not be present in a long-running production service or worker."
+            )
+        if self.max_pending_outbox_events < 1:
+            raise RuntimeError("FRAUDLENS_MAX_PENDING_OUTBOX_EVENTS must be positive.")
         if not self.secret_key or len(self.secret_key) < 32:
             raise RuntimeError("FRAUDLENS_SECRET_KEY must contain at least 32 characters in production.")
         if not all((self.oidc_issuer, self.oidc_client_id, self.oidc_client_secret, self.oidc_redirect_uri)):
