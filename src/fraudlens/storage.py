@@ -611,6 +611,219 @@ def _install_audit_guards(engine) -> None:
             "CREATE TRIGGER IF NOT EXISTS fraudlens_shadow_assignments_update_guard\nBEFORE UPDATE ON model_shadow_assignments\nWHEN NEW.environment IS NOT OLD.environment OR NEW.model_version_id IS NOT OLD.model_version_id\n OR NEW.active IS OLD.active\n OR NOT EXISTS (SELECT 1 FROM model_versions WHERE model_version=NEW.model_version_id AND status='APPROVED')\n OR (NEW.active=1 AND EXISTS (SELECT 1 FROM model_deployments WHERE environment=NEW.environment AND active_model_version_id=NEW.model_version_id))\n OR NOT EXISTS (SELECT 1 FROM model_governance_events WHERE model_version_id=NEW.model_version_id AND environment=NEW.environment AND actor_user_id=NEW.updated_by_user_id AND action=CASE WHEN NEW.active=1 THEN 'SHADOW_START' ELSE 'SHADOW_STOP' END)\nBEGIN SELECT RAISE(ABORT,'shadow assignment change requires approved model and audit event'); END",
             "CREATE TRIGGER IF NOT EXISTS fraudlens_shadow_assignments_no_delete\nBEFORE DELETE ON model_shadow_assignments\nBEGIN SELECT RAISE(ABORT,'model shadow assignments cannot be deleted'); END",
         ]
+        # Keep the local SQLite initializer aligned with Alembic revisions 0010–0011.
+        statements.extend([
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_governance_evidence_insert_guard
+            BEFORE INSERT ON model_governance_events
+            WHEN NEW.action = 'EVIDENCE_RECORDED'
+             AND (
+                NOT json_valid(NEW.rationale)
+                OR NOT EXISTS (
+                    SELECT 1
+                    FROM model_versions v
+                    JOIN model_deployments d
+                      ON d.environment = NEW.environment
+                     AND d.active_model_version_id = NEW.previous_model_version_id
+                    JOIN model_shadow_assignments a
+                      ON a.environment = NEW.environment
+                     AND a.model_version_id = NEW.model_version_id
+                     AND a.active = 1
+                    JOIN users u ON u.id = NEW.actor_user_id
+                    WHERE v.model_version = NEW.model_version_id
+                      AND v.status = 'APPROVED'
+                      AND NEW.environment IS NOT NULL
+                      AND NEW.previous_model_version_id IS NOT NULL
+                      AND NEW.previous_model_version_id != NEW.model_version_id
+                      AND u.role = 'platform_ml_engineer'
+                      AND json_type(NEW.rationale) = 'object'
+                      AND json_extract(NEW.rationale, '$.gate') = 'ELIGIBLE_FOR_HUMAN_REVIEW'
+                      AND json_extract(NEW.rationale, '$.calibrated') = 1
+                      AND length(json_extract(NEW.rationale, '$.cohort_sha256')) = 64
+                      AND json_extract(NEW.rationale, '$.cohort_sha256') NOT GLOB '*[^0-9a-f]*'
+                      AND length(json_extract(NEW.rationale, '$.report_sha256')) = 64
+                      AND json_extract(NEW.rationale, '$.report_sha256') NOT GLOB '*[^0-9a-f]*'
+                      AND CAST(json_extract(NEW.rationale, '$.labeled_count') AS INTEGER) >= 500
+                      AND CAST(json_extract(NEW.rationale, '$.positive_count') AS INTEGER) >= 25
+                      AND CAST(json_extract(NEW.rationale, '$.negative_count') AS INTEGER) >= 25
+                      AND CAST(json_extract(NEW.rationale, '$.paired_coverage') AS REAL) >= 0.95
+                      AND CAST(json_extract(NEW.rationale, '$.paired_coverage') AS REAL) <= 1.0
+                      AND CAST(json_extract(NEW.rationale, '$.average_precision_delta') AS REAL) >= -0.01
+                      AND CAST(json_extract(NEW.rationale, '$.average_precision_delta') AS REAL) <= 1.0
+                      AND CAST(json_extract(NEW.rationale, '$.brier_score_delta') AS REAL) >= -1.0
+                      AND CAST(json_extract(NEW.rationale, '$.brier_score_delta') AS REAL) <= 0.005
+                      AND julianday(json_extract(NEW.rationale, '$.evaluated_at')) >= julianday('now', '-14 days')
+                      AND julianday(json_extract(NEW.rationale, '$.evaluated_at')) <= julianday('now', '+1 minute')
+                      AND julianday(json_extract(NEW.rationale, '$.expires_at')) > julianday('now')
+                      AND julianday(json_extract(NEW.rationale, '$.expires_at'))
+                          <= julianday(json_extract(NEW.rationale, '$.evaluated_at')) + 14.0
+                )
+             )
+            BEGIN SELECT RAISE(ABORT, 'promotion evidence must be eligible, fresh and tied to the active champion and shadow candidate'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_governance_promote_insert_guard
+            BEFORE INSERT ON model_governance_events
+            WHEN NEW.action = 'PROMOTE'
+             AND (
+                substr(NEW.rationale, 1, 10) != '[evidence:'
+                OR instr(NEW.rationale, '] ') <= 10
+                OR NOT EXISTS (
+                    SELECT 1
+                    FROM model_governance_events e
+                    JOIN model_deployments d
+                      ON d.environment = NEW.environment
+                     AND d.active_model_version_id = NEW.previous_model_version_id
+                    JOIN model_versions v
+                      ON v.model_version = NEW.model_version_id AND v.status = 'APPROVED'
+                    JOIN users u ON u.id = NEW.actor_user_id
+                    WHERE e.id = CAST(substr(NEW.rationale, 11, instr(NEW.rationale, ']') - 11) AS INTEGER)
+                      AND e.action = 'EVIDENCE_RECORDED'
+                      AND e.model_version_id = NEW.model_version_id
+                      AND e.previous_model_version_id = NEW.previous_model_version_id
+                      AND e.environment = NEW.environment
+                      AND e.actor_user_id != NEW.actor_user_id
+                      AND u.role = 'platform_security_admin'
+                      AND json_valid(e.rationale)
+                      AND json_extract(e.rationale, '$.gate') = 'ELIGIBLE_FOR_HUMAN_REVIEW'
+                      AND json_extract(e.rationale, '$.calibrated') = 1
+                      AND length(json_extract(e.rationale, '$.cohort_sha256')) = 64
+                      AND json_extract(e.rationale, '$.cohort_sha256') NOT GLOB '*[^0-9a-f]*'
+                      AND length(json_extract(e.rationale, '$.report_sha256')) = 64
+                      AND json_extract(e.rationale, '$.report_sha256') NOT GLOB '*[^0-9a-f]*'
+                      AND CAST(json_extract(e.rationale, '$.labeled_count') AS INTEGER) >= 500
+                      AND CAST(json_extract(e.rationale, '$.positive_count') AS INTEGER) >= 25
+                      AND CAST(json_extract(e.rationale, '$.negative_count') AS INTEGER) >= 25
+                      AND CAST(json_extract(e.rationale, '$.paired_coverage') AS REAL) >= 0.95
+                      AND CAST(json_extract(e.rationale, '$.average_precision_delta') AS REAL) >= -0.01
+                      AND CAST(json_extract(e.rationale, '$.brier_score_delta') AS REAL) <= 0.005
+                      AND julianday(json_extract(e.rationale, '$.evaluated_at')) >= julianday('now', '-14 days')
+                      AND julianday(json_extract(e.rationale, '$.evaluated_at')) <= julianday('now', '+1 minute')
+                      AND julianday(json_extract(e.rationale, '$.expires_at')) > julianday('now')
+                )
+             )
+            BEGIN SELECT RAISE(ABORT, 'model promotion requires current independent eligible evidence'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_governance_bootstrap_insert_guard
+            BEFORE INSERT ON model_governance_events
+            WHEN NEW.action = 'BOOTSTRAP'
+             AND (
+                NEW.previous_model_version_id IS NOT NULL
+                OR NOT EXISTS (
+                    SELECT 1 FROM model_versions v
+                    JOIN users u ON u.id = NEW.actor_user_id
+                    WHERE v.model_version = NEW.model_version_id
+                      AND v.status = 'APPROVED'
+                      AND u.role = 'platform_security_admin'
+                )
+                OR EXISTS (
+                    SELECT 1 FROM model_deployments
+                    WHERE environment = NEW.environment
+                      AND active_model_version_id IS NOT NULL
+                )
+             )
+            BEGIN SELECT RAISE(ABORT, 'bootstrap deployment is permitted only for the first approved model'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_governance_bootstrap_metrics_guard
+            BEFORE INSERT ON model_governance_events
+            WHEN NEW.action = 'BOOTSTRAP'
+             AND NOT EXISTS (
+                SELECT 1
+                FROM model_versions v
+                WHERE v.model_version = NEW.model_version_id
+                  AND v.status = 'APPROVED'
+                  AND json_valid(v.test_metrics)
+                  AND json_type(v.test_metrics) = 'object'
+                  AND EXISTS (
+                    SELECT 1
+                    FROM json_each(v.test_metrics) metric
+                    WHERE metric.key = v.champion_model
+                      AND json_type(metric.value) = 'object'
+                      AND json_type(metric.value, '$.average_precision') IN ('integer', 'real')
+                      AND json_type(metric.value, '$.roc_auc') IN ('integer', 'real')
+                      AND json_type(metric.value, '$.brier_score') IN ('integer', 'real')
+                      AND json_type(metric.value, '$.log_loss') IN ('integer', 'real')
+                      AND CAST(json_extract(metric.value, '$.average_precision') AS REAL) BETWEEN 0 AND 1
+                      AND CAST(json_extract(metric.value, '$.roc_auc') AS REAL) BETWEEN 0 AND 1
+                      AND CAST(json_extract(metric.value, '$.brier_score') AS REAL) BETWEEN 0 AND 1
+                      AND CAST(json_extract(metric.value, '$.log_loss') AS REAL) >= 0
+                  )
+             )
+            BEGIN SELECT RAISE(ABORT, 'bootstrap requires signed held-out AP, ROC-AUC, Brier and log-loss metrics'); END
+            """,
+            "DROP TRIGGER IF EXISTS fraudlens_governance_rollback_insert_guard",
+            """
+            CREATE TRIGGER fraudlens_governance_rollback_insert_guard
+            BEFORE INSERT ON model_governance_events
+            WHEN NEW.action = 'ROLLBACK'
+             AND (
+                NOT EXISTS (
+                    SELECT 1 FROM users WHERE id = NEW.actor_user_id AND role = 'platform_security_admin'
+                )
+                OR NEW.environment IS NULL
+                OR NEW.previous_model_version_id IS NULL
+                OR NEW.previous_model_version_id = NEW.model_version_id
+                OR NOT EXISTS (
+                    SELECT 1 FROM model_deployments
+                    WHERE environment = NEW.environment
+                      AND active_model_version_id = NEW.previous_model_version_id
+                )
+                OR NOT EXISTS (
+                    SELECT 1 FROM model_versions
+                    WHERE model_version = NEW.model_version_id AND status = 'APPROVED'
+                )
+                OR NOT EXISTS (
+                    SELECT 1 FROM model_governance_events
+                    WHERE new_model_version_id = NEW.model_version_id
+                      AND environment = NEW.environment
+                      AND action IN ('BOOTSTRAP', 'PROMOTE', 'ROLLBACK')
+                )
+             )
+            BEGIN SELECT RAISE(ABORT, 'rollback requires a previously deployed approved model and an active predecessor in the same environment'); END
+            """,
+            "DROP TRIGGER IF EXISTS fraudlens_model_deployments_insert_guard",
+            """
+            CREATE TRIGGER fraudlens_model_deployments_insert_guard
+            BEFORE INSERT ON model_deployments
+            WHEN NEW.active_model_version_id IS NOT NULL
+             AND (
+                NOT EXISTS (SELECT 1 FROM model_versions
+                            WHERE model_version = NEW.active_model_version_id AND status = 'APPROVED')
+                OR NOT EXISTS (
+                    SELECT 1 FROM model_governance_events
+                    WHERE model_version_id = NEW.active_model_version_id
+                      AND new_model_version_id = NEW.active_model_version_id
+                      AND environment = NEW.environment
+                      AND actor_user_id = NEW.updated_by_user_id
+                      AND previous_model_version_id IS NULL
+                      AND action = 'BOOTSTRAP'
+                )
+             )
+            BEGIN SELECT RAISE(ABORT, 'initial model deployment requires a bootstrap governance event'); END
+            """,
+            "DROP TRIGGER IF EXISTS fraudlens_model_deployments_update_guard",
+            """
+            CREATE TRIGGER fraudlens_model_deployments_update_guard
+            BEFORE UPDATE ON model_deployments
+            WHEN NEW.environment IS NOT OLD.environment
+             OR NEW.active_model_version_id IS NULL
+             OR NEW.active_model_version_id IS OLD.active_model_version_id
+             OR NOT EXISTS (SELECT 1 FROM model_versions
+                            WHERE model_version = NEW.active_model_version_id AND status = 'APPROVED')
+             OR NOT EXISTS (
+                SELECT 1 FROM model_governance_events
+                WHERE model_version_id = NEW.active_model_version_id
+                  AND new_model_version_id = NEW.active_model_version_id
+                  AND environment = NEW.environment
+                  AND actor_user_id = NEW.updated_by_user_id
+                  AND previous_model_version_id IS OLD.active_model_version_id
+                  AND action IN ('PROMOTE', 'ROLLBACK')
+             )
+            BEGIN SELECT RAISE(ABORT, 'model deployment changes require an exact matching promotion or rollback event'); END
+            """,
+        ])
         with engine.begin() as connection:
             for statement in statements:
                 connection.execute(text(statement))
