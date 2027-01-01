@@ -7,6 +7,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from urllib.parse import urlsplit
 from collections.abc import Iterator
 from typing import Any
 
@@ -55,6 +56,16 @@ def iter_simulated_transactions(bundle: dict, *, count: int, anomaly_rate: float
 def post_transaction(api_url: str, transaction: dict, *, api_token: str, timeout: float = 10.0) -> dict:
     if not api_token:
         raise ValueError("Set FRAUDLENS_API_TOKEN before using the authenticated simulator.")
+    parsed = urlsplit(api_url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("Simulator API URL must be an HTTP(S) origin without embedded credentials or query.")
     url = api_url.rstrip("/") + "/api/transactions"
     request = urllib.request.Request(
         url,
@@ -67,7 +78,7 @@ def post_transaction(api_url: str, transaction: dict, *, api_token: str, timeout
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310 - target is restricted to HTTP(S).
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"Scoring API returned HTTP {exc.code}. Check credentials and request contract.") from exc

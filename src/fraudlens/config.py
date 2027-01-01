@@ -57,8 +57,6 @@ class Settings:
             return
         if not self.secret_key or len(self.secret_key) < 32:
             raise RuntimeError("FRAUDLENS_SECRET_KEY must contain at least 32 characters in production.")
-        if self.secret_key == "development-only-change-me":
-            raise RuntimeError("The development Flask secret is not allowed in production.")
         if not self.api_token or len(self.api_token) < 32:
             raise RuntimeError("FRAUDLENS_API_TOKEN must contain at least 32 characters in production.")
         if (
