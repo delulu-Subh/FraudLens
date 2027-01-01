@@ -37,7 +37,9 @@ COPY --from=builder --chown=nonroot:nonroot /app/instance /app/instance
 USER nonroot
 EXPOSE 5000
 
+ENTRYPOINT ["/app/.venv/bin/python"]
+
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+  CMD ["/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
 
 CMD ["-m", "gunicorn", "--workers", "2", "--worker-class", "gthread", "--threads", "8", "--timeout", "30", "--bind", "0.0.0.0:5000", "fraudlens.web.wsgi:app"]
