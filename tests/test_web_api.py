@@ -36,7 +36,7 @@ class FactsFeatureProvider:
         return {"Amount": facts["normalized_amount"], "Time": facts["event_time_seconds"]}
 
 
-def make_test_app(tmp_path: Path, feature_provider=None):
+def make_test_app(tmp_path: Path, feature_provider=None, *, max_pending_outbox_events: int = 10_000):
     pytest.importorskip("flask")
     pytest.importorskip("flask_login")
     pytest.importorskip("flask_wtf")
@@ -68,6 +68,7 @@ def make_test_app(tmp_path: Path, feature_provider=None):
         database_url=f"sqlite:///{tmp_path / 'fraudlens.sqlite'}",
         secret_key="test-secret-only",
         environment="testing",
+        max_pending_outbox_events=max_pending_outbox_events,
     )
     app = create_app(settings, feature_provider=feature_provider)
     app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
@@ -337,3 +338,55 @@ def test_api_rejects_non_json_content_type(tmp_path: Path):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert response.status_code == 415
+
+
+
+def test_ingestion_applies_tenant_outbox_backpressure(tmp_path: Path):
+    app = make_test_app(tmp_path, max_pending_outbox_events=1)
+    client = app.test_client()
+    token = app.extensions["test_producer"]["token"]
+
+    first = post_as_producer(client, token, envelope("backpressure-001"))
+    assert first.status_code == 201
+
+    blocked = post_as_producer(client, token, envelope("backpressure-002"))
+    assert blocked.status_code == 503
+    assert blocked.get_json()["code"] == "BACKPRESSURE"
+    assert blocked.headers["Retry-After"] == "5"
+
+
+def test_operations_summary_is_admin_only_and_reports_tenant_queue(tmp_path: Path):
+    from fraudlens.security import create_local_user
+
+    app = make_test_app(tmp_path)
+    sessions = app.extensions["fraudlens_session_factory"]
+    producer = app.extensions["test_producer"]["token"]
+    client = app.test_client()
+
+    assert client.get("/api/ops/summary").status_code == 302
+    sign_in(client)
+    assert client.get("/api/ops/summary").status_code == 403
+
+    scored = post_as_producer(client, producer, envelope("ops-queue-001"))
+    assert scored.status_code == 201
+
+    create_local_user(
+        sessions,
+        username="ops-security-admin",
+        password="ops-admin-passphrase-strong-789",
+        role="security_admin",
+    )
+    admin = app.test_client()
+    sign_in(
+        admin,
+        username="ops-security-admin",
+        password="ops-admin-passphrase-strong-789",
+    )
+    response = admin.get("/api/ops/summary")
+    assert response.status_code == 200
+    summary = response.get_json()
+    assert summary["status"] == "healthy"
+    assert summary["outbox"]["pending"] == 1
+    assert summary["outbox"]["backlog"] == 1
+    assert summary["outbox"]["limit"] == 10_000
+    assert summary["consumer_receipts"] == 0
