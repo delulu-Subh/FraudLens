@@ -60,6 +60,8 @@ from fraudlens.storage import (
     Case,
     DuplicateTransactionError,
     TransactionEvent,
+    OutboxEvent,
+    ConsumedEventReceipt,
     User,
     append_audit_event,
     authenticate_producer_client,
@@ -152,8 +154,13 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
     cfg.validate_production()
     if cfg.environment not in {"development", "testing", "production"}:
         raise RuntimeError("FRAUDLENS_ENV must be development, testing, or production.")
-    if cfg.max_upload_mb < 1 or cfg.max_upload_rows < 1 or cfg.max_upload_columns < 1:
-        raise RuntimeError("Upload limits must be positive integers.")
+    if (
+        cfg.max_upload_mb < 1
+        or cfg.max_upload_rows < 1
+        or cfg.max_upload_columns < 1
+        or cfg.max_pending_outbox_events < 1
+    ):
+        raise RuntimeError("Upload and outbox limits must be positive integers.")
 
     ensure_project_dirs(cfg)
     app = Flask(__name__)
@@ -162,6 +169,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         MAX_CONTENT_LENGTH=cfg.max_upload_mb * 1024 * 1024,
         JSON_SORT_KEYS=False,
         FRAUDLENS_SETTINGS=cfg,
+        FRAUDLENS_BATCH_UPLOAD_ENABLED=cfg.environment != "production",
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SECURE=cfg.environment == "production",
         SESSION_COOKIE_SAMESITE="Lax",
@@ -414,11 +422,16 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             model_ready = True
         except (FileNotFoundError, ValueError, OSError):
             model_ready = False
+        serialized_events = [_event_dict(event) for event in recent_events]
+        latest_event_id = max((event["id"] for event in serialized_events), default=0)
         return render_template(
             "dashboard.html", cases=cases, total=total, open_count=open_count,
             high_count=high_count, summary=summary,
-            recent_events=[_event_dict(event) for event in recent_events],
+            recent_events=serialized_events,
             model_ready=model_ready,
+            batch_upload_enabled=cfg.environment != "production",
+            stream_transport="polling" if cfg.environment == "production" else "sse",
+            latest_event_id=latest_event_id,
         )
 
     @app.get("/health")
@@ -445,6 +458,64 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             app.logger.exception("Readiness model verification failed")
         ready = database_ready and model_ready
         return jsonify({"status": "ready" if ready else "not_ready"}), 200 if ready else 503
+
+    @app.get("/api/ops/summary")
+    @login_required
+    @require_roles("security_admin")
+    def operations_summary():
+        tenant_id = current_user.tenant_id
+        now = datetime.now(UTC)
+        with tenant_session(session_factory, tenant_id) as session:
+            pending = session.scalar(
+                select(func.count(OutboxEvent.id)).where(
+                    OutboxEvent.tenant_id == tenant_id,
+                    OutboxEvent.status == "pending",
+                )
+            ) or 0
+            processing = session.scalar(
+                select(func.count(OutboxEvent.id)).where(
+                    OutboxEvent.tenant_id == tenant_id,
+                    OutboxEvent.status == "processing",
+                )
+            ) or 0
+            dead = session.scalar(
+                select(func.count(OutboxEvent.id)).where(
+                    OutboxEvent.tenant_id == tenant_id,
+                    OutboxEvent.status == "dead",
+                )
+            ) or 0
+            oldest = session.scalar(
+                select(func.min(OutboxEvent.created_at)).where(
+                    OutboxEvent.tenant_id == tenant_id,
+                    OutboxEvent.status.in_(("pending", "processing")),
+                )
+            )
+            receipts = session.scalar(
+                select(func.count(ConsumedEventReceipt.id)).where(
+                    ConsumedEventReceipt.tenant_id == tenant_id,
+                )
+            ) or 0
+        oldest_age_seconds = None
+        if oldest is not None:
+            oldest_utc = oldest.replace(tzinfo=UTC) if oldest.tzinfo is None else oldest.astimezone(UTC)
+            oldest_age_seconds = max(0.0, (now - oldest_utc).total_seconds())
+        backlog = int(pending) + int(processing)
+        backpressured = backlog >= cfg.max_pending_outbox_events
+        return jsonify({
+            "status": "degraded" if backpressured or dead else "healthy",
+            "tenant_id": tenant_id,
+            "outbox": {
+                "pending": int(pending),
+                "processing": int(processing),
+                "dead": int(dead),
+                "backlog": backlog,
+                "limit": cfg.max_pending_outbox_events,
+                "backpressured": backpressured,
+                "oldest_unpublished_age_seconds": oldest_age_seconds,
+            },
+            "consumer_receipts": int(receipts),
+            "sampled_at": now.isoformat(),
+        })
 
     @app.post("/oauth/token")
     @csrf.exempt
@@ -560,6 +631,30 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         except (json.JSONDecodeError, UnicodeDecodeError):
             return jsonify({"error": "Request body is not valid JSON.", "code": "INVALID_JSON"}), 400
         try:
+            with tenant_session(session_factory, g.producer["tenant_id"]) as session:
+                pending_outbox = session.scalar(
+                    select(func.count(OutboxEvent.id)).where(
+                        OutboxEvent.tenant_id == g.producer["tenant_id"],
+                        OutboxEvent.status.in_(("pending", "processing")),
+                    )
+                ) or 0
+        except Exception:
+            app.logger.exception("Outbox backlog check failed for producer %s", g.producer["public_id"])
+            response = jsonify({
+                "error": "Queue capacity could not be verified.",
+                "code": "QUEUE_STATE_UNAVAILABLE",
+            })
+            response.headers["Retry-After"] = "5"
+            return response, 503
+        if pending_outbox >= cfg.max_pending_outbox_events:
+            response = jsonify({
+                "error": "Ingestion is temporarily paused while the durable event queue drains.",
+                "code": "BACKPRESSURE",
+            })
+            response.headers["Retry-After"] = "5"
+            return response, 503
+
+        try:
             bundle = get_bundle_cached()
         except (FileNotFoundError, ValueError, OSError):
             app.logger.exception("Scoring model is unavailable or failed integrity verification")
@@ -667,6 +762,13 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
     @login_required
     @require_roles(*DASHBOARD_ROLES)
     def event_stream():
+        if cfg.environment == "production":
+            response = jsonify({
+                "error": "Server-Sent Events are disabled in production; use the bounded polling feed.",
+                "code": "STREAM_TRANSPORT_DISABLED",
+            })
+            response.headers["Retry-After"] = "60"
+            return response, 503
         tenant_id = current_user.tenant_id
         last_event_id = request.headers.get("Last-Event-ID")
         try:
@@ -776,6 +878,15 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
     @login_required
     @require_roles(*BATCH_SCORE_ROLES)
     def score_upload():
+        if cfg.environment == "production":
+            return render_template(
+                "error.html",
+                code=403,
+                message=(
+                    "Unverified CSV batch scoring is disabled in production. "
+                    "Production scoring must use the authenticated producer and trusted feature-provider path."
+                ),
+            ), 403
         upload = request.files.get("file")
         if upload is None or not upload.filename:
             flash("Choose a CSV file to score.", "error")
