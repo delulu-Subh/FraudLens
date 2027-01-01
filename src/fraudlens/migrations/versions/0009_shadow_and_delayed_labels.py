@@ -23,12 +23,14 @@ def upgrade() -> None:
 
     op.add_column(
         "transaction_events",
-        sa.Column(
-            "model_version_id",
-            sa.String(64),
-            sa.ForeignKey("model_versions.model_version"),
-            nullable=True,
-        ),
+        sa.Column("model_version_id", sa.String(64), nullable=True),
+    )
+    op.create_foreign_key(
+        "fk_transaction_events_model_version_id",
+        "transaction_events",
+        "model_versions",
+        ["model_version_id"],
+        ["model_version"],
     )
     op.add_column(
         "transaction_events",
