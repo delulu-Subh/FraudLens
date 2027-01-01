@@ -114,6 +114,7 @@ def _append_event(
     )
     event.event_hash = _event_digest(event)
     session.add(event)
+    session.flush()
     head.event_hash = event.event_hash
     session.flush()
     return event
