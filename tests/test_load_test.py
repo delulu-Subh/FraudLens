@@ -201,3 +201,32 @@ def test_run_load_test_uses_token_provider(monkeypatch):
 
     assert report["successful_requests"] == 3
     assert received == ["Bearer refreshed-oauth-token"] * 3
+
+
+
+def test_load_runner_rejects_cleartext_http_to_non_loopback_hosts():
+    try:
+        run_load_test(
+            base_url="http://loadtest.example",
+            token="do-not-send",
+            template={"schema_version": "issuer-v1"},
+            requests=1,
+            concurrency=1,
+            timeout_seconds=2.0,
+        )
+    except ValueError as exc:
+        assert "loopback" in str(exc)
+    else:
+        raise AssertionError("Expected non-loopback HTTP target to be rejected.")
+
+
+def test_load_runner_allows_loopback_http():
+    report = run_load_test(
+        base_url="http://localhost:5000",
+        token="dev-token",
+        template={"schema_version": "issuer-v1"},
+        requests=1,
+        concurrency=1,
+        timeout_seconds=2.0,
+    )
+    assert report["requests"] == 1
