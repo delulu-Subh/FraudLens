@@ -37,7 +37,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0011_bootstrap_rollback_guards"
+CURRENT_SCHEMA_REVISION = "0012_matured_label_monitoring_history"
 
 
 logger = logging.getLogger(__name__)
@@ -412,6 +412,139 @@ class TransactionLabelEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True
     )
+
+
+class ModelMonitoringRun(Base):
+    """Immutable tenant-scoped snapshot of one scheduled matured-label evaluation."""
+
+    __tablename__ = "model_monitoring_runs"
+    __table_args__ = (
+        Index("ix_monitoring_runs_tenant_environment_time", "tenant_id", "environment", "evaluated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    environment: Mapped[str] = mapped_column(String(20), index=True)
+    champion_model_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("model_versions.model_version"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(40), index=True)
+    evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    report: Mapped[dict] = mapped_column(JSON)
+    report_sha256: Mapped[str] = mapped_column(String(64))
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True
+    )
+
+
+class ModelMonitoringAlert(Base):
+    """Durable alert incident; repeated matching signals update one open incident."""
+
+    __tablename__ = "model_monitoring_alerts"
+    __table_args__ = (
+        Index(
+            "uq_monitoring_alert_active_incident",
+            "tenant_id",
+            "environment",
+            "champion_model_version_id",
+            "alert_code",
+            unique=True,
+            sqlite_where=text("status IN ('OPEN', 'ACKNOWLEDGED')"),
+            postgresql_where=text("status IN ('OPEN', 'ACKNOWLEDGED')"),
+        ),
+        Index("ix_monitoring_alert_tenant_status", "tenant_id", "status", "last_seen_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    environment: Mapped[str] = mapped_column(String(20), index=True)
+    champion_model_version_id: Mapped[str] = mapped_column(
+        ForeignKey("model_versions.model_version"), index=True
+    )
+    alert_code: Mapped[str] = mapped_column(String(80))
+    severity: Mapped[str] = mapped_column(String(12))
+    status: Mapped[str] = mapped_column(String(20), default="OPEN", index=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    occurrence_count: Mapped[int] = mapped_column(Integer, default=1)
+    latest_run_id: Mapped[str] = mapped_column(
+        ForeignKey("model_monitoring_runs.id"), index=True
+    )
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    acknowledged_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    acknowledged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    acknowledgement_rationale: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    resolved_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    resolution_rationale: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+class ModelMonitoringAlertEvent(Base):
+    """Append-only incident lifecycle event for operational audit history."""
+
+    __tablename__ = "model_monitoring_alert_events"
+    __table_args__ = (
+        Index("ix_monitoring_alert_events_tenant_alert", "tenant_id", "alert_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    alert_id: Mapped[int] = mapped_column(
+        ForeignKey("model_monitoring_alerts.id", ondelete="RESTRICT"), index=True
+    )
+    run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("model_monitoring_runs.id"), nullable=True, index=True
+    )
+    action: Mapped[str] = mapped_column(String(20), index=True)
+    actor_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    rationale: Mapped[str] = mapped_column(String(500), default="")
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True
+    )
+
+
+class ModelMonitoringNotification(Base):
+    """Tenant-scoped webhook outbox; delivery is at-least-once with stable idempotency."""
+
+    __tablename__ = "model_monitoring_notifications"
+    __table_args__ = (
+        UniqueConstraint("alert_id", "run_id", name="uq_monitoring_notification_alert_run"),
+        Index("ix_monitoring_notifications_due", "tenant_id", "status", "available_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    alert_id: Mapped[int] = mapped_column(
+        ForeignKey("model_monitoring_alerts.id", ondelete="RESTRICT"), index=True
+    )
+    run_id: Mapped[str] = mapped_column(ForeignKey("model_monitoring_runs.id"), index=True)
+    payload: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(12), default="PENDING", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True
+    )
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 def _json_safe(value: Any) -> Any:
