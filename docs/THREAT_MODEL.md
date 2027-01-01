@@ -79,6 +79,8 @@ Scoring, case/audit creation and outbox insertion commit atomically. Publisher d
 
 A consumer handler executes inside the same PostgreSQL transaction as its receipt. If it raises, both receipt and database-local handler changes roll back and the Redis message remains pending. An external side effect cannot be made exactly-once by this DB transaction; downstream idempotency is mandatory.
 
+The bundled `fraudlens.webhook_handler:create_webhook_event_handler` adapter signs a compact event envelope with HMAC-SHA256 over HTTPS, sends the stable event UUID as `Idempotency-Key`, disables redirects and applies bounded timeouts. The receiver must verify the HMAC, durably deduplicate the key and make its own side effect idempotent; this generic sink does not replace issuer-specific or case-management business logic.
+
 ## Verification evidence
 
 The CI workflow for this branch runs the pytest suite under Python 3.11, 3.12 and 3.13, Ruff, Bandit and pip-audit. A PostgreSQL 16 service job applies migrations as a separate migration identity, tests RLS and privilege boundaries under a restricted runtime identity, performs a custom-format backup/restore and repeats tenant-isolation checks against the restored database.
