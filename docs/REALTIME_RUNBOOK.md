@@ -143,7 +143,7 @@ GRANT USAGE, CREATE ON SCHEMA public TO fraudlens_migrator;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 ```
 
-Run `fraudlens db-upgrade` with FRAUDLENS_MIGRATION_DATABASE_URL set to the migrator URL. FRAUDLENS_DATABASE_URL must target the same PostgreSQL host, port and database, but use the distinct runtime username. Both URLs must use sslmode=verify-full and the trusted sslrootcert. After migration, grant the runtime role the DML and sequence privileges required by the application:
+Run `fraudlens db-upgrade` in a one-shot deployment/migration job with FRAUDLENS_MIGRATION_DATABASE_URL set to the migrator URL and FRAUDLENS_DATABASE_URL set to the runtime URL. Both URLs must target the same PostgreSQL host, port and database, use distinct login roles, and use sslmode=verify-full with the trusted sslrootcert. **Do not inject FRAUDLENS_MIGRATION_DATABASE_URL into the long-running web service or worker environment.** The web service receives only FRAUDLENS_DATABASE_URL and the migration revision is checked at startup. After migration, grant the runtime role the DML and sequence privileges required by the application:
 
 ```sql
 GRANT USAGE ON SCHEMA public TO fraudlens_runtime;
