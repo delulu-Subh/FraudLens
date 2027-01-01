@@ -1,7 +1,7 @@
 name: CI and security gates
 
 concurrency:
-  group: fraudlens-ci-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  group: fraudlens-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 on:
