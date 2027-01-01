@@ -83,7 +83,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [ ] Tenant-specific model routing.
 - [x] Append-only adjudicated label revisions and delayed-label cohort evaluation.
 - [x] Read-only matured-label drift monitoring across eight non-overlapping UTC cohorts, with a three-cohort baseline, latest-label revisions, sample sufficiency checks, advisory AP/Brier/prevalence/coverage alerts, and tenant-scoped API/CLI access.
-- [x] Durable SHA-256 monitoring-run snapshots, deduplicated alert incidents, append-only lifecycle events, and four-eyes-independent operator acknowledgement/resolution records.
+- [x] Durable SHA-256 monitoring-run snapshots, deduplicated alert incidents, append-only lifecycle events, and audited platform-operator acknowledgement/resolution records.
 - [x] Scheduled all-active-tenant monitoring runner and opt-in HMAC-signed HTTPS webhook outbox with lease claims, bounded retries and dead-letter state.
 - [ ] Configure and exercise the production cron service, external receiver, idempotency store and on-call response.
 - [ ] Broader feedback governance and governed retraining from adjudicated outcomes.
