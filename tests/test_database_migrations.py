@@ -83,6 +83,9 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
     engine = create_engine(database_url)
     try:
         assert "consumed_event_receipts" in set(inspect(engine).get_table_names())
+        assert "ix_outbox_tenant_status_available" not in {
+            item["name"] for item in inspect(engine).get_indexes("outbox_events")
+        }
         receipt_constraints = {
             item["name"]
             for item in inspect(engine).get_unique_constraints("consumed_event_receipts")
@@ -108,6 +111,9 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
         }.issubset(event_columns)
         assert "uq_transaction_source_record" in {
             item["name"] for item in inspect(engine).get_indexes("transaction_events")
+        }
+        assert "ix_outbox_tenant_status_available" in {
+            item["name"] for item in inspect(engine).get_indexes("outbox_events")
         }
         assert {
             "alembic_version",
