@@ -390,3 +390,64 @@ def test_operations_summary_is_admin_only_and_reports_tenant_queue(tmp_path: Pat
     assert summary["outbox"]["backlog"] == 1
     assert summary["outbox"]["limit"] == 10_000
     assert summary["consumer_receipts"] == 0
+
+
+
+def test_broker_metrics_reports_stream_groups_and_closes_connection(monkeypatch):
+    from fraudlens.web import app as web_module
+
+    class FakeRedis:
+        closed = False
+
+        def ping(self):
+            return True
+
+        def exists(self, key):
+            return key == "fraudlens:events"
+
+        def xinfo_groups(self, _stream):
+            return [
+                {
+                    "name": "fraudlens-workers",
+                    "consumers": 2,
+                    "pending": 3,
+                    "last-delivered-id": "1700000000000-0",
+                }
+            ]
+
+        def xlen(self, stream):
+            return {
+                "fraudlens:events": 42,
+                "fraudlens:events:dead": 2,
+                "fraudlens:events:consumer-dead": 1,
+            }[stream]
+
+        def close(self):
+            self.closed = True
+
+    fake = FakeRedis()
+    class FakeRedisFactory:
+        @staticmethod
+        def from_url(url, **kwargs):
+            assert url == "rediss://broker.example:6379/1"
+            assert kwargs["decode_responses"] is True
+            assert kwargs["socket_timeout"] == 2.0
+            return fake
+
+    import redis
+    monkeypatch.setattr(redis, "Redis", FakeRedisFactory)
+
+    result = web_module._broker_metrics("rediss://broker.example:6379/1")
+    assert result["status"] == "connected"
+    assert result["stream_length"] == 42
+    assert result["publisher_dead_letter_length"] == 2
+    assert result["consumer_dead_letter_length"] == 1
+    assert result["pending_messages"] == 3
+    assert result["consumer_groups"][0]["name"] == "fraudlens-workers"
+    assert fake.closed is True
+
+
+def test_broker_metrics_does_not_expose_connection_details():
+    from fraudlens.web.app import _broker_metrics
+
+    assert _broker_metrics(None) == {"status": "not_configured"}
