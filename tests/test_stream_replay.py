@@ -171,7 +171,7 @@ def test_replay_rejects_invalid_or_missing_dlq_payload_without_publishing():
                                 "tenant_id": "1",
                                 "event_type": "transaction.scored",
                                 "payload": "{}",
-                                "created_at": created_at,
+                                "created_at": datetime.now(UTC).isoformat(),
                             }
                         ),
                     },
@@ -237,7 +237,7 @@ def test_publisher_replay_requires_matching_dead_outbox_row():
                         "tenant_id": str(tenant_id),
                         "event_type": event_type,
                         "payload": json.dumps(payload, sort_keys=True, separators=(",", ":")),
-                        "created_at": datetime.now(UTC).isoformat(),
+                        "created_at": created_at,
                     },
                 )
             ]
