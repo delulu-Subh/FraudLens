@@ -7,18 +7,20 @@ interpretable.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import math
 import os
 import statistics
+import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlparse
+from typing import Any, Callable
+from urllib.parse import urlencode, urlparse
 from uuid import uuid4
 
 
@@ -76,12 +78,121 @@ def percentile(values: list[float], quantile: float) -> float | None:
     return ordered[index]
 
 
+class ClientCredentialsTokenProvider:
+    """Thread-safe OAuth2 client_credentials token cache for staging load tests."""
+
+    def __init__(
+        self,
+        *,
+        token_url: str,
+        client_id: str,
+        client_secret: str,
+        timeout_seconds: float,
+    ):
+        parsed = urlparse(token_url)
+        host = parsed.hostname or ""
+        is_loopback = host in {"localhost", "127.0.0.1", "::1"}
+        if parsed.scheme != "https" and not (parsed.scheme == "http" and is_loopback):
+            raise ValueError("Producer client credentials may only be exchanged over HTTPS.")
+        if (
+            not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("OAuth token URL must be an absolute URL without embedded credentials.")
+        if not client_id or not client_secret:
+            raise ValueError("Producer client ID and secret are required.")
+        if timeout_seconds <= 0:
+            raise ValueError("OAuth token timeout must be positive.")
+        self.token_url = token_url
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.timeout_seconds = timeout_seconds
+        self._lock = threading.Lock()
+        self._access_token: str | None = None
+        self._expires_at = 0.0
+
+    def __call__(self) -> str:
+        with self._lock:
+            if (
+                self._access_token is not None
+                and time.monotonic() < self._expires_at - 45
+            ):
+                return self._access_token
+            self._refresh()
+            if self._access_token is None:
+                raise RuntimeError("OAuth token exchange returned no access token.")
+            return self._access_token
+
+    def _refresh(self) -> None:
+        parsed = urlparse(self.token_url)
+        connection_type = HTTPSConnection if parsed.scheme == "https" else HTTPConnection
+        connection = None
+        credential = base64.b64encode(
+            f"{self.client_id}:{self.client_secret}".encode("utf-8")
+        ).decode("ascii")
+        body = urlencode(
+            {
+                "grant_type": "client_credentials",
+                "scope": "transactions:write",
+            }
+        ).encode("ascii")
+        try:
+            connection = connection_type(
+                parsed.hostname,
+                parsed.port,
+                timeout=self.timeout_seconds,
+            )
+            path = parsed.path or "/"
+            connection.request(
+                "POST",
+                path,
+                body=body,
+                headers={
+                    "Authorization": f"Basic {credential}",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                    "Cache-Control": "no-store",
+                },
+            )
+            response = connection.getresponse()
+            response_body = response.read(65_537)
+            if response.status != 200 or len(response_body) > 65_536:
+                raise RuntimeError("OAuth token exchange failed.")
+            payload = json.loads(response_body)
+            if not isinstance(payload, dict):
+                raise RuntimeError("OAuth token response is invalid.")
+            access_token = payload.get("access_token")
+            expires_in = payload.get("expires_in")
+            token_type = payload.get("token_type")
+            scope = str(payload.get("scope", "")).split()
+            if (
+                not isinstance(access_token, str)
+                or not access_token
+                or token_type != "Bearer"
+                or not isinstance(expires_in, int)
+                or not 60 <= expires_in <= 3600
+                or "transactions:write" not in scope
+            ):
+                raise RuntimeError("OAuth token response does not match the producer contract.")
+            self._access_token = access_token
+            self._expires_at = time.monotonic() + expires_in
+        except (HTTPException, OSError, TimeoutError, ValueError, TypeError) as exc:
+            raise RuntimeError("OAuth token exchange could not be completed.") from exc
+        finally:
+            if connection is not None:
+                connection.close()
+
+
 def _post_one(
     endpoint: str,
-    token: str,
+    token: str | None,
     template: dict[str, Any],
     include_development_features: bool,
     timeout_seconds: float,
+    token_provider: Callable[[], str] | None = None,
 ) -> dict[str, Any]:
     payload = build_event_payload(
         template,
@@ -101,12 +212,15 @@ def _post_one(
         request_path = parsed.path or "/"
         if parsed.query:
             request_path = f"{request_path}?{parsed.query}"
+        access_token = token_provider() if token_provider is not None else token
+        if not access_token:
+            raise ValueError("A producer access token is required.")
         connection.request(
             "POST",
             request_path,
             body=body,
             headers={
-                "Authorization": f"Bearer {token}",
+                "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             },
@@ -114,7 +228,7 @@ def _post_one(
         response = connection.getresponse()
         response.read()
         status = response.status
-    except (HTTPException, OSError, TimeoutError, ValueError) as exc:
+    except (HTTPException, OSError, TimeoutError, ValueError, RuntimeError) as exc:
         error_type = type(exc).__name__
     finally:
         if connection is not None:
@@ -131,15 +245,18 @@ def _post_one(
 def run_load_test(
     *,
     base_url: str,
-    token: str,
+    token: str | None,
     template: dict[str, Any],
     requests: int,
     concurrency: int,
     timeout_seconds: float,
     include_development_features: bool = False,
+    token_provider: Callable[[], str] | None = None,
 ) -> dict[str, Any]:
     if requests < 1 or concurrency < 1:
         raise ValueError("requests and concurrency must be positive integers.")
+    if not token and token_provider is None:
+        raise ValueError("A static producer access token or OAuth token provider is required.")
     endpoint = f"{base_url.rstrip('/')}/api/transactions"
     started = time.perf_counter()
     results: list[dict[str, Any]] = []
@@ -158,6 +275,7 @@ def run_load_test(
                     template,
                     include_development_features,
                     timeout_seconds,
+                    token_provider,
                 )
                 for _ in range(batch_count)
             ]
@@ -222,18 +340,45 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = build_parser().parse_args()
     parsed = urlparse(args.base_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise SystemExit("--base-url must be an absolute HTTP(S) URL.")
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise SystemExit("--base-url must be an absolute HTTP(S) URL without credentials, query or fragment.")
     if args.timeout <= 0:
         raise SystemExit("--timeout must be positive.")
-    token = os.getenv("FRAUDLENS_PRODUCER_TOKEN")
-    if not token:
-        raise SystemExit("Set FRAUDLENS_PRODUCER_TOKEN in the load-test process environment.")
+    client_id = os.getenv("FRAUDLENS_PRODUCER_CLIENT_ID")
+    client_secret = os.getenv("FRAUDLENS_PRODUCER_CLIENT_SECRET")
+    token_provider = None
+    token = os.getenv("FRAUDLENS_PRODUCER_ACCESS_TOKEN") or os.getenv("FRAUDLENS_PRODUCER_TOKEN")
+    if bool(client_id) != bool(client_secret):
+        raise SystemExit("Set both FRAUDLENS_PRODUCER_CLIENT_ID and FRAUDLENS_PRODUCER_CLIENT_SECRET.")
+    if client_id and client_secret:
+        try:
+            token_provider = ClientCredentialsTokenProvider(
+                token_url=f"{args.base_url.rstrip('/')}/oauth/token",
+                client_id=client_id,
+                client_secret=client_secret,
+                timeout_seconds=args.timeout,
+            )
+            token = None
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+    if not token and token_provider is None:
+        raise SystemExit(
+            "Set FRAUDLENS_PRODUCER_ACCESS_TOKEN, FRAUDLENS_PRODUCER_TOKEN (local dev), "
+            "or producer client ID and secret."
+        )
     try:
         template = load_payload_template(args.payload)
         report = run_load_test(
             base_url=args.base_url,
             token=token,
+            token_provider=token_provider,
             template=template,
             requests=args.requests,
             concurrency=args.concurrency,
