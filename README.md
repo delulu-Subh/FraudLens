@@ -278,8 +278,10 @@ For the PCA benchmark, component-level SHAP values are not business narratives. 
 
 ```powershell
 pytest
-ruff check src tests
+ruff check src tests scripts
 ```
+
+For a reproducible synthetic transaction-ingestion throughput and p50/p95/p99 latency test, see [docs/LOAD_TESTING.md](docs/LOAD_TESTING.md). The harness uses a dedicated producer token and writes a JSON report; it does not create a production SLO or replace independent performance testing.
 
 ## 12. Repository map
 
