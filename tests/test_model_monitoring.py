@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from fraudlens.model_monitoring import evaluate_delayed_label_performance
 from fraudlens.model_registry import (
+    ModelRegistryConflictError,
     approve_model_version,
     deploy_approved_model,
     start_model_shadow,
@@ -304,24 +305,28 @@ def test_delayed_label_report_uses_latest_revision_and_same_event_pairs(tmp_path
         assert [item.label_code for item in corrected] == ["FALSE_POSITIVE", "CONFIRMED_FRAUD"]
 
 
-def test_promotion_automatically_ends_shadow_assignment(tmp_path):
-    sessions, ids, _champion, challenger = _make_database(tmp_path)
-    with sessions() as session:
-        assignment = session.get(ModelShadowAssignment, ("testing", challenger))
-        assert assignment is not None and assignment.active
-
-    deploy_approved_model(
-        sessions,
-        challenger,
-        environment="testing",
-        actor_user_id=ids["admin"],
-        rationale="Promote the approved challenger after human review of matured label metrics.",
-    )
+def test_promotion_requires_immutable_shadow_evidence(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
     with sessions() as session:
         assignment = session.get(ModelShadowAssignment, ("testing", challenger))
         deployment = session.get(ModelDeployment, "testing")
-        assert assignment is not None and not assignment.active
-        assert deployment.active_model_version_id == challenger
+        assert assignment is not None and assignment.active
+        assert deployment.active_model_version_id == champion
+
+    with pytest.raises(ModelRegistryConflictError, match="shadow-evaluation record"):
+        deploy_approved_model(
+            sessions,
+            challenger,
+            environment="testing",
+            actor_user_id=ids["admin"],
+            rationale="A challenger without an immutable shadow-evaluation record must not promote.",
+        )
+
+    with sessions() as session:
+        assignment = session.get(ModelShadowAssignment, ("testing", challenger))
+        deployment = session.get(ModelDeployment, "testing")
+        assert assignment is not None and assignment.active
+        assert deployment.active_model_version_id == champion
 
 
 
