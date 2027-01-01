@@ -141,7 +141,28 @@ The issuer contract is application-defined. A bank/processor must explicitly imp
 - GET /api/realtime/summary — signed-in user's tenant summary.
 - GET /api/realtime/events?after=0&limit=50 — signed-in user's tenant event feed.
 - GET /api/stream — signed-in user's tenant SSE stream in development/testing; production returns `503 STREAM_TRANSPORT_DISABLED` and the dashboard polls the tenant event feed every five seconds.
+- GET /api/models/monitoring/delayed-label-drift — platform-model-governance-only, tenant-scoped matured-label monitoring over complete, non-overlapping UTC cohorts; accepts bounded cohort_count, cohort_days and maturation_hours query parameters.
 - GET /api/ops/summary — security-admin-only tenant outbox health plus shared-broker health. It reports pending/processing/dead outbox rows, oldest unpublished age, backlog limit, tenant consumer-receipt count, Redis stream/DLQ lengths, consumer-group pending counts, and a bounded sample of messages pending for at least five minutes. The `alerts` array can include `OUTBOX_BACKPRESSURE`, `OUTBOX_DEAD_LETTERS_PRESENT`, `BROKER_UNAVAILABLE`, `PUBLISHER_DLQ_NOT_EMPTY`, `CONSUMER_DLQ_NOT_EMPTY`, `CONSUMER_PENDING_AGE_UNAVAILABLE`, and `CONSUMER_MESSAGES_STALLED`. Pending-age sampling is capped at 100 entries per consumer group. Broker metrics are explicitly global to the shared Redis instance; they are not tenant-attributed.
+
+
+## Matured-label monitoring
+
+Review the current champion's delayed-label trend with the platform model-governance API:
+
+\`\`\`text
+GET /api/models/monitoring/delayed-label-drift
+GET /api/models/monitoring/delayed-label-drift?cohort_count=8&cohort_days=7&maturation_hours=24
+\`\`\`
+
+The report uses eight complete, non-overlapping seven-day UTC cohorts by default. The newest cohort must be fully beyond the 24-hour maturation period and is compared with the previous three cohorts. It uses the latest adjudication revision and requires at least 100 scored labelled events, 10 positives and 10 negatives per cohort. It emits advisory AP-degradation, calibrated Brier-degradation, prevalence-shift, label-coverage and score-coverage signals. The report returns insufficient-evidence status when the baseline or newest cohort is too small; it suppresses metric comparisons when the 20,000-event safety cap is reached.
+
+A trusted scheduled job can write an aggregate JSON report:
+
+\`\`\`powershell
+fraudlens monitor-label-drift --tenant-id 1 --cohort-count 8 --cohort-days 7 --maturation-hours 24 --output reports/matured_label_drift.json
+\`\`\`
+
+Run this command only from a trusted operator environment using the restricted application database identity. Supply a fixed tenant ID from deployment configuration; do not accept it from an untrusted caller. Schedule recurring execution and route alert codes through the deployment's monitoring/on-call system. FraudLens does not currently send external notifications. The report is advisory: it cannot change cases, labels, thresholds, model assignments or deployments. Alert thresholds are initial heuristics and require model-risk validation before operational use.
 
 Each producer has an independent OAuth client credential. The public ID and one-time client secret are stored/issued separately; only the SHA-256 secret digest is persisted. The request cannot choose its tenant. Transaction references are namespaced by tenant and producer. A repeated event ID from the same producer returns HTTP 409; the same external ID from another producer is a separate event. Producer rate limits use the authenticated producer ID.
 
