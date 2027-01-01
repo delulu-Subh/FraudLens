@@ -8,7 +8,7 @@ import math
 import os
 import shutil
 import tempfile
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 
 from sqlalchemy import func, select
@@ -170,6 +170,284 @@ def _model_metrics(bundle: dict) -> dict:
                     selected[key] = float(value)
         output[str(name)[:80]] = selected
     return output
+
+
+
+PROMOTION_EVIDENCE_TTL = timedelta(days=14)
+PROMOTION_MINIMUM_LABELS = 500
+PROMOTION_MINIMUM_CLASS_COUNT = 25
+PROMOTION_MINIMUM_PAIRED_COVERAGE = 0.95
+PROMOTION_MINIMUM_AP_DELTA = -0.01
+PROMOTION_MAXIMUM_BRIER_DELTA = 0.005
+
+
+def _evidence_payload(event: ModelGovernanceEvent) -> dict | None:
+    if event.action != "EVIDENCE_RECORDED":
+        return None
+    try:
+        payload = json.loads(event.rationale)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _evidence_is_eligible(
+    event: ModelGovernanceEvent,
+    *,
+    model_version: str,
+    champion_version: str,
+    environment: str,
+    promoter_user_id: int,
+    now: datetime,
+) -> bool:
+    payload = _evidence_payload(event)
+    if (
+        payload is None
+        or event.model_version_id != model_version
+        or event.previous_model_version_id != champion_version
+        or event.environment != environment
+        or event.actor_user_id == promoter_user_id
+        or payload.get("gate") != "ELIGIBLE_FOR_HUMAN_REVIEW"
+        or payload.get("calibrated") is not True
+    ):
+        return False
+    try:
+        evaluated_at = datetime.fromisoformat(payload["evaluated_at"])
+        expires_at = datetime.fromisoformat(payload["expires_at"])
+        labeled = int(payload["labeled_count"])
+        positives = int(payload["positive_count"])
+        negatives = int(payload["negative_count"])
+        coverage = float(payload["paired_coverage"])
+        ap_delta = float(payload["average_precision_delta"])
+        brier_delta = float(payload["brier_score_delta"])
+        cohort_hash = payload["cohort_sha256"]
+        report_hash = payload["report_sha256"]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+    if evaluated_at.tzinfo is None:
+        evaluated_at = evaluated_at.replace(tzinfo=UTC)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    event_created = event.created_at
+    if event_created.tzinfo is None:
+        event_created = event_created.replace(tzinfo=UTC)
+    return (
+        now - PROMOTION_EVIDENCE_TTL <= evaluated_at <= now + timedelta(minutes=1)
+        and evaluated_at <= expires_at <= evaluated_at + PROMOTION_EVIDENCE_TTL
+        and expires_at > now
+        and event_created >= now - PROMOTION_EVIDENCE_TTL
+        and labeled >= PROMOTION_MINIMUM_LABELS
+        and positives >= PROMOTION_MINIMUM_CLASS_COUNT
+        and negatives >= PROMOTION_MINIMUM_CLASS_COUNT
+        and math.isfinite(coverage)
+        and coverage >= PROMOTION_MINIMUM_PAIRED_COVERAGE
+        and math.isfinite(ap_delta)
+        and ap_delta >= PROMOTION_MINIMUM_AP_DELTA
+        and math.isfinite(brier_delta)
+        and brier_delta <= PROMOTION_MAXIMUM_BRIER_DELTA
+        and isinstance(cohort_hash, str)
+        and len(cohort_hash) == 64
+        and isinstance(report_hash, str)
+        and len(report_hash) == 64
+    )
+
+
+def _require_bootstrap_metrics(row: ModelVersion) -> None:
+    metrics = (row.test_metrics or {}).get(row.champion_model, {})
+    if not isinstance(metrics, dict):
+        raise ModelRegistryConflictError(
+            "The initial champion requires signed held-out AP, ROC-AUC, Brier and log-loss metrics."
+        )
+    try:
+        average_precision = float(metrics["average_precision"])
+        roc_auc = float(metrics["roc_auc"])
+        brier_score = float(metrics["brier_score"])
+        log_loss = float(metrics["log_loss"])
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ModelRegistryConflictError(
+            "The initial champion requires signed held-out AP, ROC-AUC, Brier and log-loss metrics."
+        ) from exc
+    if (
+        not all(math.isfinite(value) for value in (average_precision, roc_auc, brier_score, log_loss))
+        or not 0.0 <= average_precision <= 1.0
+        or not 0.0 <= roc_auc <= 1.0
+        or not 0.0 <= brier_score <= 1.0
+        or log_loss < 0.0
+    ):
+        raise ModelRegistryConflictError("The initial champion's signed held-out metrics are invalid.")
+
+
+def record_model_promotion_evidence(
+    session_factory,
+    model_version: str,
+    *,
+    environment: str,
+    actor_user_id: int,
+    rationale: str,
+    window_days: int = 90,
+    maturation_hours: int = 24,
+) -> dict:
+    """Persist a server-computed, tenant-scoped shadow evaluation in the hash-chained audit log."""
+    clean_reason = _reason(rationale)
+    if environment not in ALLOWED_ENVIRONMENTS:
+        raise ModelRegistryError("Unsupported deployment environment.")
+    if not 1 <= window_days <= 365 or not 0 <= maturation_hours <= 720:
+        raise ModelRegistryError("Invalid delayed-label evaluation window.")
+
+    with session_factory() as session:
+        actor = _actor(session, actor_user_id, {"platform_ml_engineer"})
+        version = session.get(ModelVersion, model_version)
+        deployment = session.get(ModelDeployment, environment)
+        assignment = session.get(ModelShadowAssignment, (environment, model_version))
+        if version is None:
+            raise ModelRegistryNotFoundError("Model version was not found.")
+        if version.status != "APPROVED":
+            raise ModelRegistryConflictError("Only approved model versions can produce promotion evidence.")
+        if deployment is None or not deployment.active_model_version_id:
+            raise ModelRegistryConflictError("A deployed champion is required before shadow evidence can be recorded.")
+        champion_version = deployment.active_model_version_id
+        if champion_version == model_version:
+            raise ModelRegistryConflictError("The active champion cannot be evaluated as its own challenger.")
+        if assignment is None or not assignment.active:
+            raise ModelRegistryConflictError("The candidate must be actively shadow assigned before evaluation.")
+        if not verify_model_governance_chain(session_factory)["valid"]:
+            raise ModelRegistryConflictError("The model governance event chain is invalid; evidence capture is blocked.")
+        tenant_id = actor.tenant_id
+
+    from fraudlens.model_monitoring import evaluate_delayed_label_performance
+
+    report = evaluate_delayed_label_performance(
+        session_factory,
+        tenant_id=tenant_id,
+        environment=environment,
+        window_days=window_days,
+        maturation_hours=maturation_hours,
+        minimum_labeled_events=PROMOTION_MINIMUM_LABELS,
+    )
+    if report.get("status") != "OK" or report.get("cohort_truncated"):
+        raise ModelRegistryConflictError("A complete matured-label evaluation cohort is required for promotion evidence.")
+    if report.get("champion", {}).get("model_version") != champion_version:
+        raise ModelRegistryConflictError("The active champion changed during evaluation; rerun the comparison.")
+    challenger = next(
+        (item for item in report.get("challengers", []) if item.get("model_version") == model_version),
+        None,
+    )
+    comparison = (challenger or {}).get("pairwise_comparison") or {}
+    candidate_metrics = comparison.get("challenger") or {}
+    champion_metrics = comparison.get("champion") or {}
+    if (
+        challenger is None
+        or challenger.get("promotion_gate") != "ELIGIBLE_FOR_HUMAN_REVIEW"
+        or not candidate_metrics.get("calibration_metrics_available")
+        or not champion_metrics.get("calibration_metrics_available")
+    ):
+        gate = challenger.get("promotion_gate", "NO_MATCHING_SHADOW_MODEL") if challenger else "NO_MATCHING_SHADOW_MODEL"
+        raise ModelRegistryConflictError(
+            f"Promotion evidence was not recorded because the evaluation gate is {gate}. "
+            "Inspect GET /api/models/evaluation for the cohort diagnostics."
+        )
+
+    try:
+        labeled = int(candidate_metrics["labeled_count"])
+        positives = int(candidate_metrics["positive_count"])
+        negatives = int(candidate_metrics["negative_count"])
+        coverage = float(comparison["paired_coverage"])
+        ap_delta = float(comparison["average_precision_delta"])
+        brier_delta = float(comparison["brier_score_delta"])
+        cohort_hash = str(comparison["cohort_sha256"])
+        evaluated_at = datetime.fromisoformat(report["evaluated_at"])
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ModelRegistryConflictError("The evaluation report is missing required promotion evidence.") from exc
+    if evaluated_at.tzinfo is None:
+        evaluated_at = evaluated_at.replace(tzinfo=UTC)
+    now = datetime.now(UTC)
+    expires_at = evaluated_at + PROMOTION_EVIDENCE_TTL
+    if (
+        labeled < PROMOTION_MINIMUM_LABELS
+        or positives < PROMOTION_MINIMUM_CLASS_COUNT
+        or negatives < PROMOTION_MINIMUM_CLASS_COUNT
+        or coverage < PROMOTION_MINIMUM_PAIRED_COVERAGE
+        or ap_delta < PROMOTION_MINIMUM_AP_DELTA
+        or brier_delta > PROMOTION_MAXIMUM_BRIER_DELTA
+        or not math.isfinite(coverage)
+        or not math.isfinite(ap_delta)
+        or not math.isfinite(brier_delta)
+        or len(cohort_hash) != 64
+        or evaluated_at > now + timedelta(minutes=1)
+        or expires_at <= now
+    ):
+        raise ModelRegistryConflictError("The current shadow evaluation does not satisfy the immutable promotion policy.")
+
+    report_bytes = json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    payload = {
+        "gate": "ELIGIBLE_FOR_HUMAN_REVIEW",
+        "cohort_sha256": cohort_hash,
+        "report_sha256": hashlib.sha256(report_bytes).hexdigest(),
+        "labeled_count": labeled,
+        "positive_count": positives,
+        "negative_count": negatives,
+        "paired_coverage": round(coverage, 8),
+        "average_precision_delta": round(ap_delta, 8),
+        "brier_score_delta": round(brier_delta, 8),
+        "calibrated": True,
+        "evaluated_at": evaluated_at.isoformat(),
+        "expires_at": expires_at.isoformat(),
+        "window_days": window_days,
+        "maturation_hours": maturation_hours,
+    }
+    evidence_text = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    if len(evidence_text) > 500:
+        raise ModelRegistryError("The promotion evidence snapshot exceeds the governance record size limit.")
+
+    with session_factory() as session:
+        actor = _actor(session, actor_user_id, {"platform_ml_engineer"})
+        deployment = session.get(ModelDeployment, environment, with_for_update=True)
+        assignment = session.get(ModelShadowAssignment, (environment, model_version), with_for_update=True)
+        if (
+            deployment is None
+            or deployment.active_model_version_id != champion_version
+            or assignment is None
+            or not assignment.active
+        ):
+            raise ModelRegistryConflictError("Champion or shadow assignment changed during evaluation; evidence was discarded.")
+        if not verify_model_governance_chain(session_factory)["valid"]:
+            raise ModelRegistryConflictError("The model governance event chain is invalid; evidence capture is blocked.")
+        prior_events = session.scalars(
+            select(ModelGovernanceEvent).where(
+                ModelGovernanceEvent.action == "EVIDENCE_RECORDED",
+                ModelGovernanceEvent.model_version_id == model_version,
+                ModelGovernanceEvent.environment == environment,
+                ModelGovernanceEvent.previous_model_version_id == champion_version,
+            )
+        ).all()
+        if any((_evidence_payload(item) or {}).get("cohort_sha256") == cohort_hash for item in prior_events):
+            raise ModelRegistryConflictError("This exact shadow evaluation cohort has already been recorded.")
+        event = _append_event(
+            session,
+            action="EVIDENCE_RECORDED",
+            model_version_id=model_version,
+            actor_user_id=actor.id,
+            rationale=evidence_text,
+            environment=environment,
+            previous_model_version_id=champion_version,
+        )
+        session.commit()
+    return {
+        "evidence_event_id": event.id,
+        "environment": environment,
+        "model_version": model_version,
+        "champion_model_version": champion_version,
+        "gate": payload["gate"],
+        "cohort_sha256": cohort_hash,
+        "report_sha256": payload["report_sha256"],
+        "labeled_count": labeled,
+        "positive_count": positives,
+        "negative_count": negatives,
+        "paired_coverage": coverage,
+        "average_precision_delta": ap_delta,
+        "brier_score_delta": brier_delta,
+        "expires_at": expires_at.isoformat(),
+    }
 
 
 def register_signed_model_bundle(
@@ -368,11 +646,61 @@ def deploy_approved_model(
         previous = deployment.active_model_version_id if deployment is not None else None
         if previous == model_version:
             raise ModelRegistryConflictError("This model version is already active in the target environment.")
+
+        governance_action = action
+        governance_rationale = clean_reason
+        evidence_event_id = None
+        if action == "PROMOTE" and previous is None:
+            _require_bootstrap_metrics(row)
+            governance_action = "BOOTSTRAP"
+        elif action == "PROMOTE":
+            shadow_assignment = session.get(
+                ModelShadowAssignment,
+                (environment, model_version),
+                with_for_update=True,
+            )
+            if shadow_assignment is None or not shadow_assignment.active:
+                raise ModelRegistryConflictError("A candidate must complete an active shadow evaluation before promotion.")
+            evidence_events = session.scalars(
+                select(ModelGovernanceEvent)
+                .where(
+                    ModelGovernanceEvent.action == "EVIDENCE_RECORDED",
+                    ModelGovernanceEvent.model_version_id == model_version,
+                    ModelGovernanceEvent.environment == environment,
+                    ModelGovernanceEvent.previous_model_version_id == previous,
+                )
+                .order_by(ModelGovernanceEvent.id.desc())
+                .limit(50)
+            ).all()
+            now = datetime.now(UTC)
+            evidence_event = next(
+                (
+                    item for item in evidence_events
+                    if _evidence_is_eligible(
+                        item,
+                        model_version=model_version,
+                        champion_version=previous,
+                        environment=environment,
+                        promoter_user_id=actor.id,
+                        now=now,
+                    )
+                ),
+                None,
+            )
+            if evidence_event is None:
+                raise ModelRegistryConflictError(
+                    "Promotion requires an unexpired, eligible shadow-evaluation record created by a different platform ML engineer."
+                )
+            evidence_event_id = evidence_event.id
+            governance_rationale = f"[evidence:{evidence_event_id}] {clean_reason}"
+            if len(governance_rationale) > 500:
+                raise ModelRegistryError("The promotion rationale must be 450 characters or fewer.")
+
         if action == "ROLLBACK":
             previously_deployed = session.scalar(
                 select(ModelGovernanceEvent.id).where(
                     ModelGovernanceEvent.new_model_version_id == model_version,
-                    ModelGovernanceEvent.action.in_(("PROMOTE", "ROLLBACK")),
+                    ModelGovernanceEvent.action.in_(("BOOTSTRAP", "PROMOTE", "ROLLBACK")),
                 ).limit(1)
             )
             if previously_deployed is None:
@@ -401,10 +729,10 @@ def deploy_approved_model(
             session.flush()
         _append_event(
             session,
-            action=action,
+            action=governance_action,
             model_version_id=model_version,
             actor_user_id=actor.id,
-            rationale=clean_reason,
+            rationale=governance_rationale,
             environment=environment,
             previous_model_version_id=previous,
             new_model_version_id=model_version,
@@ -413,7 +741,10 @@ def deploy_approved_model(
         deployment.updated_by_user_id = actor.id
         deployment.updated_at = datetime.now(UTC)
         session.commit()
-    return get_active_model_deployment(session_factory, environment)
+    result = get_active_model_deployment(session_factory, environment)
+    result["governance_action"] = governance_action
+    result["promotion_evidence_event_id"] = evidence_event_id
+    return result
 
 
 def get_active_model_artifact(session_factory, environment: str) -> dict | None:
@@ -520,7 +851,19 @@ def list_governance_events(session_factory, *, limit: int = 100) -> list[dict]:
                 "environment": event.environment,
                 "previous_model_version": event.previous_model_version_id,
                 "new_model_version": event.new_model_version_id,
-                "rationale": event.rationale,
+                "rationale": (
+                    "Promotion eligibility evidence snapshot recorded."
+                    if event.action == "EVIDENCE_RECORDED"
+                    else event.rationale.split("] ", 1)[1]
+                    if event.action == "PROMOTE" and event.rationale.startswith("[evidence:") and "] " in event.rationale
+                    else event.rationale
+                ),
+                "promotion_evidence": _evidence_payload(event) if event.action == "EVIDENCE_RECORDED" else None,
+                "promotion_evidence_event_id": (
+                    int(event.rationale[10:event.rationale.index("]")])
+                    if event.action == "PROMOTE" and event.rationale.startswith("[evidence:") and "] " in event.rationale
+                    else None
+                ),
                 "created_at": event.created_at.isoformat(),
                 "previous_hash": event.previous_hash,
                 "event_hash": event.event_hash,
