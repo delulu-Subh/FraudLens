@@ -347,29 +347,29 @@ def record_realtime_transaction(
         scenario=scenario[:80] if scenario else None,
         payload=payload,
     )
-    case = None
-    if risk_tier in {"HIGH", "MEDIUM"}:
-        case = Case(
-            transaction_ref=transaction_ref,
-            model_name=str(scored_row["model_name"]),
-            model_score=float(scored_row["model_score"]),
-            risk_percentile=float(scored_row["risk_percentile"]),
-            risk_tier=risk_tier,
-            amount=_safe_amount(payload),
-            payload=payload,
-        )
-        session.add(case)
-        session.flush()
-        append_audit_event(
-            session,
-            case_id=case.id,
-            actor="service:scoring-api",
-            action="CASE_CREATED",
-            details="Automatically queued by authenticated transaction scoring.",
-        )
-        event_record.case_id = case.id
-    session.add(event_record)
     try:
+        case = None
+        if risk_tier in {"HIGH", "MEDIUM"}:
+            case = Case(
+                transaction_ref=transaction_ref,
+                model_name=str(scored_row["model_name"]),
+                model_score=float(scored_row["model_score"]),
+                risk_percentile=float(scored_row["risk_percentile"]),
+                risk_tier=risk_tier,
+                amount=_safe_amount(payload),
+                payload=payload,
+            )
+            session.add(case)
+            session.flush()
+            append_audit_event(
+                session,
+                case_id=case.id,
+                actor="service:scoring-api",
+                action="CASE_CREATED",
+                details="Automatically queued by authenticated transaction scoring.",
+            )
+            event_record.case_id = case.id
+        session.add(event_record)
         session.commit()
     except IntegrityError as exc:
         session.rollback()

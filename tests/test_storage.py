@@ -90,3 +90,22 @@ def test_realtime_event_rejects_duplicate_reference():
         record_realtime_transaction(session, transaction_ref="same-ref", scored_row=scored)
         with pytest.raises(DuplicateTransactionError, match="already exists"):
             record_realtime_transaction(session, transaction_ref="same-ref", scored_row=scored)
+
+
+def test_duplicate_flagged_transaction_is_converted_to_idempotency_conflict():
+    import pytest
+    from fraudlens.storage import DuplicateTransactionError, record_realtime_transaction
+
+    sessions = init_database("sqlite:///:memory:")
+    scored = {
+        "model_name": "baseline",
+        "model_score": 0.95,
+        "risk_percentile": 99.0,
+        "risk_tier": "HIGH",
+        "payload": {"Amount": 20.0},
+    }
+    with sessions() as session:
+        record_realtime_transaction(session, transaction_ref="same-flagged", scored_row=scored)
+    with sessions() as session:
+        with pytest.raises(DuplicateTransactionError):
+            record_realtime_transaction(session, transaction_ref="same-flagged", scored_row=scored)
