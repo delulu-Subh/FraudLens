@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -138,7 +140,8 @@ def evaluate_delayed_label_performance(
     if not 1 <= minimum_labeled_events <= 100_000:
         raise ValueError("minimum_labeled_events must be between 1 and 100000.")
 
-    now = datetime.now(UTC)
+    evaluated_at = datetime.now(UTC)
+    now = evaluated_at
     cutoff = now - timedelta(hours=maturation_hours)
     window_start = now - timedelta(days=window_days)
 
@@ -149,6 +152,7 @@ def evaluate_delayed_label_performance(
             return {
                 "status": "NO_ACTIVE_CHAMPION",
                 "environment": environment,
+                "evaluated_at": evaluated_at.isoformat(),
                 "tenant_id": tenant_id,
                 "window_start": window_start.isoformat(),
                 "matured_through": cutoff.isoformat(),
@@ -162,6 +166,9 @@ def evaluate_delayed_label_performance(
                     "minimum_negative_events": MINIMUM_CLASS_COUNT,
                     "minimum_average_precision_delta": -0.01,
                     "maximum_brier_score_delta": 0.005,
+                    "minimum_paired_coverage": 0.95,
+                    "require_calibrated_probabilities": True,
+                    "maximum_evidence_age_days": 14,
                 },
             }
 
@@ -271,10 +278,12 @@ def evaluate_delayed_label_performance(
                     continue
                 pair_records.append({
                     "event_id": event_id,
+                    "label_event_id": label.id,
                     "label": bool(label.label),
                     "score": score,
                     "score_kind": prediction.score_kind,
                     "threshold": prediction.decision_threshold,
+                    "shadow_prediction_id": prediction.id,
                     "label_delay_hours": max(
                         0.0,
                         (label.created_at - event.created_at).total_seconds() / 3600.0,
@@ -282,10 +291,33 @@ def evaluate_delayed_label_performance(
                 })
 
             candidate_metrics = _metrics(pair_records)
+            paired_event_ids = {item["event_id"] for item in pair_records}
             pair_champion = _metrics([
                 record for record in champion_records
-                if record["event_id"] in {item["event_id"] for item in pair_records}
+                if record["event_id"] in paired_event_ids
             ])
+            paired_coverage = (
+                len(pair_records) / champion_labeled_count
+                if champion_labeled_count
+                else 0.0
+            )
+            cohort_payload = {
+                "tenant_id": tenant_id,
+                "environment": environment,
+                "champion_model_version": champion_version,
+                "challenger_model_version": shadow_version,
+                "pairs": sorted(
+                    (
+                        item["event_id"],
+                        item["label_event_id"],
+                        item["shadow_prediction_id"],
+                    )
+                    for item in pair_records
+                ),
+            }
+            cohort_sha256 = hashlib.sha256(
+                json.dumps(cohort_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
             ap_delta = None
             if (
                 candidate_metrics["average_precision"] is not None
@@ -304,9 +336,20 @@ def evaluate_delayed_label_performance(
                 and candidate_metrics["positive_count"] >= MINIMUM_CLASS_COUNT
                 and candidate_metrics["negative_count"] >= MINIMUM_CLASS_COUNT
             )
-            eligible = enough_samples and ap_delta is not None and ap_delta >= -0.01
-            if brier_delta is not None and brier_delta > 0.005:
-                eligible = False
+            calibrated_pair = (
+                candidate_metrics["calibration_metrics_available"]
+                and pair_champion["calibration_metrics_available"]
+                and brier_delta is not None
+            )
+            eligible = (
+                enough_samples
+                and not truncated
+                and paired_coverage >= 0.95
+                and calibrated_pair
+                and ap_delta is not None
+                and ap_delta >= -0.01
+                and brier_delta <= 0.005
+            )
             challenger_results.append({
                 "model_version": shadow_version,
                 "prediction_count": len(prediction_rows),
@@ -319,9 +362,14 @@ def evaluate_delayed_label_performance(
                     "average_precision_delta": ap_delta,
                     "brier_score_delta": brier_delta,
                     "shared_labeled_event_count": candidate_metrics["labeled_count"],
+                    "paired_coverage": paired_coverage,
+                    "cohort_sha256": cohort_sha256,
                 },
                 "promotion_gate": (
-                    "INSUFFICIENT_EVIDENCE" if not enough_samples
+                    "COHORT_TRUNCATED" if truncated
+                    else "INSUFFICIENT_EVIDENCE" if not enough_samples
+                    else "INCOMPLETE_PAIRED_COVERAGE" if paired_coverage < 0.95
+                    else "CALIBRATION_NOT_AVAILABLE" if not calibrated_pair
                     else "ELIGIBLE_FOR_HUMAN_REVIEW" if eligible
                     else "NOT_ELIGIBLE"
                 ),
@@ -330,6 +378,7 @@ def evaluate_delayed_label_performance(
         return {
             "status": "OK",
             "environment": environment,
+            "evaluated_at": evaluated_at.isoformat(),
             "tenant_id": tenant_id,
             "champion_model_version": champion_version,
             "window_start": window_start.isoformat(),
@@ -352,6 +401,9 @@ def evaluate_delayed_label_performance(
                 "minimum_negative_events": MINIMUM_CLASS_COUNT,
                 "minimum_average_precision_delta": -0.01,
                 "maximum_brier_score_delta": 0.005,
+                "minimum_paired_coverage": 0.95,
+                "require_calibrated_probabilities": True,
+                "maximum_evidence_age_days": 14,
                 "comparison": "Same matured, latest-revision labelled events for champion and challenger.",
             },
         }
