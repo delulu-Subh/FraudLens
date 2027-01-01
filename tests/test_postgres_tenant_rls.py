@@ -107,9 +107,8 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         events = session.scalars(select(TransactionEvent)).all()
         audits = session.scalars(select(AuditEvent)).all()
         outbox = session.scalars(select(OutboxEvent)).all()
-        assert {item.id for item in outbox} == {
-            session.scalar(select(OutboxEvent.id).where(OutboxEvent.payload["event_id"].as_integer() == event_a.id))
-        }
+        assert len(outbox) == 1
+        assert outbox[0].tenant_id == tenant_a_id
         assert {item.id for item in cases} == {case_a.id}
         assert {item.id for item in events} == {event_a.id}
         assert {item.case_id for item in audits} == {case_a.id}
