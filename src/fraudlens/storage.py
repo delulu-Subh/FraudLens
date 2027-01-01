@@ -1062,6 +1062,28 @@ def _install_audit_guards(engine) -> None:
             BEGIN SELECT RAISE(ABORT, 'monitoring alert changes require an audited lifecycle transition'); END
             """,
             """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_notifications_insert_guard
+            BEFORE INSERT ON model_monitoring_notifications
+            WHEN NEW.status IS NOT 'PENDING'
+             OR NEW.attempts != 0
+             OR NEW.lease_until IS NOT NULL
+             OR NEW.lease_token IS NOT NULL
+             OR NEW.sent_at IS NOT NULL
+             OR NEW.last_error IS NOT NULL
+             OR NOT EXISTS (
+                SELECT 1
+                FROM model_monitoring_alerts a
+                JOIN model_monitoring_runs r ON r.id = NEW.run_id
+                WHERE a.id = NEW.alert_id
+                  AND a.tenant_id = NEW.tenant_id
+                  AND a.latest_run_id = NEW.run_id
+                  AND r.tenant_id = NEW.tenant_id
+                  AND r.environment = a.environment
+                  AND r.champion_model_version_id IS a.champion_model_version_id
+             )
+            BEGIN SELECT RAISE(ABORT, 'monitoring notification must reference a same-tenant current alert and run and start pending'); END
+            """,
+            """
             CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_notifications_identity_guard
             BEFORE UPDATE ON model_monitoring_notifications
             WHEN NEW.id IS NOT OLD.id
