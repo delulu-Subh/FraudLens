@@ -328,7 +328,7 @@ pytest
 ruff check src tests scripts
 ```
 
-For a reproducible synthetic transaction-ingestion throughput and p50/p95/p99 latency test, see [docs/LOAD_TESTING.md](docs/LOAD_TESTING.md). The harness uses a dedicated producer token and writes a JSON report; it does not create a production SLO or replace independent performance testing.
+For a reproducible synthetic transaction-ingestion throughput and p50/p95/p99 latency test, see [docs/LOAD_TESTING.md](docs/LOAD_TESTING.md). The harness uses a dedicated producer token and writes a JSON report; it does not create a production SLO or replace independent performance testing. For the implemented trust boundaries, threat scenarios, residual risks and pre-production security gates, see [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
 ## 12. Repository map
 
@@ -336,7 +336,7 @@ For a reproducible synthetic transaction-ingestion throughput and p50/p95/p99 la
 fraudlens/
 ├── artifacts/                 # generated model bundle and report (ignored by Git)
 ├── data/                      # raw / processed data (ignored by Git)
-├── docs/                      # architecture, evaluation protocol, roadmap
+├── docs/                      # architecture, evaluation protocol, roadmap and threat model
 ├── reports/                   # generated scoring and drift reports (ignored by Git)
 ├── src/fraudlens/
 │   ├── data/                  # input schema, loading, splitting
