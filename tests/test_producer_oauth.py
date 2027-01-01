@@ -6,12 +6,14 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
-from fraudlens.security import (
-    authenticate_producer_access_token,
+from fraudlens.security import authenticate_producer_access_token
+from fraudlens.storage import (
+    ProducerAccessToken,
     create_producer_credential,
+    init_database,
+    issue_producer_access_token,
     revoke_producer_credential,
 )
-from fraudlens.storage import ProducerAccessToken, init_database
 from fraudlens.config import Settings
 from fraudlens.web.app import create_app
 
