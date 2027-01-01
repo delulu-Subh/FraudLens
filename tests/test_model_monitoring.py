@@ -7,7 +7,10 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from fraudlens.model_monitoring import evaluate_delayed_label_performance
+from fraudlens.model_monitoring import (
+    evaluate_delayed_label_performance,
+    evaluate_matured_label_drift,
+)
 from fraudlens.model_registry import (
     ModelRegistryConflictError,
     approve_model_version,
@@ -152,6 +155,7 @@ def _insert_realtime_case(
     label_code: str,
     created_at: datetime,
     shadow_score: float | None,
+    champion_score: float | None = None,
     shadow_error: bool = False,
     correct_label: bool = False,
 ):
@@ -178,7 +182,11 @@ def _insert_realtime_case(
             event_time=created_at,
             schema_version="monitoring-v1",
             model_name="baseline",
-            model_score=(0.9 if label_code == "CONFIRMED_FRAUD" else 0.1),
+            model_score=(
+                champion_score
+                if champion_score is not None
+                else (0.9 if label_code == "CONFIRMED_FRAUD" else 0.1)
+            ),
             score_kind="calibrated_fraud_probability",
             decision_threshold=0.5,
             model_version_id=champion,
@@ -535,3 +543,121 @@ def test_500_matured_paired_labels_create_immutable_promotion_evidence(tmp_path)
     with sessions() as session:
         assignment = session.get(ModelShadowAssignment, ("testing", challenger))
         assert assignment is not None and not assignment.active
+
+
+
+def test_matured_label_drift_compares_closed_cohorts_and_emits_advisory_alerts(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    evaluated_at = datetime(2027, 1, 2, 12, tzinfo=UTC)
+    latest_end = (evaluated_at - timedelta(hours=24)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    first_start = latest_end - timedelta(days=28)
+    index = 1000
+
+    # Three baseline cohorts are well-ranked and calibrated. The latest cohort
+    # is deliberately inverted to exercise both ranking and calibration alerts.
+    for cohort_index in range(4):
+        created_at = first_start + timedelta(days=cohort_index * 7 + 2)
+        for row_index in range(20):
+            is_fraud = row_index < 10
+            label_code = "CONFIRMED_FRAUD" if is_fraud else "FALSE_POSITIVE"
+            if cohort_index == 3:
+                score = 0.1 if is_fraud else 0.9
+            else:
+                score = 0.9 if is_fraud else 0.1
+            _insert_realtime_case(
+                sessions,
+                ids=ids,
+                champion=champion,
+                challenger=challenger,
+                index=index,
+                label_code=label_code,
+                created_at=created_at,
+                shadow_score=score,
+                champion_score=score,
+            )
+            index += 1
+
+    report = evaluate_matured_label_drift(
+        sessions,
+        tenant_id=ids["tenant"],
+        environment="testing",
+        cohort_count=4,
+        cohort_days=7,
+        baseline_cohorts=3,
+        maturation_hours=24,
+        minimum_labeled_events=20,
+        minimum_class_count=10,
+        evaluated_at=evaluated_at,
+    )
+
+    assert report["status"] == "ALERTS_PRESENT"
+    assert report["champion_model_version"] == champion
+    assert len(report["cohorts"]) == 4
+    assert report["cohorts"][0]["period_end"] == report["cohorts"][1]["period_start"]
+    assert report["cohorts"][1]["period_end"] == report["cohorts"][2]["period_start"]
+    assert report["cohorts"][2]["period_end"] == report["cohorts"][3]["period_start"]
+    assert all(cohort["sufficient_evidence"] for cohort in report["cohorts"])
+    assert report["baseline"]["median_average_precision"] == pytest.approx(1.0)
+    assert report["latest_cohort"]["metrics"]["average_precision"] == pytest.approx(0.5)
+    assert report["baseline"]["median_brier_score"] == pytest.approx(0.01)
+    assert report["latest_cohort"]["metrics"]["brier_score"] == pytest.approx(0.81)
+    assert report["latest_cohort"]["label_coverage"] == pytest.approx(1.0)
+    assert {alert["code"] for alert in report["alerts"]} == {
+        "AVERAGE_PRECISION_DEGRADATION",
+        "BRIER_SCORE_DEGRADATION",
+    }
+    assert report["policy"]["automatic_actions"] is False
+
+    with sessions() as session:
+        deployment = session.get(ModelDeployment, "testing")
+        assert deployment.active_model_version_id == champion
+
+
+def test_matured_label_drift_suppresses_performance_alerts_without_baseline_evidence(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    evaluated_at = datetime(2027, 1, 2, 12, tzinfo=UTC)
+    latest_end = (evaluated_at - timedelta(hours=24)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    latest_start = latest_end - timedelta(days=7)
+
+    for row_index in range(20):
+        is_fraud = row_index < 10
+        label_code = "CONFIRMED_FRAUD" if is_fraud else "FALSE_POSITIVE"
+        _insert_realtime_case(
+            sessions,
+            ids=ids,
+            champion=champion,
+            challenger=challenger,
+            index=2000 + row_index,
+            label_code=label_code,
+            created_at=latest_start + timedelta(days=2),
+            shadow_score=0.9 if is_fraud else 0.1,
+            champion_score=0.9 if is_fraud else 0.1,
+        )
+
+    report = evaluate_matured_label_drift(
+        sessions,
+        tenant_id=ids["tenant"],
+        environment="testing",
+        cohort_count=4,
+        cohort_days=7,
+        baseline_cohorts=3,
+        maturation_hours=24,
+        minimum_labeled_events=20,
+        minimum_class_count=10,
+        evaluated_at=evaluated_at,
+    )
+
+    assert report["status"] == "INSUFFICIENT_BASELINE_COHORTS"
+    assert report["baseline"] is None
+    assert not any(
+        alert["code"] in {
+            "AVERAGE_PRECISION_DEGRADATION",
+            "BRIER_SCORE_DEGRADATION",
+            "LABEL_PREVALENCE_SHIFT",
+        }
+        for alert in report["alerts"]
+    )
