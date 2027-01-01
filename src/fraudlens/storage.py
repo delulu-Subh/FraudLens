@@ -28,6 +28,8 @@ from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
+from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
+
 
 class Base(DeclarativeBase):
     pass
@@ -235,6 +237,10 @@ def _install_audit_guards(engine) -> None:
             "BEGIN SELECT RAISE(ABORT, 'audit_integrity is append-only'); END",
             "CREATE TRIGGER IF NOT EXISTS fraudlens_integrity_no_delete BEFORE DELETE ON audit_integrity "
             "BEGIN SELECT RAISE(ABORT, 'audit_integrity is append-only'); END",
+            "CREATE TRIGGER IF NOT EXISTS fraudlens_events_no_update BEFORE UPDATE ON transaction_events "
+            "BEGIN SELECT RAISE(ABORT, 'transaction_events are append-only'); END",
+            "CREATE TRIGGER IF NOT EXISTS fraudlens_events_no_delete BEFORE DELETE ON transaction_events "
+            "BEGIN SELECT RAISE(ABORT, 'transaction_events are append-only'); END",
         ]
         with engine.begin() as connection:
             for statement in statements:
@@ -245,7 +251,7 @@ def _install_audit_guards(engine) -> None:
                 "CREATE OR REPLACE FUNCTION fraudlens_reject_audit_mutation() RETURNS trigger "
                 "LANGUAGE plpgsql AS $fn$ BEGIN RAISE EXCEPTION 'audit records are append-only'; RETURN NULL; END; $fn$"
             ))
-            for table in ("audit_events", "audit_integrity"):
+            for table in ("audit_events", "audit_integrity", "transaction_events"):
                 connection.execute(text(f"DROP TRIGGER IF EXISTS {table}_append_only ON {table}"))
                 connection.execute(text(
                     f"CREATE TRIGGER {table}_append_only BEFORE UPDATE OR DELETE ON {table} "
@@ -314,9 +320,11 @@ def create_cases(
         "transaction_id", "TransactionID", "model_name", "model_score",
         "risk_percentile", "risk_tier", "rank", "decision_threshold",
     }
-    retained_features = feature_columns or [
+    reject_prohibited_sensitive_columns(scored_frame.columns)
+    retained_features = feature_columns if feature_columns is not None else [
         column for column in scored_frame.columns if column not in metadata_columns
     ]
+    reject_prohibited_sensitive_columns(retained_features)
     created = 0
     for row_index, row in scored_frame.iterrows():
         ref = str(row.get("transaction_id", row.get("TransactionID", f"batch-{row_index}")))
@@ -361,6 +369,7 @@ def record_realtime_transaction(
 ) -> tuple[TransactionEvent, Case | None]:
     """Persist a score and its case atomically; database uniqueness is the idempotency gate."""
     payload = _json_safe(scored_row.get("payload", {}))
+    reject_prohibited_sensitive_columns(payload.keys())
     risk_tier = str(scored_row["risk_tier"])
     event_record = TransactionEvent(
         transaction_ref=transaction_ref,

@@ -2,10 +2,9 @@
 
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pytest
-
-joblib = pytest.importorskip("joblib")
 
 from fraudlens.config import Settings
 

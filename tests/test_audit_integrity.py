@@ -7,8 +7,10 @@ from sqlalchemy.exc import DBAPIError
 from fraudlens.storage import (
     AuditEvent,
     Case,
+    TransactionEvent,
     append_audit_event,
     init_database,
+    record_realtime_transaction,
     verify_audit_chain,
 )
 
@@ -81,3 +83,29 @@ def test_repeated_batch_transaction_reference_is_not_rewritten_with_timestamp(tm
     with sessions() as session:
         assert session.scalar(select(Case.id).where(Case.transaction_ref == "same-txn")) is not None
         assert verify_audit_chain(session) is True
+
+
+def test_transaction_event_rows_are_append_only_at_database_level(tmp_path):
+    sessions = init_database(f"sqlite:///{tmp_path / 'events.sqlite'}")
+    with sessions() as session:
+        record_realtime_transaction(
+            session,
+            transaction_ref="immutable-event",
+            scored_row={
+                "model_name": "baseline",
+                "model_score": 0.1,
+                "risk_percentile": 20.0,
+                "risk_tier": "LOW",
+                "payload": {"Amount": 10.0},
+            },
+        )
+        with pytest.raises(DBAPIError):
+            session.execute(
+                text("UPDATE transaction_events SET model_score = 0.99 WHERE transaction_ref = 'immutable-event'")
+            )
+        session.rollback()
+        with pytest.raises(DBAPIError):
+            session.execute(
+                text("DELETE FROM transaction_events WHERE transaction_ref = 'immutable-event'")
+            )
+        session.rollback()

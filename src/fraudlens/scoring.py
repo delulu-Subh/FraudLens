@@ -36,6 +36,14 @@ def load_bundle(
     required = {"champion", "models", "feature_columns", "thresholds", "validation_scores"}
     if not required.issubset(bundle):
         raise ValueError("Model bundle is missing required fields.")
+    features = bundle["feature_columns"]
+    if not isinstance(features, (list, tuple)) or not features:
+        raise ValueError("Model bundle must declare a non-empty feature schema.")
+    if not all(isinstance(name, str) and name for name in features):
+        raise ValueError("Model bundle feature names must be non-empty strings.")
+    reject_prohibited_sensitive_columns(features)
+    if bundle["champion"] not in bundle["models"]:
+        raise ValueError("Model bundle champion is not present in the model registry.")
     return bundle
 
 
