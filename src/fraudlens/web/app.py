@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import pandas as pd
+from authlib.integrations.flask_client import OAuth
 from flask import (
     Flask,
     Response,
@@ -19,6 +20,7 @@ from flask import (
     redirect,
     render_template,
     request,
+    session as browser_session,
     stream_with_context,
     url_for,
 )
@@ -145,6 +147,30 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
 
     ensure_project_dirs(cfg)
     app = Flask(__name__)
+    oidc_values = (
+        cfg.oidc_issuer,
+        cfg.oidc_client_id,
+        cfg.oidc_client_secret,
+        cfg.oidc_redirect_uri,
+    )
+    oidc_client = None
+    if any(oidc_values):
+        if not all(oidc_values):
+            raise RuntimeError(
+                "OIDC requires issuer, client ID, client secret and redirect URI together."
+            )
+        oauth = OAuth(app)
+        oidc_client = oauth.register(
+            name="fraudlens",
+            client_id=cfg.oidc_client_id,
+            client_secret=cfg.oidc_client_secret,
+            server_metadata_url=(
+                f"{cfg.oidc_issuer.rstrip('/')}/.well-known/openid-configuration"
+            ),
+            client_kwargs={"scope": "openid profile email"},
+        )
+    app.extensions["fraudlens_oidc_client"] = oidc_client
+
     app.config.update(
         SECRET_KEY=cfg.secret_key or secrets.token_urlsafe(48),
         MAX_CONTENT_LENGTH=cfg.max_upload_mb * 1024 * 1024,
@@ -261,12 +287,72 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         return response
 
+    @app.get("/auth/oidc/login")
+    @limiter.limit("10 per minute")
+    def oidc_login():
+        client = app.extensions.get("fraudlens_oidc_client")
+        if client is None:
+            return jsonify({"error": "OIDC sign-in is not configured."}), 404
+        browser_session["oidc_next"] = _safe_redirect_target(request.args.get("next"))
+        nonce = secrets.token_urlsafe(32)
+        return client.authorize_redirect(cfg.oidc_redirect_uri, nonce=nonce)
+
+    @app.get("/auth/oidc/callback")
+    def oidc_callback():
+        client = app.extensions.get("fraudlens_oidc_client")
+        if client is None:
+            return jsonify({"error": "OIDC sign-in is not configured."}), 404
+        try:
+            token = client.authorize_access_token()
+            claims = token.get("userinfo")
+            if not claims:
+                raise ValueError("OIDC ID token claims are unavailable.")
+            issuer = claims.get("iss")
+            subject = claims.get("sub")
+            if issuer != cfg.oidc_issuer or not isinstance(subject, str) or not subject:
+                raise ValueError("OIDC issuer or subject claim is invalid.")
+            with session_factory() as session:
+                user = session.scalar(
+                    select(User).where(
+                        User.oidc_issuer == issuer,
+                        User.oidc_subject == subject,
+                    )
+                )
+                if user is None or not user.active or user.tenant_id is None:
+                    app.logger.warning("OIDC subject has no active pre-provisioned FraudLens account")
+                    return render_template(
+                        "login.html",
+                        oidc_enabled=True,
+                        auth_error="Your SSO identity is not linked to an active FraudLens account.",
+                    ), 403
+                next_target = browser_session.pop("oidc_next", None)
+                browser_session.clear()
+                login_user(user, remember=False, fresh=True)
+                browser_session.permanent = True
+            return redirect(next_target or url_for("dashboard"))
+        except Exception:
+            # Do not log token, claims, authorization code or provider error payloads.
+            app.logger.warning("OIDC authorization-code sign-in failed")
+            return render_template(
+                "login.html",
+                oidc_enabled=True,
+                auth_error="Single sign-on could not be completed. Contact the workspace administrator.",
+            ), 401
+
     @app.get("/login")
     @app.post("/login")
     @limiter.limit("5 per minute", methods=["POST"])
     def login():
         if current_user.is_authenticated:
             return redirect(url_for("dashboard"))
+        if oidc_client is not None:
+            if request.method == "POST":
+                return render_template(
+                    "login.html",
+                    oidc_enabled=True,
+                    auth_error="Local password sign-in is disabled while OIDC is configured.",
+                ), 403
+            return render_template("login.html", oidc_enabled=True)
         if request.method == "POST":
             username = request.form.get("username", "").strip().lower()[:80]
             password = request.form.get("password", "")
