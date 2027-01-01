@@ -200,7 +200,7 @@ class ClientCredentialsTokenProvider:
             if (
                 not isinstance(access_token, str)
                 or not access_token
-                or token_type != "Bearer"  # nosec B105 - OAuth2 protocol token type, not a credential  # nosec B105 - OAuth2 token_type protocol value
+                or token_type != "Bearer"  # nosec B105 - OAuth2 protocol token type, not a credential
                 or not isinstance(expires_in, int)
                 or not 60 <= expires_in <= 3600
                 or "transactions:write" not in scope
