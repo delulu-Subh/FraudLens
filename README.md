@@ -2,7 +2,7 @@
 
 FraudLens is a portfolio-grade starter application for rare-event transaction monitoring. It trains supervised and anomaly-detection baselines, selects an operating threshold against explicit review costs, ranks incoming transactions, and gives investigators a queue in which to record review outcomes.
 
-> **Important:** FraudLens remains a prototype/research platform, not a production payment-control product. The investigator workspace has local accounts and role checks; transaction producers have individual hashed/revocable credentials and tenant-scoped records. Production additionally requires PostgreSQL RLS, TLS rate-limit storage, a signed model artifact and an installed trusted feature-provider adapter. OIDC/mTLS, a validated issuer integration, durable event processing, independent PostgreSQL integration evidence and regulatory controls are still outstanding. Do not connect it to live cardholder data or automatically decline transactions. Human review is required.
+> **Important:** FraudLens remains a prototype/research platform, not a production payment-control product. The investigator workspace has local accounts and role checks; transaction producers have individual hashed/revocable credentials and tenant-scoped records. Production additionally requires PostgreSQL RLS, TLS rate-limit storage, a signed model artifact and an installed trusted feature-provider adapter. OIDC/mTLS, a validated issuer integration, durable event processing, deployment-specific disaster-recovery evidence and regulatory controls are still outstanding. Do not connect it to live cardholder data or automatically decline transactions. Human review is required.
 
 ## 1. What the project demonstrates
 
@@ -228,7 +228,8 @@ Production mode rejects SQLite and requires PostgreSQL, TLS-protected Redis rate
 ~~~text
 FRAUDLENS_ENV=production
 FRAUDLENS_SECRET_KEY=<random secret, 32+ characters>
-FRAUDLENS_DATABASE_URL=postgresql+psycopg://<user>:<password>@<host>:5432/fraudlens?sslmode=verify-full&sslrootcert=/path/to/db-root.pem
+FRAUDLENS_DATABASE_URL=postgresql+psycopg://fraudlens_runtime:<password>@<host>:5432/fraudlens?sslmode=verify-full&sslrootcert=/path/to/db-root.pem
+FRAUDLENS_MIGRATION_DATABASE_URL=postgresql+psycopg://fraudlens_migrator:<password>@<host>:5432/fraudlens?sslmode=verify-full&sslrootcert=/path/to/db-root.pem
 FRAUDLENS_RATE_LIMIT_STORAGE_URI=rediss://<host>:6379/0?ssl_cert_reqs=required
 FRAUDLENS_MODEL_PUBLIC_KEY_FILE=artifacts/model_signing_public.pem
 FRAUDLENS_FEATURE_PROVIDER=<installed_module>:<factory>
@@ -236,7 +237,9 @@ FRAUDLENS_FEATURE_PROVIDER=<installed_module>:<factory>
 
 Sign a trained model bundle offline using fraudlens sign-model --bundle artifacts/model_bundle.joblib --private-key model_signing_private.pem; deploy only the public key and signed manifest. Producer tokens are issued individually with fraudlens create-producer and stored hashed in the database. FRAUDLENS_PRODUCER_TOKEN is for the producer/simulator process; it is not a shared server-wide API secret.
 
-The PostgreSQL startup migration installs row-level security policies for cases, transaction events and case audit events. Tenant-scoped web sessions set a transaction-local tenant context. The PostgreSQL application role must not be a superuser or have BYPASSRLS; current startup policy installation also requires DDL ownership. This is an interim additive migration, not an Alembic migration history. The repository CI does not currently run a live PostgreSQL integration job, so RLS, migration and role behaviour still require deployment-level PostgreSQL verification.
+Apply schema changes before starting the application with `fraudlens db-upgrade`, using FRAUDLENS_MIGRATION_DATABASE_URL. The migration login owns schema changes and installs forced row-level security policies. The runtime FRAUDLENS_DATABASE_URL must use a different login with SELECT/INSERT/UPDATE grants only; it must not own protected tables or have SUPERUSER, BYPASSRLS, CREATEROLE, CREATEDB or public-schema CREATE privileges. Application startup validates these restrictions and refuses an unmigrated PostgreSQL database. Tenant-scoped web sessions set a transaction-local tenant context.
+
+The repository CI applies Alembic under a separate migration identity, checks RLS under the restricted runtime identity, then performs a PostgreSQL custom-format backup/restore and repeats the isolation test against the restored database. This verifies the CI recovery path; it does not establish a production RPO/RTO, backup-retention policy or failover readiness.
 
 The local SSE implementation polls the database and remains a demonstration architecture. It is not a durable distributed stream processor and must not be horizontally scaled as-is. A production event architecture still needs a transactional outbox, broker/consumer groups, retries, dead-letter handling, replay, backpressure, backup/restore exercises, operational metrics and independent security testing.
 
@@ -303,4 +306,4 @@ fraudlens/
 
 ## 13. What is not implemented yet
 
-This codebase includes a local near-real-time simulation, not a production streaming platform. The next milestones are listed in [`docs/ROADMAP.md`](docs/ROADMAP.md). It does not yet include OIDC/mTLS, a bundled production feature-provider adapter, independently verified issuer-side feature provenance, Alembic migration history and tested backup/restore, externally immutable audit storage, a distributed broker/worker pipeline, production model registry/approval and rollback, calibrated probabilities, delayed-label performance monitoring, investigator feedback retraining, or full rolling-window backtesting. PostgreSQL 16 RLS is exercised in CI using a non-superuser, non-BYPASSRLS owner role. The test verifies tenant-filtered visibility and rejection of cross-tenant inserts at the database layer. This is not a substitute for deployment-specific migration/role verification or an independent security assessment.
+This codebase includes a local near-real-time simulation, not a production streaming platform. The next milestones are listed in [`docs/ROADMAP.md`](docs/ROADMAP.md). It does not yet include OIDC/mTLS, a bundled production feature-provider adapter, independently verified issuer-side feature provenance, externally immutable audit storage, a distributed broker/worker pipeline, production model registry/approval and rollback, calibrated probabilities, delayed-label performance monitoring, investigator feedback retraining, or full rolling-window backtesting. PostgreSQL 16 CI exercises Alembic with separate migration/runtime roles, tenant RLS and pg_dump/pg_restore. This is not a substitute for deployment-specific review, backup retention/failover testing or an independent security assessment.
