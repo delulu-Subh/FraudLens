@@ -299,12 +299,17 @@ class SignedIssuerRestFeatureProvider:
                 cert=self.client_certificate,
                 verify=self.ca_file,
                 timeout=(3.0, self.timeout_seconds),
+                stream=True,
             )
             response.raise_for_status()
-            content = response.content
-            if len(content) > 1024 * 1024:
-                raise FeatureProviderError("Issuer response exceeds the 1 MiB contract limit.")
-            envelope = json.loads(content, object_pairs_hook=_unique_json_object)
+            content = bytearray()
+            for chunk in response.iter_content(chunk_size=16 * 1024):
+                if not chunk:
+                    continue
+                content.extend(chunk)
+                if len(content) > 1024 * 1024:
+                    raise FeatureProviderError("Issuer response exceeds the 1 MiB contract limit.")
+            envelope = json.loads(bytes(content), object_pairs_hook=_unique_json_object)
         except FeatureProviderError:
             raise
         except (requests.RequestException, OSError, ValueError):
