@@ -363,7 +363,7 @@ def test_operations_summary_is_admin_only_and_reports_tenant_queue(tmp_path: Pat
     producer = app.extensions["test_producer"]["token"]
     client = app.test_client()
 
-    assert client.get("/api/ops/summary").status_code == 302
+    assert client.get("/api/ops/summary").status_code == 401
     sign_in(client)
     assert client.get("/api/ops/summary").status_code == 403
 
