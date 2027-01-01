@@ -36,15 +36,16 @@ def _score(risk_tier: str = "HIGH") -> dict:
 
 
 def _record(session_factory, tenant_id: int, reference: str):
-    return record_realtime_transaction(
-        session_factory(),
-        transaction_ref=reference,
-        scored_row=_score(),
-        tenant_id=tenant_id,
-        producer_id="a" * 16,
-        event_time=datetime.now(UTC).isoformat(),
-        schema_version="outbox-test-v1",
-    )
+    with session_factory() as session:
+        return record_realtime_transaction(
+            session,
+            transaction_ref=reference,
+            scored_row=_score(),
+            tenant_id=tenant_id,
+            producer_id="a" * 16,
+            event_time=datetime.now(UTC).isoformat(),
+            schema_version="outbox-test-v1",
+        )
 
 
 def test_scored_event_and_outbox_are_committed_together():
