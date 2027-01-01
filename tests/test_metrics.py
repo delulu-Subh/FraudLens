@@ -138,7 +138,7 @@ def test_entity_cluster_bootstrap_is_reproducible_and_preserves_cluster_strata()
             "positive_only": 4,
             "mixed": 4,
         }
-        assert interval["conditional_on_cluster_class_composition"] == "true"
+        assert interval["conditional_on_cluster_class_composition"] is True
         assert interval["replicates"] == 40
         assert interval["lower"] <= interval["upper"]
 
