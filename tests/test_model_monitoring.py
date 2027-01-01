@@ -1,0 +1,318 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import select
+
+from fraudlens.model_monitoring import evaluate_delayed_label_performance
+from fraudlens.model_registry import (
+    approve_model_version,
+    deploy_approved_model,
+    start_model_shadow,
+)
+from fraudlens.security import create_local_user
+from fraudlens.storage import (
+    Case,
+    ModelDeployment,
+    ModelShadowAssignment,
+    ModelShadowPrediction,
+    ModelVersion,
+    TransactionEvent,
+    User,
+    append_transaction_label,
+    init_database,
+)
+
+
+def _operator_ids(sessions):
+    with sessions() as session:
+        users = {
+            row.username: row
+            for row in session.scalars(
+                select(User).where(
+                    User.username.in_(
+                        (
+                            "monitor-engineer",
+                            "monitor-platform-admin",
+                            "monitor-reviewer",
+                        )
+                    )
+                )
+            ).all()
+        }
+        return {
+            "engineer": users["monitor-engineer"].id,
+            "admin": users["monitor-platform-admin"].id,
+            "reviewer": users["monitor-reviewer"].id,
+            "tenant": users["monitor-reviewer"].tenant_id,
+        }
+
+
+def _candidate(version: str, *, engineer_id: int, suffix: str) -> ModelVersion:
+    return ModelVersion(
+        model_version=version,
+        artifact_sha256=version,
+        manifest_sha256=(suffix * 64)[:64],
+        artifact_relative_path=f"registry/{version}/model_bundle.joblib",
+        artifact_size_bytes=1024,
+        training_run_id=f"monitoring-{suffix}",
+        dataset_sha256=(("d" if suffix == "a" else "e") * 64),
+        feature_schema_version="monitoring-v1",
+        champion_model="baseline",
+        test_metrics={"baseline": {"average_precision": 0.6}},
+        status="CANDIDATE",
+        registered_by_user_id=engineer_id,
+        registration_reason="Test model registration for delayed outcome evaluation.",
+        created_at=datetime.now(UTC),
+    )
+
+
+def _make_database(tmp_path: Path):
+    sessions = init_database(f"sqlite:///{tmp_path / 'monitoring.sqlite'}")
+    create_local_user(
+        sessions,
+        username="monitor-engineer",
+        password="monitor-engineer-strong-password",
+        role="platform_ml_engineer",
+    )
+    create_local_user(
+        sessions,
+        username="monitor-platform-admin",
+        password="monitor-platform-admin-strong-password",
+        role="platform_security_admin",
+    )
+    create_local_user(
+        sessions,
+        username="monitor-reviewer",
+        password="monitor-reviewer-strong-password",
+        role="senior_investigator",
+    )
+    ids = _operator_ids(sessions)
+    champion = "a" * 64
+    challenger = "b" * 64
+    with sessions() as session:
+        session.add_all(
+            [
+                _candidate(champion, engineer_id=ids["engineer"], suffix="a"),
+                _candidate(challenger, engineer_id=ids["engineer"], suffix="b"),
+            ]
+        )
+        session.commit()
+
+    approve_model_version(
+        sessions,
+        champion,
+        actor_user_id=ids["admin"],
+        rationale="Approve the test champion for the delayed-label evaluation fixture.",
+    )
+    approve_model_version(
+        sessions,
+        challenger,
+        actor_user_id=ids["admin"],
+        rationale="Approve the challenger for a controlled shadow evaluation fixture.",
+    )
+    deploy_approved_model(
+        sessions,
+        champion,
+        environment="testing",
+        actor_user_id=ids["admin"],
+        rationale="Promote the test champion before collecting shadow comparison data.",
+    )
+    start_model_shadow(
+        sessions,
+        challenger,
+        environment="testing",
+        actor_user_id=ids["admin"],
+        rationale="Start controlled shadow evaluation for the approved challenger model.",
+    )
+    return sessions, ids, champion, challenger
+
+
+def _insert_realtime_case(
+    sessions,
+    *,
+    ids: dict,
+    champion: str,
+    challenger: str,
+    index: int,
+    label_code: str,
+    created_at: datetime,
+    shadow_score: float | None,
+    shadow_error: bool = False,
+    correct_label: bool = False,
+):
+    tenant_id = ids["tenant"]
+    case = Case(
+        transaction_ref=f"monitor-transaction-{index:03d}",
+        tenant_id=tenant_id,
+        model_name="baseline",
+        model_score=0.9,
+        risk_percentile=99.0,
+        risk_tier="HIGH",
+        status="FALSE_POSITIVE" if correct_label else label_code,
+        payload={"Amount": 90.0},
+        created_at=created_at,
+        updated_at=created_at,
+    )
+    with sessions() as session:
+        session.add(case)
+        session.flush()
+        event = TransactionEvent(
+            transaction_ref=f"monitor-transaction-{index:03d}",
+            tenant_id=tenant_id,
+            producer_id="f" * 16,
+            event_time=created_at,
+            schema_version="monitoring-v1",
+            model_name="baseline",
+            model_score=(0.9 if label_code == "CONFIRMED_FRAUD" else 0.1),
+            score_kind="calibrated_fraud_probability",
+            decision_threshold=0.5,
+            model_version_id=champion,
+            risk_percentile=99.0,
+            risk_tier="HIGH",
+            source="monitoring-test",
+            case_id=case.id,
+            payload={"Amount": 90.0},
+            created_at=created_at,
+        )
+        session.add(event)
+        session.flush()
+        if correct_label:
+            append_transaction_label(
+                session,
+                transaction_event_id=event.id,
+                case_id=case.id,
+                tenant_id=tenant_id,
+                actor_user_id=ids["reviewer"],
+                label_code="FALSE_POSITIVE",
+                rationale="Initial review marked this event as a false positive.",
+            )
+            case.status = "CONFIRMED_FRAUD"
+        append_transaction_label(
+            session,
+            transaction_event_id=event.id,
+            case_id=case.id,
+            tenant_id=tenant_id,
+            actor_user_id=ids["reviewer"],
+            label_code=label_code,
+            rationale="Investigator adjudication backed by issuer case evidence.",
+        )
+        session.add(
+            ModelShadowPrediction(
+                transaction_event_id=event.id,
+                tenant_id=tenant_id,
+                model_version_id=challenger,
+                prediction_status="ERROR" if shadow_error else "SCORED",
+                model_score=shadow_score,
+                score_kind="calibrated_fraud_probability",
+                decision_threshold=0.5,
+                risk_tier="HIGH" if shadow_score is not None and shadow_score >= 0.5 else "LOW",
+                error_code="ValueError" if shadow_error else None,
+                created_at=created_at,
+            )
+        )
+        session.commit()
+        return event.id, case.id
+
+
+def test_delayed_label_report_uses_latest_revision_and_same_event_pairs(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    now = datetime.now(UTC)
+    cases = [
+        ("CONFIRMED_FRAUD", 0.85, False, True),
+        ("FALSE_POSITIVE", 0.15, False, False),
+        ("CONFIRMED_FRAUD", 0.75, False, False),
+        ("FALSE_POSITIVE", 0.20, False, False),
+        ("CONFIRMED_FRAUD", None, True, False),
+    ]
+    event_ids = []
+    for index, (label, shadow_score, shadow_error, corrected) in enumerate(cases, start=1):
+        event_id, _case_id = _insert_realtime_case(
+            sessions,
+            ids=ids,
+            champion=champion,
+            challenger=challenger,
+            index=index,
+            label_code=label,
+            created_at=now - timedelta(hours=48),
+            shadow_score=shadow_score,
+            shadow_error=shadow_error,
+            correct_label=corrected,
+        )
+        event_ids.append(event_id)
+
+    # This recent event is deliberately younger than the 24-hour maturation period.
+    _insert_realtime_case(
+        sessions,
+        ids=ids,
+        champion=champion,
+        challenger=challenger,
+        index=99,
+        label_code="CONFIRMED_FRAUD",
+        created_at=now - timedelta(hours=1),
+        shadow_score=0.99,
+    )
+
+    report = evaluate_delayed_label_performance(
+        sessions,
+        tenant_id=ids["tenant"],
+        environment="testing",
+        window_days=30,
+        maturation_hours=24,
+        minimum_labeled_events=2,
+    )
+
+    assert report["status"] == "OK"
+    assert report["cohort_event_count"] == 5
+    assert report["champion"]["labeled_count"] == 5
+    assert report["champion"]["pending_label_count"] == 0
+    assert report["champion"]["metrics"]["positive_count"] == 3
+    assert report["champion"]["metrics"]["negative_count"] == 2
+    assert report["champion"]["metrics"]["calibration_metrics_available"] is True
+    assert report["champion"]["metrics"]["label_delay_hours_p50"] >= 24
+
+    challenger_report = report["challengers"][0]
+    assert challenger_report["model_version"] == challenger
+    assert challenger_report["prediction_count"] == 5
+    assert challenger_report["scored_prediction_count"] == 4
+    assert challenger_report["shadow_error_count"] == 1
+    comparison = challenger_report["pairwise_comparison"]
+    assert comparison["shared_labeled_event_count"] == 4
+    assert comparison["challenger"]["calibration_metrics_available"] is True
+    assert comparison["average_precision_delta"] is not None
+    assert challenger_report["promotion_gate"] == "INSUFFICIENT_EVIDENCE"
+    assert report["promotion_policy"]["automatic_promotion"] is False
+
+    with sessions() as session:
+        corrected = session.scalars(
+            select(__import__("fraudlens.storage", fromlist=["TransactionLabelEvent"]).TransactionLabelEvent)
+            .where(
+                __import__("fraudlens.storage", fromlist=["TransactionLabelEvent"]).TransactionLabelEvent.transaction_event_id
+                == event_ids[0]
+            )
+            .order_by(
+                __import__("fraudlens.storage", fromlist=["TransactionLabelEvent"]).TransactionLabelEvent.revision
+            )
+        ).all()
+        assert [item.label_code for item in corrected] == ["FALSE_POSITIVE", "CONFIRMED_FRAUD"]
+
+
+def test_promotion_automatically_ends_shadow_assignment(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    with sessions() as session:
+        assignment = session.get(ModelShadowAssignment, ("testing", challenger))
+        assert assignment is not None and assignment.active
+
+    deploy_approved_model(
+        sessions,
+        challenger,
+        environment="testing",
+        actor_user_id=ids["admin"],
+        rationale="Promote the approved challenger after human review of matured label metrics.",
+    )
+    with sessions() as session:
+        assignment = session.get(ModelShadowAssignment, ("testing", challenger))
+        deployment = session.get(ModelDeployment, "testing")
+        assert assignment is not None and not assignment.active
+        assert deployment.active_model_version_id == challenger
