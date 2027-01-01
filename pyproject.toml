@@ -61,6 +61,8 @@ all = [
 
 [project.scripts]
 fraudlens = "fraudlens.cli:main"
+fraudlens-monitoring-receiver = "fraudlens.monitoring_receiver:main"
+fraudlens-monitoring-receiver-init-db = "fraudlens.monitoring_receiver:init_db_main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
