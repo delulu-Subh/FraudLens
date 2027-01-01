@@ -383,7 +383,7 @@ fraudlens/
 │   ├── data/                  # input schema, loading, splitting
 │   ├── models/                # model factory, training and walk-forward backtesting
 │   ├── web/                   # Flask dashboard, REST API and local SSE / production polling
-│   ├── cli.py                 # demo-data / train / backtest / score / drift / serve / simulate / workers
+│   ├── cli.py                 # demo-data / train / backtest / score / drift / matured-label monitor / serve / workers
 │   ├── realtime.py            # event validation and single-transaction scoring
 │   ├── simulator.py           # synthetic event producer
 │   ├── drift.py               # PSI
@@ -398,4 +398,4 @@ fraudlens/
 
 ## 13. What is not implemented yet
 
-This codebase includes a local near-real-time simulation and reusable production-integration primitives, not a production payment-control platform. The next milestones are listed in [`docs/ROADMAP.md`](docs/ROADMAP.md). Remaining gaps include a live issuer/processor sandbox integration, a domain-specific webhook receiver and downstream case-management handler, externally immutable audit storage, durable shared artifact storage and key-rotation procedures, external alert routing and broker failover, delayed-label drift alerts and governed feedback retraining, multi-year/entity-aware evaluation, tenant-specific model routing, load/latency/chaos validation and an independent penetration test. PostgreSQL 16 CI exercises Alembic with separate migration/runtime roles, tenant RLS, a pg_dump/pg_restore round-trip and tenant isolation after restore. This is not a substitute for deployment-specific review, backup retention/failover testing or an independent security assessment.
+This codebase includes a local near-real-time simulation and reusable production-integration primitives, not a production payment-control platform. The next milestones are listed in [`docs/ROADMAP.md`](docs/ROADMAP.md). Remaining gaps include a live issuer/processor sandbox integration, a domain-specific webhook receiver and downstream case-management handler, externally immutable audit storage, durable shared artifact storage and key-rotation procedures, external alert routing and broker failover, scheduled matured-label monitoring and governed feedback retraining, multi-year/entity-aware evaluation, tenant-specific model routing, load/latency/chaos validation and an independent penetration test. PostgreSQL 16 CI exercises Alembic with separate migration/runtime roles, tenant RLS, a pg_dump/pg_restore round-trip and tenant isolation after restore. This is not a substitute for deployment-specific review, backup retention/failover testing or an independent security assessment.
