@@ -51,6 +51,30 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
     engine = create_engine(database_url)
     try:
         assert "producer_access_tokens" in set(inspect(engine).get_table_names())
+        event_columns_at_0004 = {
+            column["name"] for column in inspect(engine).get_columns("transaction_events")
+        }
+        assert "source_record_id" not in event_columns_at_0004
+        assert "provenance" not in event_columns_at_0004
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "0005_signed_source_lineage")
+    engine = create_engine(database_url)
+    try:
+        event_columns_at_0005 = {
+            column["name"] for column in inspect(engine).get_columns("transaction_events")
+        }
+        assert {
+            "source_system",
+            "source_record_id",
+            "source_version",
+            "source_key_id",
+            "provenance_verified",
+            "provenance",
+        }.issubset(event_columns_at_0005)
+        indexes = {item["name"] for item in inspect(engine).get_indexes("transaction_events")}
+        assert "uq_transaction_source_record" in indexes
     finally:
         engine.dispose()
 
