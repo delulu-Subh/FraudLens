@@ -114,6 +114,14 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--batch-size", type=int, default=100)
     worker.add_argument("--max-attempts", type=int, default=8)
 
+    replay = sub.add_parser("replay-dlq", help="Replay one validated publisher or consumer dead-letter event")
+    replay.add_argument(
+        "--source-stream",
+        required=True,
+        choices=["fraudlens:events:dead", "fraudlens:events:consumer-dead"],
+    )
+    replay.add_argument("--message-id", required=True, help="Redis Stream ID of the DLQ entry")
+
     consumer = sub.add_parser("outbox-consumer", help="Consume Redis Stream events with an idempotent handler")
     consumer.add_argument("--group", default="fraudlens-workers")
     consumer.add_argument("--consumer-name", default=None, help="Unique process identity; generated if omitted")
@@ -157,6 +165,32 @@ def main() -> None:
         alembic_config.set_main_option("sqlalchemy.url", target_database_url.replace("%", "%%"))
         command.upgrade(alembic_config, args.revision)
         print(f"Database migration completed: {args.revision}")
+        return
+
+    if args.command == "replay-dlq":
+        if settings.environment == "production":
+            settings.validate_production()
+        if not settings.broker_url:
+            raise SystemExit("Set FRAUDLENS_BROKER_URL to a Redis Streams endpoint.")
+        try:
+            from redis import Redis
+        except ImportError as exc:
+            raise SystemExit("Install Redis support with pip install -e '.[web]'.") from exc
+        from fraudlens.storage import init_database
+        from fraudlens.stream_replay import replay_dead_letter
+
+        broker = Redis.from_url(settings.broker_url, decode_responses=True)
+        try:
+            broker.ping()
+            result = replay_dead_letter(
+                init_database(settings.database_url),
+                broker,
+                source_stream=args.source_stream,
+                message_id=args.message_id,
+            )
+            print(json.dumps(result, sort_keys=True))
+        finally:
+            broker.close()
         return
 
     if args.command == "outbox-consumer":
