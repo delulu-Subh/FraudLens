@@ -263,6 +263,9 @@ def upgrade() -> None:
                 "source_key_id",
                 "provenance_verified",
                 "provenance",
+                "model_version_id",
+                "score_kind",
+                "decision_threshold",
             }
             for constraint in tuple(table.constraints):
                 if isinstance(constraint, UniqueConstraint) and {
