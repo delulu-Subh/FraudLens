@@ -1,0 +1,63 @@
+"""Load a trained bundle and produce ranked investigation candidates."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+
+
+def load_bundle(path: str | Path) -> dict:
+    file_path = Path(path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"Model bundle not found: {file_path}. Run `fraudlens train` first.")
+    bundle = joblib.load(file_path)
+    if bundle.get("format_version") != 1:
+        raise ValueError("Unsupported or invalid model bundle format.")
+    return bundle
+
+
+def _raw_scores(model, model_name: str, X: pd.DataFrame) -> np.ndarray:
+    if model_name == "mlp_autoencoder":
+        return np.asarray(model.reconstruction_error(X), dtype=float)
+    if model_name == "isolation_forest":
+        return -np.asarray(model.decision_function(X), dtype=float)
+    return np.asarray(model.predict_proba(X)[:, 1], dtype=float)
+
+
+def score_dataframe(
+    frame: pd.DataFrame,
+    bundle: dict,
+    model_name: str | None = None,
+) -> pd.DataFrame:
+    chosen = model_name or bundle["champion"]
+    if chosen not in bundle["models"]:
+        raise ValueError(f"Unknown model {chosen!r}. Available: {list(bundle['models'])}")
+    features = bundle["feature_columns"]
+    missing = [name for name in features if name not in frame.columns]
+    if missing:
+        raise ValueError(f"Scoring data is missing required features: {missing}")
+    X = frame[features].copy()
+    for column in features:
+        X[column] = pd.to_numeric(X[column], errors="coerce")
+    if X.isna().any().any() or not np.isfinite(X.to_numpy(dtype=float)).all():
+        raise ValueError("Scoring features contain missing, non-numeric, or infinite values.")
+
+    scores = _raw_scores(bundle["models"][chosen], chosen, X)
+    reference = np.sort(np.asarray(bundle["validation_scores"][chosen], dtype=float))
+    percentile = np.searchsorted(reference, scores, side="right") / max(len(reference), 1) * 100
+    threshold = float(bundle["thresholds"][chosen])
+    _, q90, _ = bundle["validation_quantiles"][chosen]
+    tiers = np.where(scores >= threshold, "HIGH", np.where(scores >= q90, "MEDIUM", "LOW"))
+    target_column = bundle.get("target_column")
+    result = frame.drop(columns=[target_column], errors="ignore").copy() if target_column else frame.copy()
+    result["model_name"] = chosen
+    result["model_score"] = scores
+    result["risk_percentile"] = np.round(percentile, 2)
+    result["risk_tier"] = tiers
+    result["decision_threshold"] = threshold
+    result["rank"] = pd.Series(scores).rank(method="first", ascending=False).astype(int).to_numpy()
+    result = result.sort_values("model_score", ascending=False, kind="mergesort").reset_index(drop=True)
+    return result

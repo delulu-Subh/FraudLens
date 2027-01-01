@@ -1,0 +1,92 @@
+import pandas as pd
+from sqlalchemy import select
+
+from fraudlens.storage import Case, create_cases, init_database
+
+
+def test_create_cases_persists_case_and_audit_event():
+    sessions = init_database("sqlite:///:memory:")
+    scored = pd.DataFrame(
+        {
+            "transaction_id": ["txn-001"],
+            "Amount": [42.5],
+            "V1": [0.4],
+            "model_name": ["logistic_regression"],
+            "model_score": [0.91],
+            "risk_percentile": [99.0],
+            "risk_tier": ["HIGH"],
+            "decision_threshold": [0.5],
+            "rank": [1],
+        }
+    )
+    with sessions() as session:
+        assert create_cases(session, scored) == 1
+        case = session.scalar(select(Case).where(Case.transaction_ref == "txn-001"))
+        assert case is not None
+        assert case.status == "NEW"
+        assert case.amount == 42.5
+        assert len(case.audit_events) == 1
+        assert case.audit_events[0].action == "CASE_CREATED"
+
+
+def test_realtime_event_is_persisted_and_flagged_event_opens_case():
+    from fraudlens.storage import TransactionEvent, record_realtime_transaction
+
+    sessions = init_database("sqlite:///:memory:")
+    scored_row = {
+        "model_name": "logistic_regression",
+        "model_score": 0.97,
+        "risk_percentile": 99.0,
+        "risk_tier": "HIGH",
+        "decision_threshold": 0.8,
+        "payload": {"Amount": 125.0, "V1": 0.4},
+    }
+    with sessions() as session:
+        event, case = record_realtime_transaction(
+            session,
+            transaction_ref="stream-001",
+            scored_row=scored_row,
+            source="test",
+            scenario="synthetic_anomaly_injected",
+        )
+        assert event.id is not None
+        assert event.case_id == case.id
+        assert case is not None
+        assert case.status == "NEW"
+        saved = session.get(TransactionEvent, event.id)
+        assert saved.transaction_ref == "stream-001"
+        assert saved.payload["Amount"] == 125.0
+
+
+def test_low_risk_realtime_event_does_not_open_case():
+    from fraudlens.storage import record_realtime_transaction
+
+    sessions = init_database("sqlite:///:memory:")
+    with sessions() as session:
+        event, case = record_realtime_transaction(
+            session,
+            transaction_ref="stream-low",
+            scored_row={
+                "model_name": "logistic_regression", "model_score": 0.02,
+                "risk_percentile": 20.0, "risk_tier": "LOW",
+                "payload": {"Amount": 12.0},
+            },
+        )
+        assert event.id is not None
+        assert case is None
+        assert event.case_id is None
+
+
+def test_realtime_event_rejects_duplicate_reference():
+    import pytest
+    from fraudlens.storage import DuplicateTransactionError, record_realtime_transaction
+
+    sessions = init_database("sqlite:///:memory:")
+    scored = {
+        "model_name": "baseline", "model_score": 0.2,
+        "risk_percentile": 10.0, "risk_tier": "LOW", "payload": {"Amount": 1.0},
+    }
+    with sessions() as session:
+        record_realtime_transaction(session, transaction_ref="same-ref", scored_row=scored)
+        with pytest.raises(DuplicateTransactionError, match="already exists"):
+            record_realtime_transaction(session, transaction_ref="same-ref", scored_row=scored)
