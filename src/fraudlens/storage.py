@@ -993,6 +993,15 @@ def _install_audit_guards(engine) -> None:
              OR (NEW.action IN ('OPENED', 'REPEATED') AND (
                 NEW.actor_user_id IS NOT NULL OR NEW.run_id IS NULL
              ))
+             OR (NEW.action IN ('OPENED', 'REPEATED') AND NOT EXISTS (
+                SELECT 1 FROM model_monitoring_alerts a
+                JOIN model_monitoring_runs r ON r.id = NEW.run_id
+                WHERE a.id = NEW.alert_id AND a.tenant_id = NEW.tenant_id
+                  AND a.latest_run_id = NEW.run_id
+                  AND r.tenant_id = NEW.tenant_id
+                  AND r.environment = a.environment
+                  AND r.champion_model_version_id IS a.champion_model_version_id
+             ))
              OR NEW.action NOT IN ('OPENED', 'REPEATED', 'ACKNOWLEDGED', 'RESOLVED')
             BEGIN SELECT RAISE(ABORT, 'monitoring alert event has invalid tenant, actor or lifecycle evidence'); END
             """,
@@ -1005,6 +1014,26 @@ def _install_audit_guards(engine) -> None:
             CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_alert_events_no_delete
             BEFORE DELETE ON model_monitoring_alert_events
             BEGIN SELECT RAISE(ABORT, 'model_monitoring_alert_events are append-only'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_alert_insert_guard
+            BEFORE INSERT ON model_monitoring_alerts
+            WHEN NEW.status IS NOT 'OPEN'
+             OR NEW.occurrence_count != 1
+             OR NEW.acknowledged_by_user_id IS NOT NULL
+             OR NEW.acknowledged_at IS NOT NULL
+             OR NEW.acknowledgement_rationale IS NOT NULL
+             OR NEW.resolved_by_user_id IS NOT NULL
+             OR NEW.resolved_at IS NOT NULL
+             OR NEW.resolution_rationale IS NOT NULL
+             OR NOT EXISTS (
+                SELECT 1 FROM model_monitoring_runs r
+                WHERE r.id = NEW.latest_run_id
+                  AND r.tenant_id = NEW.tenant_id
+                  AND r.environment = NEW.environment
+                  AND r.champion_model_version_id IS NEW.champion_model_version_id
+             )
+            BEGIN SELECT RAISE(ABORT, 'monitoring alert must start open and reference a same-tenant same-champion run'); END
             """,
             """
             CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_alert_update_guard
@@ -1059,6 +1088,13 @@ def _install_audit_guards(engine) -> None:
              OR NEW.status NOT IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED')
              OR NEW.occurrence_count < OLD.occurrence_count
              OR NEW.last_seen_at < OLD.last_seen_at
+             OR NOT EXISTS (
+                SELECT 1 FROM model_monitoring_runs r
+                WHERE r.id = NEW.latest_run_id
+                  AND r.tenant_id = NEW.tenant_id
+                  AND r.environment = NEW.environment
+                  AND r.champion_model_version_id IS NEW.champion_model_version_id
+             )
             BEGIN SELECT RAISE(ABORT, 'monitoring alert changes require an audited lifecycle transition'); END
             """,
             """
