@@ -52,7 +52,7 @@ fraudlens create-producer --tenant issuer-demo --name "issuer-sandbox"
 fraudlens serve --host 127.0.0.1 --port 5000
 ~~~
 
-Open http://127.0.0.1:5000/login and sign in. The public health endpoint exposes liveness only; authenticated investigator routes are tenant-scoped.
+Open http://127.0.0.1:5000/login and sign in. The public health endpoint exposes liveness only; authenticated investigator routes are tenant-scoped. Platform ML engineers and platform security administrators can open http://127.0.0.1:5000/model-monitoring to inspect tenant-scoped matured-label monitoring reports and incidents. The page verifies stored report digests and records acknowledgement/resolution rationale through the protected API; evaluations are still produced by the scheduled CLI jobs.
 
 ## 4. Generate synthetic events
 
