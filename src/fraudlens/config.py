@@ -115,6 +115,11 @@ class Settings:
             raise RuntimeError("FRAUDLENS_MAX_PENDING_OUTBOX_EVENTS must be positive.")
         if not self.secret_key or len(self.secret_key) < 32:
             raise RuntimeError("FRAUDLENS_SECRET_KEY must contain at least 32 characters in production.")
+        if self.producer_token:
+            raise RuntimeError(
+                "FRAUDLENS_PRODUCER_TOKEN is development-only; production must use "
+                "OAuth2 client credentials and scoped access tokens."
+            )
         if not all((self.oidc_issuer, self.oidc_client_id, self.oidc_client_secret, self.oidc_redirect_uri)):
             raise RuntimeError(
                 "Production investigator authentication requires FRAUDLENS_OIDC_ISSUER, "
