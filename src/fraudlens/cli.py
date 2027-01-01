@@ -68,6 +68,16 @@ def build_parser() -> argparse.ArgumentParser:
     drift.add_argument("--bundle", default="artifacts/model_bundle.joblib")
     drift.add_argument("--output", default="reports/drift_report.csv")
 
+    monitor = sub.add_parser(
+        "monitor-label-drift",
+        help="Compare the active champion across matured, non-overlapping time cohorts",
+    )
+    monitor.add_argument("--tenant-id", type=int, required=True)
+    monitor.add_argument("--cohort-count", type=int, default=8)
+    monitor.add_argument("--cohort-days", type=int, default=7)
+    monitor.add_argument("--maturation-hours", type=int, default=24)
+    monitor.add_argument("--output", default="reports/matured_label_drift.json")
+
     plot = sub.add_parser("plot", help="Create PR-curve and champion confusion-matrix plots")
     plot.add_argument("--bundle", default="artifacts/model_bundle.joblib")
     plot.add_argument("--output-dir", default="reports")
@@ -171,6 +181,34 @@ def main() -> None:
         alembic_config.set_main_option("sqlalchemy.url", target_database_url.replace("%", "%%"))
         command.upgrade(alembic_config, args.revision)
         print(f"Database migration completed: {args.revision}")
+        return
+
+    if args.command == "monitor-label-drift":
+        if settings.environment == "production":
+            settings.validate_production()
+        from fraudlens.model_monitoring import evaluate_matured_label_drift
+        from fraudlens.storage import init_database
+
+        report = evaluate_matured_label_drift(
+            init_database(settings.database_url),
+            tenant_id=args.tenant_id,
+            environment=settings.environment,
+            cohort_count=args.cohort_count,
+            cohort_days=args.cohort_days,
+            maturation_hours=args.maturation_hours,
+        )
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(
+            json.dumps(report, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+        summary = {
+            "status": report["status"],
+            "alert_codes": [item["code"] for item in report.get("alerts", [])],
+            "output": str(output),
+        }
+        print(json.dumps(summary, sort_keys=True))
         return
 
     if args.command == "replay-dlq":
