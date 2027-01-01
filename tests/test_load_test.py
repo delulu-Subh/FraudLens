@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from fraudlens.load_test import build_event_payload, percentile, run_load_test
 
 
@@ -39,7 +41,6 @@ def test_nearest_rank_percentiles():
     assert percentile([], 50) is None
 
 
-
 def test_load_runner_aggregates_http_successes_without_retry(monkeypatch):
     received = []
 
@@ -56,14 +57,12 @@ def test_load_runner_aggregates_http_successes_without_retry(monkeypatch):
             return b"{}"
 
     def fake_urlopen(request, timeout):
-        import json
-
         received.append(json.loads(request.data))
         assert request.get_header("Authorization") == "Bearer test-token"
         assert timeout == 2.0
         return FakeResponse()
 
-    monkeypatch.setattr("scripts.load_test.urlopen", fake_urlopen)
+    monkeypatch.setattr("fraudlens.load_test.urlopen", fake_urlopen)
     report = run_load_test(
         base_url="http://127.0.0.1:5000/",
         token="test-token",
