@@ -78,6 +78,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Signed content-addressed model registry, independent registration/approval separation, approved-only promotion, prior-version rollback and hash-chained governance history.
 - [x] Controlled champion/challenger shadow scoring and same-event, latest-revision matured-label comparison.
 - [x] Evidence-backed, human-approved promotion gate with a 500-label minimum, class-count floor, paired-coverage floor, calibrated-metric checks, 14-day evidence expiry and an independent operator requirement; enforced in the service and database.
+- [x] Direct-SQL bootstrap guard requiring signed held-out AP, ROC-AUC, Brier and log-loss metrics; rollback restricted to an approved target previously deployed in the same environment with a live predecessor.
 - [ ] Tenant-specific model routing.
 - [x] Append-only adjudicated label revisions and delayed-label cohort evaluation.
 - [ ] Broader feedback governance, matured-label drift alerting, and automated monitoring across multiple matured cohorts.
