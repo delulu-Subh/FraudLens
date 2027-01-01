@@ -333,7 +333,7 @@ def _dead_letter(
     dead_letter_stream: str,
     source_stream: str,
     group_name: str,
-    consumer_group: str,
+    consumer_name: str,
     message_id: str,
     fields: dict[str, Any],
     error_type: str,
