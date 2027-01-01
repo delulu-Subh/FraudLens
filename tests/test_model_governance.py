@@ -15,6 +15,7 @@ from fraudlens.artifact_security import sign_model_artifact
 from fraudlens.config import Settings
 from fraudlens.model_registry import (
     ModelRegistryConflictError,
+    ModelRegistryPermissionError,
     ModelRegistryError,
     approve_model_version,
     deploy_approved_model,
@@ -24,7 +25,7 @@ from fraudlens.model_registry import (
     verify_model_governance_chain,
 )
 from fraudlens.security import create_local_user
-from fraudlens.storage import ModelGovernanceEvent, init_database
+from fraudlens.storage import ModelDeployment, ModelGovernanceEvent, ModelVersion, init_database
 
 
 class RegistryProbabilityModel:
@@ -102,12 +103,21 @@ def database(tmp_path: Path):
         password="registry-admin-strong-password",
         role="platform_security_admin",
     )
+    create_local_user(
+        sessions,
+        username="tenant-security-admin",
+        password="tenant-security-admin-strong-password",
+        role="security_admin",
+    )
     with sessions() as session:
         from fraudlens.storage import User
 
         engineer = session.scalar(select(User).where(User.username == "registry-engineer"))
         admin = session.scalar(select(User).where(User.username == "registry-admin"))
-        return sessions, engineer.id, admin.id
+        tenant_admin = session.scalar(
+            select(User).where(User.username == "tenant-security-admin")
+        )
+        return sessions, engineer.id, admin.id, tenant_admin.id
 
 
 def register_candidate(tmp_path, sessions, engineer_id, public_key, private_key, offset=0.0):
@@ -126,7 +136,7 @@ def register_candidate(tmp_path, sessions, engineer_id, public_key, private_key,
 
 
 def test_registry_requires_signature_and_reproducible_training_manifest(tmp_path):
-    sessions, engineer_id, _admin_id = database(tmp_path)
+    sessions, engineer_id, _admin_id, _tenant_admin_id = database(tmp_path)
     private_key, public_key = keypair(tmp_path)
     bundle, manifest = signed_bundle(tmp_path, private_key)
     tampered = bundle + b"tampered"
@@ -143,7 +153,7 @@ def test_registry_requires_signature_and_reproducible_training_manifest(tmp_path
 
 
 def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path):
-    sessions, engineer_id, admin_id = database(tmp_path)
+    sessions, engineer_id, admin_id, tenant_admin_id = database(tmp_path)
     private_key, public_key = keypair(tmp_path)
     candidate_a = register_candidate(
         tmp_path, sessions, engineer_id, public_key, private_key, offset=0.0
@@ -164,6 +174,14 @@ def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path
             candidate_a["model_version"],
             actor_user_id=engineer_id,
             rationale="Self-approval must be rejected by the governance service.",
+        )
+
+    with pytest.raises(ModelRegistryPermissionError, match="not permitted"):
+        approve_model_version(
+            sessions,
+            candidate_a["model_version"],
+            actor_user_id=tenant_admin_id,
+            rationale="Tenant security administrators cannot approve a shared platform model.",
         )
 
     approve_model_version(
@@ -227,7 +245,7 @@ def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path
 
 
 def test_model_governance_event_history_is_append_only(tmp_path):
-    sessions, engineer_id, _admin_id = database(tmp_path)
+    sessions, engineer_id, _admin_id, _tenant_admin_id = database(tmp_path)
     private_key, public_key = keypair(tmp_path)
     candidate = register_candidate(tmp_path, sessions, engineer_id, public_key, private_key)
     with sessions() as session:
@@ -283,6 +301,18 @@ def _login(client, username, password):
 def test_registry_api_requires_independent_admin_approval_and_serves_promoted_bundle(tmp_path):
     private_key, public_key = keypair(tmp_path)
     app = make_web_app(tmp_path, public_key)
+    create_local_user(
+        app.extensions["fraudlens_session_factory"],
+        username="tenant-security-admin",
+        password="tenant-security-admin-strong-password",
+        role="security_admin",
+    )
+    create_local_user(
+        app.extensions["fraudlens_session_factory"],
+        username="tenant-ml-engineer",
+        password="tenant-ml-engineer-strong-password",
+        role="ml_engineer",
+    )
     work = tmp_path / "web-bundle"
     work.mkdir()
     bundle, manifest = signed_bundle(work, private_key, offset=0.02)
@@ -291,6 +321,23 @@ def test_registry_api_requires_independent_admin_approval_and_serves_promoted_bu
     _login(client, "web-registry-engineer", "web-registry-engineer-password")
     allowed_list = client.get("/api/models")
     assert allowed_list.status_code == 200
+    tenant_engineer = app.test_client()
+    _login(
+        tenant_engineer,
+        "tenant-ml-engineer",
+        "tenant-ml-engineer-strong-password",
+    )
+    denied_registration = tenant_engineer.post(
+        "/api/models/register",
+        data={
+            "rationale": "Tenant ML engineers cannot register a shared platform model.",
+            "bundle": (io.BytesIO(bundle), "model_bundle.joblib"),
+            "manifest": (io.BytesIO(manifest), "model_bundle.joblib.manifest.json"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert denied_registration.status_code == 403
+
     registered = client.post(
         "/api/models/register",
         data={
@@ -307,6 +354,18 @@ def test_registry_api_requires_independent_admin_approval_and_serves_promoted_bu
         json={"rationale": "The registering engineer cannot approve this model version."},
     )
     assert self_approval.status_code == 403
+
+    tenant_admin = app.test_client()
+    _login(
+        tenant_admin,
+        "tenant-security-admin",
+        "tenant-security-admin-strong-password",
+    )
+    tenant_denied = tenant_admin.post(
+        f"/api/models/{model_version}/approve",
+        json={"rationale": "Tenant administrators cannot approve shared platform models."},
+    )
+    assert tenant_denied.status_code == 403
 
     admin = app.test_client()
     _login(admin, "web-registry-admin", "web-registry-admin-password")
@@ -332,3 +391,56 @@ def test_registry_api_requires_independent_admin_approval_and_serves_promoted_bu
     assert [item["action"] for item in payload["recent_events"]] == [
         "PROMOTE", "APPROVE", "REGISTER"
     ]
+
+
+
+def test_database_prevents_unlogged_model_state_and_deployment_changes(tmp_path):
+    sessions, engineer_id, admin_id, _tenant_admin_id = database(tmp_path)
+    private_key, public_key = keypair(tmp_path)
+    candidate_a = register_candidate(
+        tmp_path, sessions, engineer_id, public_key, private_key, offset=0.0
+    )
+    candidate_b = register_candidate(
+        tmp_path, sessions, engineer_id, public_key, private_key, offset=0.01
+    )
+
+    with sessions() as session:
+        model = session.get(ModelVersion, candidate_a["model_version"])
+        model.status = "APPROVED"
+        model.approved_by_user_id = admin_id
+        from datetime import UTC, datetime
+
+        model.approved_at = datetime.now(UTC)
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+    approve_model_version(
+        sessions,
+        candidate_a["model_version"],
+        actor_user_id=admin_id,
+        rationale="Approve this model with an auditable event before a valid promotion.",
+    )
+    deploy_approved_model(
+        sessions,
+        candidate_a["model_version"],
+        environment="testing",
+        actor_user_id=admin_id,
+        rationale="Deploy the approved version through the audited service workflow.",
+    )
+
+    with sessions() as session:
+        deployment = session.get(ModelDeployment, "testing")
+        deployment.active_model_version_id = candidate_b["model_version"]
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+    with sessions() as session:
+        model = session.get(ModelVersion, candidate_a["model_version"])
+        model.artifact_sha256 = "f" * 64
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+    assert verify_model_governance_chain(sessions)["valid"] is True

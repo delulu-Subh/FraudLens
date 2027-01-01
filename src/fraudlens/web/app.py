@@ -744,7 +744,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
 
     @app.get("/api/ops/summary")
     @login_required
-    @require_roles("platform_security_admin")
+    @require_roles("security_admin", "platform_security_admin")
     def operations_summary():
         tenant_id = current_user.tenant_id
         now = datetime.now(UTC)

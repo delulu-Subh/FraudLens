@@ -292,9 +292,6 @@ def approve_model_version(
             raise ModelRegistryPermissionError("The registering ML engineer cannot approve their own model.")
         if not verify_model_governance_chain(session_factory)["valid"]:
             raise ModelRegistryConflictError("The model governance event chain is invalid; approval is blocked.")
-        row.status = "APPROVED"
-        row.approved_by_user_id = actor.id
-        row.approved_at = datetime.now(UTC)
         _append_event(
             session,
             action="APPROVE",
@@ -302,6 +299,9 @@ def approve_model_version(
             actor_user_id=actor.id,
             rationale=clean_reason,
         )
+        row.status = "APPROVED"
+        row.approved_by_user_id = actor.id
+        row.approved_at = datetime.now(UTC)
         session.commit()
     return describe_model_version(session_factory, model_version)
 
@@ -325,7 +325,6 @@ def reject_model_version(
             raise ModelRegistryPermissionError("The registering ML engineer cannot reject their own model.")
         if not verify_model_governance_chain(session_factory)["valid"]:
             raise ModelRegistryConflictError("The model governance event chain is invalid; rejection is blocked.")
-        row.status = "REJECTED"
         _append_event(
             session,
             action="REJECT",
@@ -333,6 +332,7 @@ def reject_model_version(
             actor_user_id=actor.id,
             rationale=clean_reason,
         )
+        row.status = "REJECTED"
         session.commit()
     return describe_model_version(session_factory, model_version)
 
@@ -379,9 +379,7 @@ def deploy_approved_model(
         if deployment is None:
             deployment = ModelDeployment(environment=environment)
             session.add(deployment)
-        deployment.active_model_version_id = model_version
-        deployment.updated_by_user_id = actor.id
-        deployment.updated_at = datetime.now(UTC)
+            session.flush()
         _append_event(
             session,
             action=action,
@@ -392,6 +390,9 @@ def deploy_approved_model(
             previous_model_version_id=previous,
             new_model_version_id=model_version,
         )
+        deployment.active_model_version_id = model_version
+        deployment.updated_by_user_id = actor.id
+        deployment.updated_at = datetime.now(UTC)
         session.commit()
     return get_active_model_deployment(session_factory, environment)
 
