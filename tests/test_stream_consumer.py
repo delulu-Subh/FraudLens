@@ -277,6 +277,8 @@ def test_failed_handler_stays_pending_then_moves_to_consumer_dlq():
     assert redis.acks == [message[0]]
     assert redis.dead_letters[0][0] == "fraudlens:events:consumer-dead"
     assert redis.dead_letters[0][1]["error_type"] == "RuntimeError"
+    assert redis.dead_letters[0][1]["consumer_group"] == "fraudlens-workers"
+    assert redis.dead_letters[0][1]["consumer_name"] == "consumer-b"
 
 
 def test_malformed_stream_message_is_dead_lettered_before_ack():
@@ -300,4 +302,6 @@ def test_malformed_stream_message_is_dead_lettered_before_ack():
     assert redis.dead_letters[0][1]["error_type"] == "ConsumerEventError"
     assert redis.dead_letters[0][1]["stream_entry_id"] == message_id
     assert redis.dead_letters[0][1]["event_id"] == fields["event_id"]
+    assert redis.dead_letters[0][1]["consumer_group"] == "fraudlens-workers"
+    assert redis.dead_letters[0][1]["consumer_name"] == "consumer-a"
     assert handler.calls == []
