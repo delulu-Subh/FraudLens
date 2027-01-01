@@ -1009,4 +1009,17 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             return jsonify({"error": "Internal server error.", "code": "INTERNAL_ERROR"}), 500
         return render_template("error.html", code=500, message="The request could not be completed."), 500
 
+    # Flask-Limiter adds rate-limit headers after endpoint handlers and can
+    # overwrite Retry-After on 503 responses. Keep retry hints deterministic for
+    # queue backpressure and queue-state outages.
+    def preserve_backpressure_retry_after(response):
+        if response.status_code == 503 and request.path == "/api/transactions":
+            payload = response.get_json(silent=True) or {}
+            if payload.get("code") in {"BACKPRESSURE", "QUEUE_STATE_UNAVAILABLE"}:
+                response.headers["Retry-After"] = "5"
+        return response
+
+    # Flask applies after_request callbacks in reverse registration order;
+    # insert at position zero so this policy runs after Flask-Limiter.
+    app.after_request_funcs.setdefault(None, []).insert(0, preserve_backpressure_retry_after)
     return app
