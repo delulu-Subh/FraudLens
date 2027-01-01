@@ -96,7 +96,7 @@ class ConsumedEventReceipt(Base):
     __table_args__ = (
         UniqueConstraint(
             "tenant_id",
-            "consumer_name",
+            "consumer_group",
             "event_id",
             name="uq_consumed_event_receipt",
         ),
@@ -104,7 +104,7 @@ class ConsumedEventReceipt(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
-    consumer_name: Mapped[str] = mapped_column(String(80))
+    consumer_group: Mapped[str] = mapped_column(String(80))
     event_id: Mapped[str] = mapped_column(String(36))
     event_type: Mapped[str] = mapped_column(String(80))
     payload_hash: Mapped[str] = mapped_column(String(64))
