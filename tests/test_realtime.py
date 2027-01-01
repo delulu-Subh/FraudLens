@@ -7,7 +7,11 @@ from fraudlens.realtime import (
     score_transaction,
     validate_transaction_payload,
 )
-from fraudlens.simulator import build_simulated_transaction, iter_simulated_transactions
+from fraudlens.simulator import (
+    build_simulated_transaction,
+    iter_simulated_transactions,
+    post_transaction,
+)
 
 
 class AmountProbabilityModel:
@@ -83,3 +87,8 @@ def test_simulator_iterator_is_reproducible():
     second = list(iter_simulated_transactions(bundle, count=4, anomaly_rate=0.5, seed=9))
     assert [row["scenario"] for row in first] == [row["scenario"] for row in second]
     assert [list(row["features"].values()) for row in first] == [list(row["features"].values()) for row in second]
+
+
+def test_simulator_rejects_non_http_api_urls():
+    with pytest.raises(ValueError, match="HTTP"):
+        post_transaction("file:///etc/passwd", {}, api_token="test-token")
