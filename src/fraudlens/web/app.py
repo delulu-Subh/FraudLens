@@ -58,10 +58,10 @@ from fraudlens.security import (
 from fraudlens.storage import (
     AuditEvent,
     Case,
-    DuplicateTransactionError,
-    TransactionEvent,
-    OutboxEvent,
     ConsumedEventReceipt,
+    DuplicateTransactionError,
+    OutboxEvent,
+    TransactionEvent,
     User,
     append_audit_event,
     authenticate_producer_client,
