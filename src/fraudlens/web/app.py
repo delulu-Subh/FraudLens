@@ -149,6 +149,50 @@ def _safe_redirect_target(candidate: str | None) -> str | None:
     return candidate
 
 
+def _broker_metrics(broker_url: str | None) -> dict:
+    """Return bounded, low-cardinality Redis Streams health without exposing endpoints."""
+    if not broker_url:
+        return {"status": "not_configured"}
+    client = None
+    try:
+        from redis import Redis
+
+        client = Redis.from_url(
+            broker_url,
+            decode_responses=True,
+            socket_connect_timeout=1.0,
+            socket_timeout=2.0,
+            health_check_interval=30,
+        )
+        client.ping()
+        stream_name = "fraudlens:events"
+        groups = []
+        if client.exists(stream_name):
+            for group in client.xinfo_groups(stream_name):
+                groups.append({
+                    "name": str(group.get("name", "")),
+                    "consumers": int(group.get("consumers", 0) or 0),
+                    "pending": int(group.get("pending", 0) or 0),
+                    "last_delivered_id": str(group.get("last-delivered-id", "")),
+                })
+        return {
+            "status": "connected",
+            "stream_length": int(client.xlen(stream_name)),
+            "publisher_dead_letter_length": int(client.xlen("fraudlens:events:dead")),
+            "consumer_dead_letter_length": int(client.xlen("fraudlens:events:consumer-dead")),
+            "consumer_groups": groups,
+            "pending_messages": sum(group["pending"] for group in groups),
+        }
+    except Exception as exc:
+        return {"status": "unavailable", "error_type": type(exc).__name__}
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+
 def create_app(settings: Settings | None = None, feature_provider=None) -> Flask:
     cfg = settings or Settings.from_env()
     cfg.validate_production()
@@ -501,8 +545,10 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             oldest_age_seconds = max(0.0, (now - oldest_utc).total_seconds())
         backlog = int(pending) + int(processing)
         backpressured = backlog >= cfg.max_pending_outbox_events
+        broker = _broker_metrics(cfg.broker_url)
+        degraded = backpressured or dead or broker["status"] == "unavailable"
         return jsonify({
-            "status": "degraded" if backpressured or dead else "healthy",
+            "status": "degraded" if degraded else "healthy",
             "tenant_id": tenant_id,
             "outbox": {
                 "pending": int(pending),
@@ -514,6 +560,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                 "oldest_unpublished_age_seconds": oldest_age_seconds,
             },
             "consumer_receipts": int(receipts),
+            "broker": broker,
             "sampled_at": now.isoformat(),
         })
 
