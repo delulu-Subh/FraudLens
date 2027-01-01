@@ -151,6 +151,22 @@ def test_access_token_expiry_and_parent_revocation_are_enforced(tmp_path):
     )
     refreshed = response.get_json()["access_token"]
     assert authenticate_producer_access_token(sessions, refreshed) is not None
+    revoke_response = client.post(
+        "/oauth/revoke",
+        data={"token": refreshed},
+        headers={"Authorization": _basic_header(client_id, client_secret)},
+    )
+    assert revoke_response.status_code == 200
+    assert authenticate_producer_access_token(sessions, refreshed) is None
+
+    response = client.post(
+        "/oauth/token",
+        data={"grant_type": "client_credentials"},
+        headers={"Authorization": _basic_header(client_id, client_secret)},
+    )
+    assert authenticate_producer_access_token(
+        sessions, response.get_json()["access_token"]
+    ) is not None
     revoke_producer_credential(sessions, client_id)
     assert authenticate_producer_access_token(sessions, refreshed) is None
 
@@ -179,7 +195,7 @@ def test_production_ingestion_guard_rejects_legacy_client_secret_and_accepts_sco
 
     @require_producer
     def protected():
-        return jsonify({"producer_id": g.producer["public_id"]})
+        return jsonify({"producer_id": g.producer["public_id"]}), 200
 
     with app.test_request_context(
         "/api/transactions",
