@@ -165,6 +165,7 @@ def test_replay_rejects_invalid_or_missing_dlq_payload_without_publishing():
                     dead_message_id,
                     {
                         "event_id": str(uuid4()),
+                        "source_stream": "fraudlens:events",
                         "original_fields": json.dumps(
                             {
                                 "event_id": event_id,
