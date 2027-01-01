@@ -119,6 +119,12 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
         tables_at_0008 = set(inspect(engine).get_table_names())
         assert "model_versions" in tables_at_0008
         assert "model_shadow_predictions" not in tables_at_0008
+        assert {
+            "model_monitoring_runs",
+            "model_monitoring_alerts",
+            "model_monitoring_alert_events",
+            "model_monitoring_notifications",
+        }.isdisjoint(tables_at_0008)
         event_columns_at_0008 = {
             column["name"] for column in inspect(engine).get_columns("transaction_events")
         }
