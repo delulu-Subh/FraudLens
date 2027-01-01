@@ -54,7 +54,11 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Tenant-scoped transactional outbox committed atomically with scored events/cases.
 - [x] Separate Redis Streams publisher worker with leased claims, exponential retry and publisher dead-letter stream.
 - [x] Extend PostgreSQL RLS and CI checks to the outbox table.
-- [ ] Consumer groups/acknowledgements, consumer idempotency store, consumer-side retries/DLQ and replay.
+- [x] Redis Streams consumer groups with stale pending-message reclaim and ACK-after-commit.
+- [x] Tenant-scoped database idempotency receipts; duplicate and tampered stream-message detection.
+- [x] Configurable consumer delivery ceiling and consumer-side dead-letter stream.
+- [ ] Install a production domain handler and verify every external side effect uses event-ID idempotency.
+- [ ] Replay/backpressure policy, broker failover and production consumer observability.
 - [ ] Backpressure, circuit breakers, timeouts and graceful degradation.
 - [ ] Online/offline feature store, trusted entity history and cold-start policies.
 - [ ] Production model registry, approvals, rollback and champion/challenger deployment.
