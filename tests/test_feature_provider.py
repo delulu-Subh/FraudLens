@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import base64
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
+
+from fraudlens.feature_provider import (
+    FeatureProviderError,
+    FeatureProviderResult,
+    SignedIssuerRestFeatureProvider,
+    _canonical_json,
+    validate_provider_result,
+)
+
+
+class FakeResponse:
+    def __init__(self, payload: dict):
+        self.content = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+    def raise_for_status(self):
+        return None
+
+
+def _signed_provider(tmp_path: Path, *, mutate=None, signed_at=None):
+    private_key = Ed25519PrivateKey.generate()
+    public_path = tmp_path / "issuer-response-public.pem"
+    cert_path = tmp_path / "client.crt"
+    key_path = tmp_path / "client.key"
+    ca_path = tmp_path / "issuer-ca.pem"
+    public_path.write_bytes(
+        private_key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    )
+    cert_path.write_text("test certificate placeholder", encoding="utf-8")
+    key_path.write_text("test key placeholder", encoding="utf-8")
+    ca_path.write_text("test CA placeholder", encoding="utf-8")
+
+    now = datetime.now(UTC)
+    envelope = {
+        "key_id": "issuer-ed25519-2027",
+        "source_system": "issuer-sandbox",
+        "record_id": "issuer-record-10001",
+        "record_version": "revision-7",
+        "tenant_id": 12,
+        "producer_id": "a" * 16,
+        "transaction_id": "txn-10001",
+        "event_time": now.isoformat(),
+        "schema_version": "issuer-v1",
+        "signed_at": (signed_at or now).isoformat(),
+        "facts": {"amount": 125.25, "mcc": 5411},
+    }
+    if mutate:
+        mutate(envelope)
+    signature = base64.b64encode(private_key.sign(_canonical_json(envelope))).decode("ascii")
+    signed_envelope = {**envelope, "signature": signature}
+
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append((url, kwargs))
+        response_payload = dict(signed_envelope)
+        if kwargs.get("tamper_response"):
+            response_payload["facts"]["amount"] = 9999
+        return FakeResponse(response_payload)
+
+    provider = SignedIssuerRestFeatureProvider(
+        base_url="https://issuer.example/api",
+        service_token="issuer-service-token-" + ("x" * 40),
+        source_system="issuer-sandbox",
+        response_public_key_file=public_path,
+        response_key_id="issuer-ed25519-2027",
+        feature_map={"Amount": "facts.amount", "MCC": "facts.mcc"},
+        client_certificate_file=cert_path,
+        client_key_file=key_path,
+        ca_file=ca_path,
+        timeout_seconds=4,
+        request_get=fake_get,
+    )
+    return provider, envelope, signed_envelope, calls
+
+
+def test_signed_issuer_adapter_verifies_signature_mtls_and_returns_lineage(tmp_path):
+    provider, envelope, _signed, calls = _signed_provider(tmp_path)
+    result = provider.build_features(
+        tenant_id=12,
+        producer_id="a" * 16,
+        transaction_id="txn-10001",
+        facts=None,
+        event_time=envelope["event_time"],
+        schema_version="issuer-v1",
+    )
+
+    assert isinstance(result, FeatureProviderResult)
+    assert result.features == {"Amount": 125.25, "MCC": 5411.0}
+    assert result.provenance["signature_verified"] is True
+    assert result.provenance["source_system"] == "issuer-sandbox"
+    assert result.provenance["source_record_id"] == "issuer-record-10001"
+    assert result.provenance["signing_key_id"] == "issuer-ed25519-2027"
+    assert calls[0][0] == (
+        "https://issuer.example/api/v1/tenants/12/producers/"
+        + ("a" * 16)
+        + "/transactions/txn-10001"
+    )
+    kwargs = calls[0][1]
+    assert kwargs["cert"][0].endswith("client.crt")
+    assert kwargs["verify"].endswith("issuer-ca.pem")
+    assert kwargs["timeout"] == (3.0, 4.0)
+
+
+@pytest.mark.parametrize(
+    "mutation, message",
+    [
+        (lambda payload: payload.update({"tenant_id": 99}), "identity or schema"),
+        (lambda payload: payload.update({"producer_id": "b" * 16}), "identity or schema"),
+        (lambda payload: payload.update({"schema_version": "issuer-v2"}), "identity or schema"),
+    ],
+)
+def test_signed_issuer_adapter_rejects_signed_identity_mismatch(tmp_path, mutation, message):
+    provider, envelope, _signed, _calls = _signed_provider(tmp_path, mutate=mutation)
+    with pytest.raises(FeatureProviderError, match=message):
+        provider.build_features(
+            tenant_id=12,
+            producer_id="a" * 16,
+            transaction_id="txn-10001",
+            facts=None,
+            event_time=envelope["event_time"],
+            schema_version="issuer-v1",
+        )
+
+
+def test_signed_issuer_adapter_rejects_tampered_signature(tmp_path):
+    provider, envelope, _signed, calls = _signed_provider(tmp_path)
+    original = provider.request_get
+
+    def tampering_get(url, **kwargs):
+        response = original(url, **kwargs)
+        decoded = json.loads(response.content)
+        decoded["facts"]["amount"] = 9999
+        response.content = json.dumps(decoded).encode("utf-8")
+        return response
+
+    provider.request_get = tampering_get
+    with pytest.raises(FeatureProviderError, match="signature verification"):
+        provider.build_features(
+            tenant_id=12,
+            producer_id="a" * 16,
+            transaction_id="txn-10001",
+            facts=None,
+            event_time=envelope["event_time"],
+            schema_version="issuer-v1",
+        )
+
+
+def test_signed_issuer_adapter_rejects_stale_signed_response(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(
+        tmp_path,
+        signed_at=datetime.now(UTC) - timedelta(minutes=6),
+    )
+    with pytest.raises(FeatureProviderError, match="freshness"):
+        provider.build_features(
+            tenant_id=12,
+            producer_id="a" * 16,
+            transaction_id="txn-10001",
+            facts=None,
+            event_time=envelope["event_time"],
+            schema_version="issuer-v1",
+        )
+
+
+def test_signed_issuer_adapter_refuses_producer_facts(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(tmp_path)
+    with pytest.raises(FeatureProviderError, match="does not accept"):
+        provider.build_features(
+            tenant_id=12,
+            producer_id="a" * 16,
+            transaction_id="txn-10001",
+            facts={"amount": 125.25},
+            event_time=envelope["event_time"],
+            schema_version="issuer-v1",
+        )
+
+
+def test_production_provider_result_requires_verified_provenance():
+    with pytest.raises(FeatureProviderError, match="must return signed"):
+        validate_provider_result(
+            {"Amount": 1.0},
+            ["Amount"],
+            require_provenance=True,
+        )
+
+
+def test_provider_result_rejects_incomplete_or_unverified_lineage():
+    result = FeatureProviderResult(
+        features={"Amount": 1.0},
+        provenance={"signature_verified": False},
+    )
+    with pytest.raises(FeatureProviderError, match="incomplete provenance"):
+        validate_provider_result(result, ["Amount"], require_provenance=True)
