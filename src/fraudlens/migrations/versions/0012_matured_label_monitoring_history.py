@@ -6,7 +6,7 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy import text
 
-revision = "0012_matured_label_monitoring_history"
+revision = "0012_monitoring_history"
 down_revision = "0011_bootstrap_rollback_guards"
 branch_labels = None
 depends_on = None
