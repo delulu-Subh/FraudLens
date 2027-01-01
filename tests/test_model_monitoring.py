@@ -4,7 +4,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -21,8 +20,8 @@ from fraudlens.storage import (
     ModelShadowAssignment,
     ModelShadowPrediction,
     ModelVersion,
-    TransactionLabelEvent,
     TransactionEvent,
+    TransactionLabelEvent,
     User,
     append_transaction_label,
     init_database,
