@@ -1070,8 +1070,12 @@ def _install_audit_guards(engine) -> None:
              OR NEW.run_id IS NOT OLD.run_id
              OR NEW.payload IS NOT OLD.payload
              OR NEW.created_at IS NOT OLD.created_at
+             OR NEW.attempts < OLD.attempts
              OR NEW.status NOT IN ('PENDING', 'PROCESSING', 'SENT', 'DEAD')
-            BEGIN SELECT RAISE(ABORT, 'monitoring notification identity is immutable'); END
+             OR (OLD.status = 'PENDING' AND NEW.status NOT IN ('PENDING', 'PROCESSING'))
+             OR (OLD.status = 'PROCESSING' AND NEW.status NOT IN ('PROCESSING', 'PENDING', 'SENT', 'DEAD'))
+             OR (OLD.status IN ('SENT', 'DEAD') AND NEW.status IS NOT OLD.status)
+            BEGIN SELECT RAISE(ABORT, 'monitoring notification identity or delivery state is invalid'); END
             """,
             """
             CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_notifications_no_delete
