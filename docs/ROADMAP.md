@@ -71,7 +71,8 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Bounded consumer-group pending-age sampling (messages idle for at least five minutes) and security-admin alert codes for outbox saturation, dead rows, broker failure, DLQ growth and stalled consumers.
 - [x] Guarded single-record replay from publisher and consumer DLQs, with envelope and persisted-outbox validation.
 - [ ] Broker failover, external alert routing/on-call integration and production retention automation.
-- [ ] Replay procedures, circuit breakers for all upstream dependencies and graceful degradation under broker/provider outages.
+- [x] Documented operator-controlled single-record replay for publisher and consumer DLQs, including validation and duplicate-delivery caveats.
+- [ ] Circuit breakers for upstream dependencies and graceful degradation under broker/provider outages.
 - [ ] Online/offline feature store, trusted entity history and cold-start policies.
 - [ ] Production model registry, approvals, rollback and champion/challenger deployment.
 - [ ] Delayed-label reconciliation, feedback governance and concept-drift performance monitoring.
