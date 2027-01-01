@@ -136,6 +136,8 @@ The issuer contract is application-defined. A bank/processor must explicitly imp
 - GET /api/health — unauthenticated liveness probe.
 - GET /api/ready — database and model readiness probe.
 - POST /api/transactions — bearer-authenticated producer ingestion; response includes the transaction ID, risk tier and case-created flag only.
+- POST /oauth/token — production OAuth2 client_credentials token endpoint.
+- POST /oauth/revoke — authenticated access-token revocation.
 - GET /api/realtime/summary — signed-in user's tenant summary.
 - GET /api/realtime/events?after=0&limit=50 — signed-in user's tenant event feed.
 - GET /api/stream — signed-in user's tenant SSE stream.
@@ -211,7 +213,24 @@ fraudlens outbox-worker --poll-interval 1 --batch-size 100 --max-attempts 8
 
 Production requires `FRAUDLENS_BROKER_URL` to use `rediss://` and `ssl_cert_reqs=required`. Keep this worker separate from the web process and do not expose the migration database URL to it. The worker uses the restricted runtime database role, iterates active tenants and dispatches each tenant under the transaction-local RLS context.
 
-**Delivery guarantee:** this implementation is at-least-once, not exactly-once. A crash after Redis accepts `XADD` but before PostgreSQL records the published state can cause the same outbox event to be emitted again. Consumers must persist/deduplicate the stable `event_id` before applying non-idempotent side effects. Redis stream retention, consumer groups, acknowledgements, replay, consumer retry/DLQ policy, and broker persistence/replication still need an operator policy and downstream consumer implementation. The outbox DLQ records exhausted publisher failures; it is not a substitute for consumer-side DLQ handling.
+**Delivery guarantee:** publisher delivery is at-least-once, not exactly-once. A crash after Redis accepts XADD but before PostgreSQL records the published state can cause the same outbox event to be emitted again. The repository includes a Redis Streams consumer-group worker with stale-message reclaim, tenant-scoped database idempotency receipts, ACK-after-commit, a delivery-attempt ceiling and a consumer dead-letter stream. Configure Redis/Valkey 6.2 or newer for XAUTOCLAIM support and set FRAUDLENS_EVENT_HANDLER=module:factory in production.
+
+Run one consumer pass:
+
+~~~powershell
+$env:FRAUDLENS_EVENT_HANDLER = "my_fraudlens_handlers:build_handler"
+fraudlens outbox-consumer --group fraudlens-workers --consumer-name analyst-worker-01 --once --batch-size 100 --max-delivery-attempts 8
+~~~
+
+Run continuously under a process supervisor:
+
+~~~powershell
+fraudlens outbox-consumer --group fraudlens-workers --consumer-name analyst-worker-01 --batch-size 100 --block-ms 1000 --claim-idle-ms 60000 --max-delivery-attempts 8
+~~~
+
+The configured handler must implement handle_event(session, event). It runs inside the same database transaction as the consumed-event receipt; raise an exception to roll back both and leave the Redis message pending for retry. Duplicate event IDs with the same payload are skipped and ACKed after the committed receipt is found. Reuse of a stream message ID with different content is treated as poison and routed to fraudlens:events:consumer-dead. Repeated handler failures are also dead-lettered after max-delivery-attempts. The publisher DLQ is fraudlens:events:dead; the consumer DLQ is fraudlens:events:consumer-dead.
+
+The database receipt makes database-local handler effects atomic with the receipt, but cannot make an arbitrary external HTTP side effect exactly-once. Any handler that calls an external service must pass the stable event_id as that service's idempotency key (or write its own transactional outbox in the handler's database transaction).
 
 ## Expected local data flow
 
@@ -238,6 +257,6 @@ Producer credential
 
 ## Remaining production gap
 
-The local SSE implementation polls the database and is not a horizontally scalable browser event transport. The publisher outbox/Redis Streams path is at-least-once; downstream consumer groups, acknowledgements, consumer-side idempotency, retries/DLQ, replay/backpressure, and broker failover are not implemented. The generic signed issuer contract still requires a real issuer/processor sandbox integration and verified field semantics, data lineage, freshness/replay policies and online/offline feature parity. Deployment-specific OIDC tenant configuration, producer/client secret provisioning, external immutable audit replication, privacy/retention workflows, production load/latency and recovery tests, and an independent penetration test remain outstanding.
+The local SSE implementation polls the database and is not a horizontally scalable browser event transport. The publisher and consumer-group infrastructure now includes tenant-scoped idempotency receipts, ACK-after-commit, stale-message reclaim and consumer DLQ handling. A production domain handler must still be installed and any external side effect must use the event_id as its idempotency key. Replay/backpressure, broker failover and consumer/business observability remain to be configured. The generic signed issuer contract still requires a real issuer/processor sandbox integration and verified field semantics, data lineage, freshness/replay policies and online/offline feature parity. Deployment-specific OIDC tenant configuration, producer/client secret provisioning, external immutable audit replication, privacy/retention workflows, production load/latency and recovery tests, and an independent penetration test remain outstanding.
 
 FraudLens remains a prototype/research platform. Do not connect it to live payment authorization or real cardholder data.
