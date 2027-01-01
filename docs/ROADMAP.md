@@ -63,7 +63,8 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Redis Streams consumer groups with stale pending-message reclaim and ACK-after-commit.
 - [x] Tenant-scoped database idempotency receipts; duplicate and tampered stream-message detection.
 - [x] Configurable consumer delivery ceiling and consumer-side dead-letter stream.
-- [ ] Install a production domain handler and verify every external side effect uses event-ID idempotency.
+- [x] Provide a reusable signed HTTPS webhook event handler with HMAC-SHA256, TLS verification, bounded timeouts, redirect refusal and stable event-ID idempotency headers.
+- [ ] Install a domain-specific production handler/receiver and verify every external side effect uses event-ID idempotency.
 - [x] Per-tenant outbox high-water backpressure with retryable HTTP 503 responses and an indexed queue-depth query.
 - [x] Security-admin-only tenant operations summary with pending/processing/dead counts, oldest unpublished age, Redis stream depth, consumer-group pending counts and DLQ lengths.
 - [x] Disable persistent SSE on production web workers and use bounded five-second tenant polling; retain SSE for local development.
