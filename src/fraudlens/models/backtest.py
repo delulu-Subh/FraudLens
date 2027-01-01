@@ -15,7 +15,6 @@ from fraudlens.data.split import rolling_origin_splits
 from fraudlens.metrics import choose_cost_threshold, evaluate_scores
 from fraudlens.models.factory import build_isolation_forest, build_supervised_models
 
-
 SUMMARY_METRICS = (
     "average_precision",
     "roc_auc",
