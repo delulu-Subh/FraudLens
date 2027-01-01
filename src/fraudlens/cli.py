@@ -224,11 +224,11 @@ def main() -> None:
             with sessions() as session:
                 known_ids = set(
                     session.scalars(
-                    select(Tenant.id).where(
-                        Tenant.id.in_(tenant_ids),
-                        Tenant.active.is_(True),
-                    )
-                ).all()
+                        select(Tenant.id).where(
+                            Tenant.id.in_(tenant_ids),
+                            Tenant.active.is_(True),
+                        )
+                    ).all()
                 )
             unknown_ids = sorted(set(tenant_ids) - known_ids)
             if unknown_ids:
@@ -327,11 +327,11 @@ def main() -> None:
             with sessions() as session:
                 known_ids = set(
                     session.scalars(
-                    select(Tenant.id).where(
-                        Tenant.id.in_(tenant_ids),
-                        Tenant.active.is_(True),
-                    )
-                ).all()
+                        select(Tenant.id).where(
+                            Tenant.id.in_(tenant_ids),
+                            Tenant.active.is_(True),
+                        )
+                    ).all()
                 )
             unknown_ids = sorted(set(tenant_ids) - known_ids)
             if unknown_ids:
