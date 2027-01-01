@@ -12,7 +12,12 @@ from sqlalchemy.exc import IntegrityError
 from werkzeug.exceptions import abort
 from werkzeug.security import generate_password_hash
 
-from fraudlens.storage import User, authenticate_producer, get_tenant_id
+from fraudlens.storage import (
+    User,
+    authenticate_producer,
+    authenticate_producer_access_token,
+    get_tenant_id,
+)
 
 ROLE_NAMES = {
     "fraud_analyst", "senior_investigator", "ml_engineer", "security_admin", "auditor"
@@ -80,7 +85,17 @@ def require_producer(view):
         if not separator or scheme.lower() != "bearer":
             return jsonify({"error": "Producer authentication required.", "code": "UNAUTHORIZED"}), 401
         session_factory = current_app.extensions["fraudlens_session_factory"]
-        producer = authenticate_producer(session_factory, token.strip())
+        settings = current_app.config["FRAUDLENS_SETTINGS"]
+        if settings.environment == "production":
+            producer = authenticate_producer_access_token(
+                session_factory,
+                token.strip(),
+                required_scope="transactions:write",
+            )
+        else:
+            # The one-time producer secret remains a local simulator credential.
+            # Production accepts only short-lived OAuth2 bearer access tokens.
+            producer = authenticate_producer(session_factory, token.strip())
         if producer is None:
             return jsonify({"error": "Producer authentication required.", "code": "UNAUTHORIZED"}), 401
         g.producer = producer
