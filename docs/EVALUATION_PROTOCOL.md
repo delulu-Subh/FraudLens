@@ -46,6 +46,25 @@ The supplied costs are assumptions, not empirically estimated loss. Run a sensit
 | Capacity constraint | Fixed alert budgets | All score models | Recall at top 0.1%, 0.25%, 0.5%, 1% |
 | Drift stress | Shifted features | Champion | PSI, score distribution, alerts, later labelled performance |
 
+
+## Matured-label cohort monitoring
+
+The monitoring path evaluates the active champion on non-overlapping, complete UTC cohorts rather than treating one rolling 90-day aggregate as a trend. The default report uses eight seven-day cohorts, excludes the configured maturation interval (24 hours by default), and compares the newest complete cohort with the immediately preceding three cohorts. Event inclusion uses the persisted transaction-event creation timestamp; this is an operational cohort clock, not a claim that issuer event-time semantics have been validated.
+
+For each cohort, the report uses only the latest append-only adjudication revision and reports event count, label coverage, score coverage, class counts, AP, ROC-AUC, operating-point metrics, and calibrated Brier/log-loss where score semantics permit. A cohort is eligible for a metric comparison only when it has at least 100 scored labelled events, at least 10 positives, at least 10 negatives, and a defined AP. A truncated sample (20,000 events) suppresses all drift comparisons rather than issuing alerts from a biased partial sample. Insufficient baseline or current-cohort evidence is reported explicitly; missing evidence is not interpreted as stable performance.
+
+The initial advisory signals are:
+
+- AVERAGE_PRECISION_DEGRADATION: latest-cohort AP is at least 0.05 below the median AP of the preceding three eligible cohorts.
+- BRIER_SCORE_DEGRADATION: calibrated latest-cohort Brier score is at least 0.02 worse than the median calibrated baseline. This alert is suppressed unless all baseline cohorts and the current cohort have calibrated probabilities.
+- LABEL_PREVALENCE_SHIFT: current matured-label prevalence is below half or above twice the median baseline prevalence.
+- LABEL_COVERAGE_LOW: fewer than 80% of events in a sufficiently large latest cohort have an adjudicated label.
+- SCORED_LABEL_COVERAGE_LOW: fewer than 99% of adjudicated events have a valid finite champion score.
+
+These thresholds are starting operational heuristics, not statistically validated control limits, confidence bounds, or production approval criteria. Alerts require investigator/model-risk review of data quality, label policy, cohort mix, and feature/provider changes. They do not modify thresholds, labels, cases, model assignments, or deployments. They do not replace the stricter 500-paired-label, 25-per-class, 95%-coverage promotion evidence gate.
+
+Authenticated platform model-governance operators can inspect the tenant-scoped report at GET /api/models/monitoring/delayed-label-drift. A trusted scheduled job can run fraudlens monitor-label-drift --tenant-id <id> --output reports/matured_label_drift.json. Recurring scheduling and external alert delivery are deployment responsibilities; the CLI does not send notifications or automatically promote a model.
+
 ## Reporting rules
 
 1. Report fraud prevalence in each partition.
