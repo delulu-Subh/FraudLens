@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -12,7 +13,6 @@ from pathlib import Path, PurePosixPath
 
 from sqlalchemy import func, select
 
-from fraudlens.artifact_security import read_verified_model_artifact
 from fraudlens.scoring import load_bundle
 from fraudlens.storage import (
     ModelDeployment,
@@ -164,8 +164,6 @@ def _model_metrics(bundle: dict) -> dict:
             if isinstance(value, bool):
                 continue
             if isinstance(value, (int, float)):
-                import math
-
                 if math.isfinite(float(value)):
                     selected[key] = float(value)
         output[str(name)[:80]] = selected
