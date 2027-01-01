@@ -162,7 +162,12 @@ def _safe_redirect_target(candidate: str | None) -> str | None:
 
 
 def _broker_metrics(broker_url: str | None) -> dict:
-    """Return bounded, low-cardinality Redis Streams health without exposing endpoints."""
+    """Return bounded Redis Streams health without exposing broker endpoints.
+
+    Pending-age inspection is capped at 100 entries per consumer group so the
+    admin endpoint remains bounded even when a stream has a large pending list.
+    The metrics describe the shared broker, not a single tenant.
+    """
     if not broker_url:
         return {"status": "not_configured"}
     client = None
@@ -181,14 +186,51 @@ def _broker_metrics(broker_url: str | None) -> dict:
         groups = []
         if client.exists(stream_name):
             for group in client.xinfo_groups(stream_name):
+                group_name = str(group.get("name", ""))
+                pending = int(group.get("pending", 0) or 0)
+                pending_age_status = "not_applicable"
+                stale_pending_sample_count = 0
+                max_sampled_pending_idle_ms = None
+                if pending:
+                    try:
+                        stale_entries = client.xpending_range(
+                            stream_name,
+                            group_name,
+                            min="-",
+                            max="+",
+                            count=100,
+                            idle=300_000,
+                        )
+                        pending_age_status = "available"
+                        stale_pending_sample_count = len(stale_entries or [])
+                        sampled_ages = []
+                        for entry in stale_entries or []:
+                            raw_age = entry.get(
+                                "time_since_delivered",
+                                entry.get(b"time_since_delivered", 0),
+                            )
+                            try:
+                                sampled_ages.append(max(0, int(raw_age)))
+                            except (TypeError, ValueError):
+                                continue
+                        if sampled_ages:
+                            max_sampled_pending_idle_ms = max(sampled_ages)
+                    except Exception:
+                        # Do not report a healthy consumer when pending-age
+                        # inspection itself is unavailable.
+                        pending_age_status = "unavailable"
                 groups.append({
-                    "name": str(group.get("name", "")),
+                    "name": group_name,
                     "consumers": int(group.get("consumers", 0) or 0),
-                    "pending": int(group.get("pending", 0) or 0),
+                    "pending": pending,
                     "last_delivered_id": str(group.get("last-delivered-id", "")),
+                    "pending_age_status": pending_age_status,
+                    "stale_pending_sample_count": stale_pending_sample_count,
+                    "max_sampled_pending_idle_ms": max_sampled_pending_idle_ms,
                 })
         return {
             "status": "connected",
+            "scope": "shared_broker_global",
             "stream_length": int(client.xlen(stream_name)),
             "publisher_dead_letter_length": int(client.xlen("fraudlens:events:dead")),
             "consumer_dead_letter_length": int(client.xlen("fraudlens:events:consumer-dead")),
@@ -558,9 +600,28 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         backlog = int(pending) + int(processing)
         backpressured = backlog >= cfg.max_pending_outbox_events
         broker = _broker_metrics(cfg.broker_url)
-        degraded = backpressured or dead or broker["status"] == "unavailable"
+        alerts = []
+        if backpressured:
+            alerts.append("OUTBOX_BACKPRESSURE")
+        if dead:
+            alerts.append("OUTBOX_DEAD_LETTERS_PRESENT")
+        if broker["status"] == "unavailable":
+            alerts.append("BROKER_UNAVAILABLE")
+        if broker.get("publisher_dead_letter_length", 0):
+            alerts.append("PUBLISHER_DLQ_NOT_EMPTY")
+        if broker.get("consumer_dead_letter_length", 0):
+            alerts.append("CONSUMER_DLQ_NOT_EMPTY")
+        for group in broker.get("consumer_groups", []):
+            if group.get("pending_age_status") == "unavailable" and group.get("pending", 0):
+                alerts.append("CONSUMER_PENDING_AGE_UNAVAILABLE")
+            elif group.get("stale_pending_sample_count", 0):
+                alerts.append("CONSUMER_MESSAGES_STALLED")
+        # Preserve order while avoiding duplicate alert codes from multiple groups.
+        alerts = list(dict.fromkeys(alerts))
+        degraded = bool(alerts)
         return jsonify({
             "status": "degraded" if degraded else "healthy",
+            "alerts": alerts,
             "tenant_id": tenant_id,
             "outbox": {
                 "pending": int(pending),
