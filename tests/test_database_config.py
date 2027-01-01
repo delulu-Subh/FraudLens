@@ -79,3 +79,20 @@ def test_production_requires_a_tls_redis_streams_broker():
     )
     with pytest.raises(RuntimeError, match="FRAUDLENS_BROKER_URL"):
         settings.validate_production()
+
+
+def test_production_runtime_rejects_a_migration_credential():
+    settings = Settings(
+        environment="production",
+        migration_database_url=(
+            "postgresql+psycopg://fraudlens_migrator:secret@db.example:5432/fraudlens"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="must not be present in a long-running production"):
+        settings.validate_production()
+
+
+def test_production_requires_a_positive_outbox_backpressure_limit():
+    settings = Settings(environment="production", max_pending_outbox_events=0)
+    with pytest.raises(RuntimeError, match="FRAUDLENS_MAX_PENDING_OUTBOX_EVENTS must be positive"):
+        settings.validate_production()
