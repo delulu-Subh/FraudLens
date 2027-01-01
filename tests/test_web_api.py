@@ -705,3 +705,81 @@ def test_matured_label_drift_endpoint_requires_platform_model_governance_role(tm
     sign_in(investigator_client)
     forbidden = investigator_client.get("/api/models/monitoring/delayed-label-drift")
     assert forbidden.status_code == 403
+
+
+
+def test_monitoring_alert_apis_require_platform_role_and_record_operator_rationale(
+    tmp_path: Path,
+    monkeypatch,
+):
+    app = make_test_app(tmp_path)
+    sessions = app.extensions["fraudlens_session_factory"]
+    from fraudlens.security import create_local_user
+    import fraudlens.web.app as web_app_module
+
+    create_local_user(
+        sessions,
+        username="platform-alert-operator",
+        password="platform-alert-operator-strong-password",
+        role="platform_ml_engineer",
+    )
+    captured = []
+
+    def fake_transition(_sessions, **kwargs):
+        captured.append(kwargs)
+        return {
+            "id": kwargs["alert_id"],
+            "status": kwargs["action"],
+            "acknowledgement_rationale": (
+                kwargs["rationale"] if kwargs["action"] == "ACKNOWLEDGED" else None
+            ),
+            "resolution_rationale": (
+                kwargs["rationale"] if kwargs["action"] == "RESOLVED" else None
+            ),
+        }
+
+    monkeypatch.setattr(
+        web_app_module,
+        "list_matured_label_monitoring_alerts",
+        lambda *_args, **_kwargs: [{"id": 17, "status": "OPEN", "code": "BRIER_SCORE_DEGRADATION"}],
+    )
+    monkeypatch.setattr(
+        web_app_module,
+        "transition_matured_label_monitoring_alert",
+        fake_transition,
+    )
+
+    anonymous = app.test_client()
+    assert anonymous.get("/api/models/monitoring/alerts").status_code == 401
+
+    platform_client = app.test_client()
+    sign_in(
+        platform_client,
+        username="platform-alert-operator",
+        password="platform-alert-operator-strong-password",
+    )
+    listed = platform_client.get("/api/models/monitoring/alerts?status=OPEN")
+    assert listed.status_code == 200
+    assert listed.get_json()["alerts"][0]["id"] == 17
+
+    acknowledged = platform_client.post(
+        "/api/models/monitoring/alerts/17/acknowledge",
+        json={"rationale": "Reviewed the Brier degradation and assigned independent follow-up."},
+    )
+    assert acknowledged.status_code == 200
+    assert acknowledged.get_json()["alert"]["status"] == "ACKNOWLEDGED"
+
+    resolved = platform_client.post(
+        "/api/models/monitoring/alerts/17/resolve",
+        json={"rationale": "Confirmed the next matured cohort returned within the expected range."},
+    )
+    assert resolved.status_code == 200
+    assert resolved.get_json()["alert"]["status"] == "RESOLVED"
+    assert [item["action"] for item in captured] == ["ACKNOWLEDGED", "RESOLVED"]
+    assert all(item["tenant_id"] > 0 for item in captured)
+    assert all(len(item["rationale"]) >= 20 for item in captured)
+
+    investigator = app.test_client()
+    sign_in(investigator)
+    forbidden = investigator.get("/api/models/monitoring/alerts")
+    assert forbidden.status_code == 403
