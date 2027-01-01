@@ -1,0 +1,42 @@
+"""Add a tenant-scoped transactional outbox for durable broker delivery."""
+
+from __future__ import annotations
+
+from alembic import op
+from sqlalchemy import text
+
+revision = "0002_transactional_outbox"
+down_revision = "0001_fraudlens_bootstrap"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    connection = op.get_bind()
+
+    # The bootstrap metadata may already have created this table on a fresh
+    # install. Older databases at revision 0001 will create it here.
+    from fraudlens.storage import OutboxEvent
+
+    OutboxEvent.__table__.create(bind=connection, checkfirst=True)
+
+    if connection.dialect.name == "postgresql":
+        connection.execute(text("ALTER TABLE outbox_events ENABLE ROW LEVEL SECURITY"))
+        connection.execute(text("ALTER TABLE outbox_events FORCE ROW LEVEL SECURITY"))
+        connection.execute(text("DROP POLICY IF EXISTS fraudlens_tenant_scope ON outbox_events"))
+        predicate = (
+            "tenant_id = NULLIF(current_setting('fraudlens.tenant_id', true), '')::integer"
+        )
+        connection.execute(
+            text(
+                "CREATE POLICY fraudlens_tenant_scope ON outbox_events "
+                f"USING ({predicate}) WITH CHECK ({predicate})"
+            )
+        )
+
+
+def downgrade() -> None:
+    raise RuntimeError(
+        "The transactional outbox contains delivery history. Restore from a verified backup "
+        "or create a forward migration; do not drop the outbox during downgrade."
+    )
