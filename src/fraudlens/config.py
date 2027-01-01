@@ -113,10 +113,31 @@ class Settings:
             )
         issuer_url = urlsplit(self.oidc_issuer or "")
         redirect_url = urlsplit(self.oidc_redirect_uri or "")
-        if issuer_url.scheme != "https" or not issuer_url.netloc:
-            raise RuntimeError("FRAUDLENS_OIDC_ISSUER must be an HTTPS issuer URL.")
-        if redirect_url.scheme != "https" or not redirect_url.netloc:
-            raise RuntimeError("FRAUDLENS_OIDC_REDIRECT_URI must be an absolute HTTPS URL.")
+        if (
+            issuer_url.scheme != "https"
+            or not issuer_url.hostname
+            or issuer_url.username
+            or issuer_url.password
+            or issuer_url.query
+            or issuer_url.fragment
+            or len(self.oidc_issuer or "") > 255
+        ):
+            raise RuntimeError(
+                "FRAUDLENS_OIDC_ISSUER must be an HTTPS issuer URL without credentials, query or fragment."
+            )
+        if (
+            redirect_url.scheme != "https"
+            or not redirect_url.hostname
+            or redirect_url.username
+            or redirect_url.password
+            or redirect_url.query
+            or redirect_url.fragment
+        ):
+            raise RuntimeError(
+                "FRAUDLENS_OIDC_REDIRECT_URI must be an absolute HTTPS callback URL without credentials, query or fragment."
+            )
+        if len(self.oidc_client_secret or "") < 16:
+            raise RuntimeError("FRAUDLENS_OIDC_CLIENT_SECRET must contain at least 16 characters.")
         if not self.database_url.startswith(("postgresql://", "postgresql+")):
             raise RuntimeError("Production requires PostgreSQL; SQLite is restricted to local development and tests.")
         if "sslmode=verify-full" not in self.database_url:
