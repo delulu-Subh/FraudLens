@@ -5,9 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 from getpass import getpass
+from pathlib import Path
 
 import pandas as pd
-from pathlib import Path
 
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.data.loader import read_transactions
