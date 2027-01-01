@@ -257,6 +257,7 @@ def bootstrap_metric_intervals(
         intervals[name] = interval
     return intervals
 
+
 def choose_cost_threshold(
     y_true,
     scores,
