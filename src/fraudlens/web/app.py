@@ -59,6 +59,7 @@ from fraudlens.storage import (
     AuditEvent,
     Case,
     ConsumedEventReceipt,
+    Tenant,
     DuplicateTransactionError,
     OutboxEvent,
     TransactionEvent,
@@ -754,13 +755,36 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             )
             scored = score_transaction(features, bundle)
             with tenant_session(session_factory, g.producer["tenant_id"]) as session:
+                # Re-check capacity under a tenant-row lock. On PostgreSQL this
+                # serializes concurrent producers for one tenant until the event
+                # and outbox row are committed by record_realtime_transaction().
+                locked_tenant_id = session.scalar(
+                    select(Tenant.id)
+                    .where(Tenant.id == g.producer["tenant_id"])
+                    .with_for_update()
+                )
+                if locked_tenant_id is None:
+                    raise RuntimeError("Authenticated producer tenant is no longer available.")
+                pending_outbox = session.scalar(
+                    select(func.count(OutboxEvent.id)).where(
+                        OutboxEvent.tenant_id == locked_tenant_id,
+                        OutboxEvent.status.in_(("pending", "processing")),
+                    )
+                ) or 0
+                if pending_outbox >= cfg.max_pending_outbox_events:
+                    response = jsonify({
+                        "error": "Ingestion is temporarily paused while the durable event queue drains.",
+                        "code": "BACKPRESSURE",
+                    })
+                    response.headers["Retry-After"] = "5"
+                    return response, 503
                 event_record, case = record_realtime_transaction(
                     session,
                     transaction_ref=transaction_ref,
                     scored_row=scored,
                     source=g.producer["name"],
                     scenario=scenario,
-                    tenant_id=g.producer["tenant_id"],
+                    tenant_id=locked_tenant_id,
                     producer_id=g.producer["public_id"],
                     event_time=event_time,
                     schema_version=schema_version,
