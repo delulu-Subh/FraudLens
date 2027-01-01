@@ -633,6 +633,13 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             latest_event_id=latest_event_id,
         )
 
+    @app.get("/model-monitoring")
+    @login_required
+    @require_roles("platform_ml_engineer", "platform_security_admin")
+    def model_monitoring_dashboard():
+        """Render the tenant-scoped model monitoring workspace for platform operators."""
+        return render_template("model_monitoring.html")
+
     @app.get("/health")
     @app.get("/api/health")
     def health():
