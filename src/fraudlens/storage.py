@@ -16,7 +16,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sqlalchemy import (
-    UniqueConstraint,
     JSON,
     Boolean,
     DateTime,
@@ -25,6 +24,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     create_engine,
     select,
     text,
