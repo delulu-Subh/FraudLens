@@ -48,6 +48,10 @@ from fraudlens.model_registry import (
     ModelRegistryPermissionError,
     approve_model_version,
     deploy_approved_model,
+    describe_model_version,
+    list_active_model_shadows,
+    start_model_shadow,
+    stop_model_shadow,
     get_active_model_artifact,
     get_active_model_deployment,
     list_governance_events,
@@ -83,6 +87,7 @@ from fraudlens.storage import (
     TransactionEvent,
     User,
     append_audit_event,
+    append_transaction_label,
     authenticate_producer_client,
     create_cases,
     init_database,
@@ -354,6 +359,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         raise RuntimeError("Development feature-vector ingestion is prohibited in production.")
     app.extensions["fraudlens_feature_provider"] = active_feature_provider
     bundle_cache: dict = {"cache_key": None, "value": None}
+    shadow_bundle_cache: dict = {}
 
     login_manager = LoginManager()
     login_manager.login_view = "login"
@@ -424,8 +430,52 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                 public_key_file=cfg.model_public_key_file,
                 require_signature=require_signature,
             )
+            bundle_cache["value"]["_fraudlens_model_version_id"] = (
+                active["model_version"] if active else None
+            )
             bundle_cache["cache_key"] = cache_key
         return bundle_cache["value"]
+
+    def get_shadow_bundle_cached(descriptor: dict, champion_bundle: dict) -> dict:
+        version = descriptor["model_version"]
+        path = resolve_model_artifact_path(cfg.artifact_dir, descriptor["artifact_relative_path"])
+        manifest_path = Path(f"{path}.manifest.json")
+        if not path.is_file() or not manifest_path.is_file():
+            raise FileNotFoundError("Registered shadow artifact or manifest is unavailable.")
+        artifact_bytes = path.read_bytes()
+        manifest_bytes = manifest_path.read_bytes()
+        if hashlib.sha256(artifact_bytes).hexdigest() != descriptor["artifact_sha256"]:
+            raise ValueError("Shadow artifact content hash does not match its registry record.")
+        if hashlib.sha256(manifest_bytes).hexdigest() != descriptor["manifest_sha256"]:
+            raise ValueError("Shadow manifest content hash does not match its registry record.")
+        artifact_stat = path.stat()
+        manifest_stat = manifest_path.stat()
+        cache_key = (
+            version,
+            artifact_stat.st_mtime_ns,
+            artifact_stat.st_size,
+            manifest_stat.st_mtime_ns,
+            manifest_stat.st_size,
+        )
+        cached = shadow_bundle_cache.get(version)
+        if cached is None or cached[0] != cache_key:
+            candidate = load_bundle(
+                path,
+                public_key_file=cfg.model_public_key_file,
+                require_signature=True,
+            )
+            shadow_bundle_cache[version] = (cache_key, candidate)
+        else:
+            candidate = cached[1]
+        if (
+            candidate.get("feature_schema_version") != champion_bundle.get("feature_schema_version")
+            or candidate.get("feature_columns") != champion_bundle.get("feature_columns")
+        ):
+            raise ValueError("Shadow model feature schema is incompatible with the active champion.")
+        active_versions = {item["model_version"] for item in list_active_model_shadows(session_factory, cfg.environment)}
+        for stale_version in set(shadow_bundle_cache) - active_versions:
+            shadow_bundle_cache.pop(stale_version, None)
+        return candidate
 
     app.extensions["fraudlens_get_bundle"] = get_bundle_cached
 
@@ -1011,6 +1061,33 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                 g.producer["tenant_id"], g.producer["public_id"], client_reference
             )
             scored = score_transaction(features, bundle)
+            champion_version = bundle.get("_fraudlens_model_version_id")
+            shadow_predictions = []
+            shadow_descriptors = list_active_model_shadows(session_factory, cfg.environment, limit=3)
+            for descriptor in shadow_descriptors:
+                try:
+                    shadow_bundle = get_shadow_bundle_cached(descriptor, bundle)
+                    shadow_score = score_transaction(features, shadow_bundle)
+                    shadow_predictions.append({
+                        "model_version_id": descriptor["model_version"],
+                        "prediction_status": "SCORED",
+                        "model_score": shadow_score["model_score"],
+                        "score_kind": shadow_score["score_kind"],
+                        "decision_threshold": shadow_score["decision_threshold"],
+                        "risk_tier": shadow_score["risk_tier"],
+                    })
+                except Exception as exc:
+                    app.logger.warning(
+                        "Shadow scoring failed for model %s (%s)",
+                        descriptor["model_version"],
+                        type(exc).__name__,
+                    )
+                    shadow_predictions.append({
+                        "model_version_id": descriptor["model_version"],
+                        "prediction_status": "ERROR",
+                        "score_kind": "uncalibrated_model_score",
+                        "error_code": type(exc).__name__,
+                    })
             with tenant_session(session_factory, g.producer["tenant_id"]) as session:
                 # Re-check capacity under a tenant-row lock. On PostgreSQL this
                 # serializes concurrent producers for one tenant until the event
@@ -1046,6 +1123,8 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                     event_time=event_time,
                     schema_version=schema_version,
                     provenance=provenance,
+                    model_version_id=champion_version,
+                    shadow_predictions=shadow_predictions,
                 )
         except DuplicateTransactionError:
             return jsonify({"error": "Transaction reference has already been processed for this producer.", "code": "DUPLICATE_TRANSACTION"}), 409

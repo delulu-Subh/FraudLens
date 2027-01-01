@@ -89,6 +89,7 @@ def score_transaction(features: dict[str, float], bundle: dict, model_name: str 
         "risk_percentile": float(row["risk_percentile"]),
         "risk_tier": str(row["risk_tier"]),
         "decision_threshold": float(row["decision_threshold"]),
+        "score_kind": str(row["score_kind"]),
         "payload": features,
     }
 
