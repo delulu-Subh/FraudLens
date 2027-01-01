@@ -47,22 +47,30 @@ def test_load_runner_aggregates_http_successes_without_retry(monkeypatch):
     class FakeResponse:
         status = 202
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            return False
-
         def read(self):
             return b"{}"
 
-    def fake_urlopen(request, timeout):
-        received.append(json.loads(request.data))
-        assert request.get_header("Authorization") == "Bearer test-token"
-        assert timeout == 2.0
-        return FakeResponse()
+    class FakeConnection:
+        def __init__(self, host, port, timeout):
+            assert host == "127.0.0.1"
+            assert port == 5000
+            assert timeout == 2.0
+            self.headers = {}
 
-    monkeypatch.setattr("fraudlens.load_test.urlopen", fake_urlopen)
+        def request(self, method, path, body, headers):
+            assert method == "POST"
+            assert path == "/api/transactions"
+            self.headers = headers
+            received.append(json.loads(body))
+
+        def getresponse(self):
+            assert self.headers["Authorization"] == "Bearer test-token"
+            return FakeResponse()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("fraudlens.load_test.HTTPConnection", FakeConnection)
     report = run_load_test(
         base_url="http://127.0.0.1:5000/",
         token="test-token",
