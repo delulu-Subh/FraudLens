@@ -36,7 +36,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0007_outbox_tenant_status_index"
+CURRENT_SCHEMA_REVISION = "0007_outbox_backpressure_index"
 
 
 class Base(DeclarativeBase):
@@ -240,7 +240,7 @@ class OutboxEvent(Base):
 
     __tablename__ = "outbox_events"
     __table_args__ = (
-        Index("ix_outbox_tenant_status", "tenant_id", "status", "available_at"),
+        Index("ix_outbox_tenant_status_available", "tenant_id", "status", "available_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
