@@ -35,7 +35,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0004_producer_oauth"
+CURRENT_SCHEMA_REVISION = "0005_signed_source_lineage"
 
 
 class Base(DeclarativeBase):
@@ -177,6 +177,15 @@ class TransactionEvent(Base):
     """Record of each transaction scored by the streaming endpoint."""
 
     __tablename__ = "transaction_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "producer_id",
+            "source_system",
+            "source_record_id",
+            name="uq_transaction_source_record",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     transaction_ref: Mapped[str] = mapped_column(String(120), unique=True, index=True)
@@ -184,6 +193,12 @@ class TransactionEvent(Base):
     producer_id: Mapped[str | None] = mapped_column(String(24), nullable=True, index=True)
     event_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     schema_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_system: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    source_record_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    source_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    source_key_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    provenance_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    provenance: Mapped[dict] = mapped_column(JSON, default=dict)
     model_name: Mapped[str] = mapped_column(String(80))
     model_score: Mapped[float] = mapped_column(Float)
     risk_percentile: Mapped[float] = mapped_column(Float)
@@ -385,6 +400,12 @@ def _upgrade_tenant_columns(engine) -> None:
             "producer_id": "VARCHAR(24)",
             "event_time": "DATETIME" if engine.dialect.name == "sqlite" else "TIMESTAMP WITH TIME ZONE",
             "schema_version": "VARCHAR(32)",
+            "source_system": "VARCHAR(80)",
+            "source_record_id": "VARCHAR(255)",
+            "source_version": "VARCHAR(80)",
+            "source_key_id": "VARCHAR(80)",
+            "provenance_verified": "BOOLEAN DEFAULT FALSE",
+            "provenance": "JSON",
         },
     }
     with engine.begin() as connection:
@@ -399,6 +420,10 @@ def _upgrade_tenant_columns(engine) -> None:
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_cases_tenant_id ON cases (tenant_id)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_transaction_events_tenant_id ON transaction_events (tenant_id)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_transaction_events_producer_id ON transaction_events (producer_id)"))
+        connection.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_transaction_source_record "
+            "ON transaction_events (tenant_id, producer_id, source_system, source_record_id)"
+        ))
         connection.execute(text(
             "UPDATE transaction_events SET event_time = created_at WHERE event_time IS NULL"
         ))
@@ -791,6 +816,7 @@ def record_realtime_transaction(
     producer_id: str = "legacy",
     event_time: str | None = None,
     schema_version: str = "legacy-pca-v1",
+    provenance: dict | None = None,
 ) -> tuple[TransactionEvent, Case | None]:
     """Persist a score and its case atomically; database uniqueness is the idempotency gate."""
     payload = _json_safe(scored_row.get("payload", {}))
@@ -809,6 +835,12 @@ def record_realtime_transaction(
         producer_id=producer_id,
         event_time=parsed_event_time,
         schema_version=schema_version,
+        source_system=str(provenance["source_system"])[:80] if provenance else None,
+        source_record_id=str(provenance["source_record_id"])[:255] if provenance else None,
+        source_version=str(provenance["source_version"])[:80] if provenance else None,
+        source_key_id=str(provenance["signing_key_id"])[:80] if provenance else None,
+        provenance_verified=bool(provenance and provenance.get("signature_verified") is True),
+        provenance=_json_safe(provenance or {}),
         model_name=str(scored_row["model_name"]),
         model_score=float(scored_row["model_score"]),
         risk_percentile=float(scored_row["risk_percentile"]),
@@ -849,6 +881,11 @@ def record_realtime_transaction(
             "case_id": case.id if case is not None else None,
             "event_time": event_record.event_time.isoformat(),
             "schema_version": event_record.schema_version,
+            "source_system": event_record.source_system,
+            "source_record_id": event_record.source_record_id,
+            "source_version": event_record.source_version,
+            "source_key_id": event_record.source_key_id,
+            "provenance_verified": event_record.provenance_verified,
         }
         session.add(
             OutboxEvent(
