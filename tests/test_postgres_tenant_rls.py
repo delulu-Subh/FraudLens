@@ -65,24 +65,25 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         ).one()
         assert flags == (False, False, False, False, False, False)
 
-    monitoring_tables = {
-        row[0]: (row[1], row[2])
-        for row in session.execute(
+    with sessions() as session:
+        monitoring_tables = {
+            row[0]: (row[1], row[2])
+            for row in session.execute(
             text(
                 "SELECT relname, relrowsecurity, relforcerowsecurity "
                 "FROM pg_class WHERE relname IN ("
                 "'model_monitoring_runs', 'model_monitoring_alerts', "
                 "'model_monitoring_alert_events', 'model_monitoring_notifications')"
             )
-        ).all()
-    }
-    assert set(monitoring_tables) == {
+            ).all()
+        }
+        assert set(monitoring_tables) == {
         "model_monitoring_runs",
         "model_monitoring_alerts",
         "model_monitoring_alert_events",
         "model_monitoring_notifications",
     }
-    assert all(rls and forced for rls, forced in monitoring_tables.values())
+        assert all(rls and forced for rls, forced in monitoring_tables.values())
 
     suffix = uuid4().hex[:8]
     tenant_a_id = create_tenant(
