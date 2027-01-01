@@ -521,8 +521,6 @@ def test_500_matured_paired_labels_create_immutable_promotion_evidence(tmp_path)
             maturation_hours=24,
         )
 
-    from fraudlens.model_registry import deploy_approved_model
-
     deployment = deploy_approved_model(
         sessions,
         challenger,

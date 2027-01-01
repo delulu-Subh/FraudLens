@@ -265,7 +265,14 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
                     dataset_sha256="b" * 64,
                     feature_schema_version="postgres-test-v1",
                     champion_model="test_model",
-                    test_metrics={"average_precision": 0.5},
+                    test_metrics={
+                        "test_model": {
+                            "average_precision": 0.5,
+                            "roc_auc": 0.8,
+                            "brier_score": 0.12,
+                            "log_loss": 0.38,
+                        }
+                    },
                     status="CANDIDATE",
                     registered_by_user_id=engineer_id,
                     registration_reason="PostgreSQL integration test candidate A.",
@@ -280,7 +287,14 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
                     dataset_sha256="d" * 64,
                     feature_schema_version="postgres-test-v1",
                     champion_model="test_model",
-                    test_metrics={"average_precision": 0.6},
+                    test_metrics={
+                        "test_model": {
+                            "average_precision": 0.6,
+                            "roc_auc": 0.82,
+                            "brier_score": 0.11,
+                            "log_loss": 0.36,
+                        }
+                    },
                     status="CANDIDATE",
                     registered_by_user_id=engineer_id,
                     registration_reason="PostgreSQL integration test candidate B.",
