@@ -16,12 +16,16 @@ def upgrade() -> None:
 
     # The bootstrap metadata may already have created this table on a fresh
     # install. Older databases at revision 0001 will create it here.
-    from fraudlens.storage import OutboxEvent
+    from fraudlens.storage import OutboxEvent, Tenant
 
+    # Include the referenced tenant table in metadata so SQLAlchemy can resolve
+    # the outbox foreign key, but create only outbox_events in this revision.
+    # The tenant table is owned by the bootstrap revision.
+    outbox_metadata = MetaData()
+    Tenant.__table__.to_metadata(outbox_metadata)
+    outbox_table = OutboxEvent.__table__.to_metadata(outbox_metadata)
     # Keep revision 0002's table shape stable; the composite queue-depth index
     # belongs to the later revision 0007.
-    outbox_metadata = MetaData()
-    outbox_table = OutboxEvent.__table__.to_metadata(outbox_metadata)
     for index in tuple(outbox_table.indexes):
         if index.name == "ix_outbox_tenant_status":
             outbox_table.indexes.remove(index)
