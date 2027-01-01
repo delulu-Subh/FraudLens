@@ -338,16 +338,27 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
             session.commit()
         session.rollback()
 
+    with sessions() as session:
+        occupied = {
+            row.environment
+            for row in session.scalars(select(ModelDeployment)).all()
+            if row.active_model_version_id is not None
+        }
+    environment = next(
+        (value for value in ("development", "testing", "production") if value not in occupied),
+        None,
+    )
+    assert environment is not None, "The PostgreSQL guard test requires one unused supported environment."
     deploy_approved_model(
         sessions,
         candidate_a,
-        environment="development",
+        environment=environment,
         actor_user_id=admin_id,
         rationale="Deploy the approved model through the audited PostgreSQL service path.",
     )
 
     with sessions() as session:
-        deployment = session.get(ModelDeployment, "development")
+        deployment = session.get(ModelDeployment, environment)
         deployment.active_model_version_id = candidate_b
         with pytest.raises(DBAPIError):
             session.commit()
