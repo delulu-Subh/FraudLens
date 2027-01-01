@@ -107,14 +107,14 @@ def test_consumer_receipt_deduplicates_repeated_delivery():
 
     first = process_stream_event(
         sessions,
-        consumer_name="consumer-test",
+        consumer_group="fraudlens-workers",
         message_id=message_id,
         fields=fields,
         handler=handler,
     )
     second = process_stream_event(
         sessions,
-        consumer_name="consumer-test",
+        consumer_group="fraudlens-workers",
         message_id="1700000000001-0",
         fields=fields,
         handler=handler,
@@ -127,7 +127,7 @@ def test_consumer_receipt_deduplicates_repeated_delivery():
     with sessions() as session:
         receipts = session.scalars(select(ConsumedEventReceipt)).all()
         assert len(receipts) == 1
-        assert receipts[0].consumer_name == "consumer-test"
+        assert receipts[0].consumer_group == "fraudlens-workers"
         assert receipts[0].event_id == stable_event_id
         assert receipts[0].payload_hash
 
@@ -138,7 +138,7 @@ def test_consumer_rejects_event_id_reuse_with_different_payload():
     message_id, fields = _message()
     process_stream_event(
         sessions,
-        consumer_name="consumer-test",
+        consumer_group="fraudlens-workers",
         message_id=message_id,
         fields=fields,
         handler=handler,
@@ -152,7 +152,7 @@ def test_consumer_rejects_event_id_reuse_with_different_payload():
     with pytest.raises(ConsumerEventError, match="reused with different content"):
         process_stream_event(
             sessions,
-            consumer_name="consumer-test",
+            consumer_group="fraudlens-workers",
             message_id=_same_id,
             fields=tampered,
             handler=handler,
