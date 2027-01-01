@@ -36,7 +36,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0008_model_governance_registry"
+CURRENT_SCHEMA_REVISION = "0009_shadow_and_delayed_labels"
 
 
 class Base(DeclarativeBase):
@@ -226,6 +226,11 @@ class TransactionEvent(Base):
     provenance: Mapped[dict] = mapped_column(JSON, default=dict)
     model_name: Mapped[str] = mapped_column(String(80))
     model_score: Mapped[float] = mapped_column(Float)
+    score_kind: Mapped[str] = mapped_column(String(40), default="uncalibrated_model_score")
+    decision_threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    model_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("model_versions.model_version"), nullable=True, index=True
+    )
     risk_percentile: Mapped[float] = mapped_column(Float)
     risk_tier: Mapped[str] = mapped_column(String(12), index=True)
     source: Mapped[str] = mapped_column(String(80), default="api")
@@ -336,6 +341,75 @@ class ModelGovernanceChainHead(Base):
     event_hash: Mapped[str] = mapped_column(String(64), default="0" * 64)
 
 
+class ModelShadowAssignment(Base):
+    """Approved model explicitly assigned to shadow-score one serving environment."""
+
+    __tablename__ = "model_shadow_assignments"
+
+    environment: Mapped[str] = mapped_column(String(20), primary_key=True)
+    model_version_id: Mapped[str] = mapped_column(
+        ForeignKey("model_versions.model_version"), primary_key=True
+    )
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    updated_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+
+class ModelShadowPrediction(Base):
+    """Immutable tenant-scoped challenger score or bounded shadow scoring failure."""
+
+    __tablename__ = "model_shadow_predictions"
+    __table_args__ = (
+        UniqueConstraint("transaction_event_id", "model_version_id", name="uq_model_shadow_event_version"),
+        Index("ix_shadow_prediction_tenant_model", "tenant_id", "model_version_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    transaction_event_id: Mapped[int] = mapped_column(
+        ForeignKey("transaction_events.id", ondelete="RESTRICT"), index=True
+    )
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    model_version_id: Mapped[str] = mapped_column(
+        ForeignKey("model_versions.model_version"), index=True
+    )
+    prediction_status: Mapped[str] = mapped_column(String(12), default="SCORED")
+    model_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    score_kind: Mapped[str] = mapped_column(String(40))
+    decision_threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    risk_tier: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True
+    )
+
+
+class TransactionLabelEvent(Base):
+    """Append-only adjudicated outcome; later revisions correct earlier labels."""
+
+    __tablename__ = "transaction_label_events"
+    __table_args__ = (
+        UniqueConstraint("transaction_event_id", "revision", name="uq_transaction_label_revision"),
+        Index("ix_transaction_label_tenant_event", "tenant_id", "transaction_event_id", "revision"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    transaction_event_id: Mapped[int] = mapped_column(
+        ForeignKey("transaction_events.id", ondelete="RESTRICT"), index=True
+    )
+    case_id: Mapped[int] = mapped_column(ForeignKey("cases.id", ondelete="RESTRICT"), index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    label: Mapped[bool] = mapped_column(Boolean)
+    label_code: Mapped[str] = mapped_column(String(24))
+    actor_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    rationale: Mapped[str] = mapped_column(String(2000))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True
+    )
+
+
 def _json_safe(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(key): _json_safe(item) for key, item in value.items()}
@@ -426,6 +500,64 @@ def verify_audit_chain(session) -> bool:
         previous_hash = link.event_hash
     head = session.get(AuditChainHead, 1)
     return head is not None and head.event_hash == previous_hash
+
+
+
+def append_transaction_label(
+    session,
+    *,
+    transaction_event_id: int,
+    case_id: int,
+    tenant_id: int,
+    actor_user_id: int,
+    label_code: str,
+    rationale: str,
+) -> TransactionLabelEvent | None:
+    """Append an adjudicated truth label or a correction to a prior label."""
+    if label_code not in {"CONFIRMED_FRAUD", "FALSE_POSITIVE"}:
+        raise ValueError("Unsupported adjudicated outcome label.")
+    clean_reason = " ".join(rationale.split()) if isinstance(rationale, str) else ""
+    if len(clean_reason) < 20:
+        raise ValueError("An adjudication rationale of at least 20 characters is required.")
+    event = session.scalar(
+        select(TransactionEvent)
+        .where(
+            TransactionEvent.id == transaction_event_id,
+            TransactionEvent.tenant_id == tenant_id,
+            TransactionEvent.case_id == case_id,
+        )
+        .with_for_update()
+    )
+    case = session.scalar(
+        select(Case).where(Case.id == case_id, Case.tenant_id == tenant_id).with_for_update()
+    )
+    actor = session.get(User, actor_user_id)
+    if event is None or case is None or actor is None or actor.tenant_id != tenant_id:
+        raise ValueError("The transaction, case and adjudicating user must share the same tenant.")
+    if case.status != label_code:
+        raise ValueError("The case status must match the adjudicated outcome label.")
+    latest = session.scalar(
+        select(TransactionLabelEvent)
+        .where(TransactionLabelEvent.transaction_event_id == transaction_event_id)
+        .order_by(TransactionLabelEvent.revision.desc())
+        .limit(1)
+    )
+    if latest is not None and latest.label_code == label_code:
+        return None
+    row = TransactionLabelEvent(
+        transaction_event_id=transaction_event_id,
+        case_id=case_id,
+        tenant_id=tenant_id,
+        revision=(latest.revision if latest is not None else 0) + 1,
+        label=label_code == "CONFIRMED_FRAUD",
+        label_code=label_code,
+        actor_user_id=actor_user_id,
+        rationale=clean_reason[:2000],
+        created_at=datetime.now(UTC),
+    )
+    session.add(row)
+    session.flush()
+    return row
 
 
 def _install_audit_guards(engine) -> None:
@@ -525,6 +657,9 @@ def _upgrade_tenant_columns(engine) -> None:
             "source_key_id": "VARCHAR(80)",
             "provenance_verified": "BOOLEAN DEFAULT FALSE",
             "provenance": "JSON",
+            "model_version_id": "VARCHAR(64) REFERENCES model_versions(model_version)",
+            "score_kind": "VARCHAR(40) DEFAULT 'uncalibrated_model_score'",
+            "decision_threshold": "FLOAT",
         },
     }
     with engine.begin() as connection:
@@ -1002,6 +1137,8 @@ def record_realtime_transaction(
     event_time: str | None = None,
     schema_version: str = "legacy-pca-v1",
     provenance: dict | None = None,
+    model_version_id: str | None = None,
+    shadow_predictions: list[dict] | None = None,
 ) -> tuple[TransactionEvent, Case | None]:
     """Persist a score and its case atomically; database uniqueness is the idempotency gate."""
     payload = _json_safe(scored_row.get("payload", {}))
@@ -1033,6 +1170,12 @@ def record_realtime_transaction(
         provenance=_json_safe(safe_provenance or {}),
         model_name=str(scored_row["model_name"]),
         model_score=float(scored_row["model_score"]),
+        score_kind=str(scored_row.get("score_kind", "uncalibrated_model_score"))[:40],
+        decision_threshold=(
+            float(scored_row["decision_threshold"])
+            if scored_row.get("decision_threshold") is not None else None
+        ),
+        model_version_id=model_version_id,
         risk_percentile=float(scored_row["risk_percentile"]),
         risk_tier=risk_tier,
         source=source[:80],
@@ -1064,6 +1207,26 @@ def record_realtime_transaction(
             event_record.case_id = case.id
         session.add(event_record)
         session.flush()
+        for shadow in shadow_predictions or []:
+            prediction_status = str(shadow.get("prediction_status", "ERROR"))
+            model_score = shadow.get("model_score")
+            session.add(
+                ModelShadowPrediction(
+                    transaction_event_id=event_record.id,
+                    tenant_id=tenant_id,
+                    model_version_id=str(shadow["model_version_id"]),
+                    prediction_status=prediction_status,
+                    model_score=float(model_score) if model_score is not None else None,
+                    score_kind=str(shadow.get("score_kind", "uncalibrated_model_score"))[:40],
+                    decision_threshold=(
+                        float(shadow["decision_threshold"])
+                        if shadow.get("decision_threshold") is not None else None
+                    ),
+                    risk_tier=str(shadow["risk_tier"]) if shadow.get("risk_tier") else None,
+                    error_code=str(shadow["error_code"])[:80] if shadow.get("error_code") else None,
+                    created_at=datetime.now(UTC),
+                )
+            )
         outbox_payload = {
             "event_id": event_record.id,
             "transaction_ref": event_record.transaction_ref,
