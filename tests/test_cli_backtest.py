@@ -71,3 +71,17 @@ def test_monitoring_notification_dispatch_cli_is_separate_from_evaluation():
     assert args.all_active_tenants is True
     assert args.tenant_id is None
     assert args.batch_size == 40
+
+
+def test_train_cli_accepts_entity_column_for_cluster_bootstrap():
+    args = build_parser().parse_args(
+        [
+            "train",
+            "--data",
+            "data/raw/transactions.csv",
+            "--entity-column",
+            "customer_ref",
+        ]
+    )
+    assert args.command == "train"
+    assert args.entity_column == "customer_ref"
