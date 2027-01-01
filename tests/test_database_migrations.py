@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect, text
+
+from fraudlens.storage import CURRENT_SCHEMA_REVISION, init_database
+
+
+def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
+    database_path = tmp_path / "alembic-bootstrap.db"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    migration_dir = Path(__file__).resolve().parents[1] / "src" / "fraudlens" / "migrations"
+
+    config = Config()
+    config.set_main_option("script_location", str(migration_dir))
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+    command.upgrade(config, "head")
+
+    engine = create_engine(database_url)
+    try:
+        tables = set(inspect(engine).get_table_names())
+        assert {
+            "alembic_version",
+            "tenants",
+            "producer_credentials",
+            "users",
+            "cases",
+            "transaction_events",
+            "audit_events",
+            "audit_integrity",
+            "audit_chain_head",
+        }.issubset(tables)
+        with engine.connect() as connection:
+            revision = connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one()
+            assert revision == CURRENT_SCHEMA_REVISION
+            tenant_slug = connection.execute(
+                text("SELECT slug FROM tenants WHERE id = 1")
+            ).scalar_one()
+            assert tenant_slug == "default"
+    finally:
+        engine.dispose()
+
+    # Application startup may use the migrated local database, but does not
+    # need Alembic permissions to use it.
+    sessions = init_database(database_url)
+    with sessions() as session:
+        assert session.execute(text("SELECT COUNT(*) FROM tenants")).scalar_one() == 1
