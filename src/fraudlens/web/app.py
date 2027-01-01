@@ -20,10 +20,10 @@ from flask import (
     redirect,
     render_template,
     request,
-    session as browser_session,
     stream_with_context,
     url_for,
 )
+from flask import session as browser_session
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_login import LoginManager, current_user, login_required, login_user, logout_user
@@ -66,8 +66,8 @@ from fraudlens.storage import (
     create_cases,
     init_database,
     issue_producer_access_token,
-    revoke_producer_access_token,
     record_realtime_transaction,
+    revoke_producer_access_token,
     tenant_session,
 )
 
