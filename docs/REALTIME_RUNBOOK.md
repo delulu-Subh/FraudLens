@@ -133,7 +133,7 @@ Production requires:
 
 The startup migration adds tenant and event-contract columns, backfills existing records into the default tenant and installs forced PostgreSQL row-level security policies for cases, transaction events and case audit events. Web database sessions set a transaction-local tenant identifier; the application checks that its PostgreSQL role is neither SUPERUSER nor BYPASSRLS. Policy installation currently requires schema ownership and is not yet split into a separate Alembic migration role. Do not grant this role SUPERUSER or BYPASSRLS.
 
-A dedicated GitHub Actions integration job runs PostgreSQL RLS tests under a non-superuser, non-BYPASSRLS database owner. Backup/restore, a least-privilege migration/runtime-role split and deployment-specific database failover tests remain outstanding.
+A dedicated GitHub Actions integration job passes PostgreSQL RLS tests under a non-superuser, non-BYPASSRLS database owner. The test checks cross-tenant SELECT isolation and rejects a cross-tenant INSERT. Backup/restore, a least-privilege migration/runtime-role split and deployment-specific database failover tests remain outstanding.
 
 ## Expected local data flow
 

@@ -40,7 +40,8 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Event-time/schema-version contract and persisted metadata.
 - [ ] Include and validate a real issuer/processor feature-provider adapter, source authentication and lineage.
 - [ ] Add OIDC/SSO for investigators and mTLS or scoped OAuth client credentials for producer identity.
-- [ ] Validate PostgreSQL RLS and migration behaviour in deployment-specific environments; CI coverage is being added.
+- [x] Exercise PostgreSQL 16 RLS in CI under a non-superuser, non-BYPASSRLS database owner, including cross-tenant SELECT and rejected INSERT.
+- [ ] Validate the migration/runtime privilege split, backups and RLS configuration in the deployment environment.
 - [ ] Separate database migration ownership from runtime privileges; add Alembic migration history.
 
 ## Milestone 5 — Durable event and production operations (not implemented)
