@@ -64,9 +64,10 @@ def _decode_stream_event(message_id: str, fields: dict[str, Any]) -> dict[str, A
     stream_entry_id = str(message_id or "")
     if not stream_entry_id or len(stream_entry_id) > 64 or "-" not in stream_entry_id:
         raise ConsumerEventError("Redis Stream entry ID is invalid.")
-    event_id = str(fields.get("event_id", ""))
+    raw_event_id = str(fields.get("event_id", ""))
     try:
-        if str(UUID(event_id)) != event_id.lower():
+        event_id = str(UUID(raw_event_id))
+        if event_id != raw_event_id.lower():
             raise ValueError("Non-canonical event UUID.")
     except (TypeError, ValueError, AttributeError):
         raise ConsumerEventError("Stable outbox event ID is invalid.") from None
