@@ -208,7 +208,7 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             assert active_alert_index["unique"] is True
             assert (
                 "status IN ('OPEN', 'ACKNOWLEDGED')"
-                in active_alert_index["dialect_options"]["sqlite_where"]
+                in str(active_alert_index["dialect_options"]["sqlite_where"])
             )
             tenant_slug = connection.execute(
                 text("SELECT slug FROM tenants WHERE id = 1")
