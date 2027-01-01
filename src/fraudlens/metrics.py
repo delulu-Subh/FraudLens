@@ -251,9 +251,9 @@ def bootstrap_metric_intervals(
         if entity_clusters is not None:
             interval["entity_clusters"] = len(entity_clusters)
             interval["cluster_strata"] = cluster_strata
-            interval["conditional_on_cluster_class_composition"] = "true"
+            interval["conditional_on_cluster_class_composition"] = True
         else:
-            interval["conditional_on_test_class_counts"] = "true"
+            interval["conditional_on_test_class_counts"] = True
         intervals[name] = interval
     return intervals
 
