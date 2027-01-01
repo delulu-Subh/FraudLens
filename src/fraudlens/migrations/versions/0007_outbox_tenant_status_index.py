@@ -15,7 +15,7 @@ def upgrade() -> None:
     op.get_bind().execute(
         text(
             "CREATE INDEX IF NOT EXISTS ix_outbox_tenant_status "
-            "ON outbox_events (tenant_id, status)"
+            "ON outbox_events (tenant_id, status, available_at)"
         )
     )
 
