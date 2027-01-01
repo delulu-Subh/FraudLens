@@ -38,6 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--review-capacity", type=int, default=None)
     train.add_argument("--skip-autoencoder", action="store_true")
     train.add_argument("--feature-schema-version", default="legacy-pca-v1")
+    train.add_argument("--entity-column", default=None, help="Optional entity ID column for cluster-bootstrap intervals; not used as a model feature")
     train.add_argument("--random-seed", type=int, default=42, help="Seed for splitting and model training")
     train.add_argument("--bootstrap-replicates", type=int, default=200, help="Test-set bootstrap replicates; use 0 to disable")
 
@@ -484,6 +485,7 @@ def main() -> None:
             random_state=args.random_seed,
             bootstrap_replicates=args.bootstrap_replicates,
             source_path=args.data,
+            entity_column=args.entity_column,
         )
         print(json.dumps(report, indent=2, default=list))
         return
