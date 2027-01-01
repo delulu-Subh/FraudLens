@@ -36,7 +36,7 @@ jobs:
       - name: Dependency vulnerability audit
         run: pip-audit --skip-editable
 
-  postgres-tenant-rls:
+  postgres-migrations-rls-backup:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -60,17 +60,53 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install project
-        run: python -m pip install --upgrade pip "setuptools>=84.1.0" && pip install -e ".[dev,web]"
-      - name: Create restricted database owner
+      - name: Install project and PostgreSQL client
+        run: |
+          python -m pip install --upgrade pip "setuptools>=84.1.0"
+          pip install -e ".[dev,web]"
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+      - name: Create distinct migration and runtime identities
         env:
           PGPASSWORD: postgres
         run: |
-          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE fraudlens_app LOGIN PASSWORD 'fraudlens_test' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
-          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE fraudlens_test OWNER fraudlens_app"
-      - name: Verify PostgreSQL row-level tenant isolation
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE fraudlens_migrator LOGIN PASSWORD 'migrator_test' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE fraudlens_app LOGIN PASSWORD 'runtime_test' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE fraudlens_test OWNER fraudlens_migrator"
+      - name: Apply Alembic migrations as the migration role
         env:
-          FRAUDLENS_TEST_POSTGRES_URL: postgresql+psycopg://fraudlens_app:fraudlens_test@127.0.0.1:5432/fraudlens_test
+          FRAUDLENS_ENV: testing
+          FRAUDLENS_DATABASE_URL: postgresql+psycopg://fraudlens_app:runtime_test@127.0.0.1:5432/fraudlens_test
+          FRAUDLENS_MIGRATION_DATABASE_URL: postgresql+psycopg://fraudlens_migrator:migrator_test@127.0.0.1:5432/fraudlens_test
+        run: fraudlens db-upgrade
+      - name: Grant runtime DML without schema ownership
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d fraudlens_test -v ON_ERROR_STOP=1 <<'SQL'
+          GRANT CONNECT ON DATABASE fraudlens_test TO fraudlens_app;
+          GRANT USAGE ON SCHEMA public TO fraudlens_app;
+          GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO fraudlens_app;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO fraudlens_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE fraudlens_migrator IN SCHEMA public
+            GRANT SELECT, INSERT, UPDATE ON TABLES TO fraudlens_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE fraudlens_migrator IN SCHEMA public
+            GRANT USAGE, SELECT ON SEQUENCES TO fraudlens_app;
+          SQL
+      - name: Verify restricted-role PostgreSQL RLS and schema privileges
+        env:
+          FRAUDLENS_TEST_POSTGRES_URL: postgresql+psycopg://fraudlens_app:runtime_test@127.0.0.1:5432/fraudlens_test
         run: pytest -q tests/test_postgres_tenant_rls.py
-      - name: Lint PostgreSQL integration
+      - name: Back up and restore the migrated database
+        env:
+          PGPASSWORD: postgres
+        run: |
+          pg_dump -Fc -h 127.0.0.1 -U postgres -d fraudlens_test -f "$RUNNER_TEMP/fraudlens.dump"
+          createdb -h 127.0.0.1 -U postgres -O postgres fraudlens_restore_test
+          pg_restore --no-owner -h 127.0.0.1 -U postgres -d fraudlens_restore_test "$RUNNER_TEMP/fraudlens.dump"
+      - name: Verify tenant isolation after restore
+        env:
+          FRAUDLENS_TEST_POSTGRES_URL: postgresql+psycopg://fraudlens_app:runtime_test@127.0.0.1:5432/fraudlens_restore_test
+        run: pytest -q tests/test_postgres_tenant_rls.py
+      - name: Lint
         run: ruff check src tests
