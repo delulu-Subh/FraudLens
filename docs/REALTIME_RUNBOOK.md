@@ -141,7 +141,7 @@ The issuer contract is application-defined. A bank/processor must explicitly imp
 - GET /api/realtime/summary — signed-in user's tenant summary.
 - GET /api/realtime/events?after=0&limit=50 — signed-in user's tenant event feed.
 - GET /api/stream — signed-in user's tenant SSE stream in development/testing; production returns `503 STREAM_TRANSPORT_DISABLED` and the dashboard polls the tenant event feed every five seconds.
-- GET /api/ops/summary — security-admin-only tenant queue health (pending/processing/dead outbox records, oldest unpublished age, configured backlog limit and consumer receipt count).
+- GET /api/ops/summary — security-admin-only tenant queue health (pending/processing/dead outbox records, oldest unpublished age, configured backlog limit, consumer receipts, Redis stream depth, consumer-group pending counts and dead-letter stream lengths).
 
 Each producer has an independent OAuth client credential. The public ID and one-time client secret are stored/issued separately; only the SHA-256 secret digest is persisted. The request cannot choose its tenant. Transaction references are namespaced by tenant and producer. A repeated event ID from the same producer returns HTTP 409; the same external ID from another producer is a separate event. Producer rate limits use the authenticated producer ID.
 
