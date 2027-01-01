@@ -61,11 +61,13 @@ def _backfill_tenant_and_event_contract(connection) -> None:
         text("SELECT id FROM tenants WHERE slug = 'default'")
     ).scalar_one()
 
-    for table in ("users", "cases", "transaction_events"):
-        connection.execute(
-            text(f"UPDATE {table} SET tenant_id = :tenant_id WHERE tenant_id IS NULL"),
-            {"tenant_id": tenant_id},
-        )
+    tenant_backfill_statements = (
+        text("UPDATE users SET tenant_id = :tenant_id WHERE tenant_id IS NULL"),
+        text("UPDATE cases SET tenant_id = :tenant_id WHERE tenant_id IS NULL"),
+        text("UPDATE transaction_events SET tenant_id = :tenant_id WHERE tenant_id IS NULL"),
+    )
+    for statement in tenant_backfill_statements:
+        connection.execute(statement, {"tenant_id": tenant_id})
     connection.execute(
         text("UPDATE transaction_events SET producer_id = 'legacy' WHERE producer_id IS NULL")
     )
