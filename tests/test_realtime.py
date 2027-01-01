@@ -2,7 +2,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from fraudlens.realtime import TransactionValidationError, score_transaction, validate_transaction_payload
+from fraudlens.realtime import (
+    TransactionValidationError,
+    score_transaction,
+    validate_transaction_payload,
+)
 from fraudlens.simulator import build_simulated_transaction, iter_simulated_transactions
 
 

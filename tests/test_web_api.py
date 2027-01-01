@@ -8,8 +8,8 @@ import pytest
 flask = pytest.importorskip("flask")
 joblib = pytest.importorskip("joblib")
 
-from fraudlens.config import Settings
-from fraudlens.web.app import create_app
+from fraudlens.config import Settings  # noqa: E402
+from fraudlens.web.app import create_app  # noqa: E402
 
 
 class AmountProbabilityModel:

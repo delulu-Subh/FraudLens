@@ -9,7 +9,17 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, Text, create_engine, select
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    select,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 
@@ -37,7 +47,7 @@ class Case(Base):
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
-    audit_events: Mapped[list["AuditEvent"]] = relationship(back_populates="case", cascade="all, delete-orphan")
+    audit_events: Mapped[list[AuditEvent]] = relationship(back_populates="case", cascade="all, delete-orphan")
 
 
 class AuditEvent(Base):
@@ -103,7 +113,7 @@ def _safe_amount(payload: dict) -> float | None:
 def make_engine(database_url: str):
     if database_url.startswith("sqlite:///"):
         db_path = database_url.removeprefix("sqlite:///")
-        if db_path and db_path != ":memory:":
+        if db_path and db_path != ":memory":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         return create_engine(database_url, connect_args={"check_same_thread": False})
     return create_engine(database_url, pool_pre_ping=True)

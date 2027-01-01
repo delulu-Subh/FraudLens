@@ -7,15 +7,37 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from flask import Flask, Response, flash, jsonify, redirect, render_template, request, stream_with_context, url_for
 import pandas as pd
+from flask import (
+    Flask,
+    Response,
+    flash,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    stream_with_context,
+    url_for,
+)
 from sqlalchemy import func, select
 
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.explain import explain_with_shap
-from fraudlens.realtime import TransactionValidationError, score_transaction, validate_transaction_payload
+from fraudlens.realtime import (
+    TransactionValidationError,
+    score_transaction,
+    validate_transaction_payload,
+)
 from fraudlens.scoring import load_bundle, score_dataframe
-from fraudlens.storage import AuditEvent, Case, DuplicateTransactionError, TransactionEvent, create_cases, init_database, record_realtime_transaction
+from fraudlens.storage import (
+    AuditEvent,
+    Case,
+    DuplicateTransactionError,
+    TransactionEvent,
+    create_cases,
+    init_database,
+    record_realtime_transaction,
+)
 
 ALLOWED_STATUSES = {"NEW", "IN_REVIEW", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "ESCALATED"}
 
@@ -78,7 +100,7 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     def get_bundle_cached():
         if not cfg.model_bundle.exists():
-            raise FileNotFoundError(f"Model bundle not found: {cfg.model_bundle}. Run `fraudlens train` first.")
+            raise FileNotFoundError(f"Model bundle not found: {cfg.model_bundle}. Run fraudlens train first.")
         modified = cfg.model_bundle.stat().st_mtime_ns
         if bundle_cache["value"] is None or bundle_cache["mtime_ns"] != modified:
             bundle_cache["value"] = load_bundle(cfg.model_bundle)

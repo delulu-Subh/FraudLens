@@ -23,7 +23,7 @@ class Settings:
     max_upload_mb: int = 25
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         load_dotenv(PROJECT_ROOT / ".env", override=False)
         return cls(
             model_bundle=Path(os.getenv("FRAUDLENS_MODEL_BUNDLE", str(PROJECT_ROOT / "artifacts" / "model_bundle.joblib"))),
