@@ -76,6 +76,11 @@ def build_parser() -> argparse.ArgumentParser:
     tenant.add_argument("--slug", required=True)
     tenant.add_argument("--name", required=True)
 
+    oidc = sub.add_parser("link-oidc-user", help="Link an existing investigator to an OIDC issuer/subject")
+    oidc.add_argument("--username", required=True)
+    oidc.add_argument("--issuer", required=True)
+    oidc.add_argument("--subject", required=True)
+
     producer = sub.add_parser("create-producer", help="Issue a one-time producer credential")
     producer.add_argument("--tenant", required=True)
     producer.add_argument("--name", required=True)
@@ -229,6 +234,21 @@ def main() -> None:
             name=args.name,
         )
         print(f"Tenant {args.slug} is ready (id={tenant_id}).")
+        return
+
+    if args.command == "link-oidc-user":
+        if settings.oidc_issuer and args.issuer != settings.oidc_issuer:
+            raise SystemExit("The issuer must exactly match FRAUDLENS_OIDC_ISSUER.")
+        from fraudlens.security import bind_oidc_identity
+        from fraudlens.storage import init_database
+
+        bind_oidc_identity(
+            init_database(settings.database_url),
+            username=args.username,
+            issuer=args.issuer,
+            subject=args.subject,
+        )
+        print(f"Linked OIDC identity to existing investigator {args.username.strip().lower()}.")
         return
 
     if args.command == "create-producer":
