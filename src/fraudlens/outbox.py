@@ -39,7 +39,6 @@ def dispatch_once(
     max_backoff_seconds: float = 300.0,
     stream_name: str = "fraudlens:events",
     dead_letter_stream: str = "fraudlens:events:dead",
-    stream_maxlen: int = 100_000,
 ) -> dict[str, int]:
     """Claim, publish and update one bounded batch of pending outbox events."""
     if batch_size < 1 or max_attempts < 1 or lease_seconds < 1:
@@ -110,7 +109,7 @@ def dispatch_once(
             "created_at": item["created_at"].isoformat() if item["created_at"] else now.isoformat(),
         }
         try:
-            redis_client.xadd(stream_name, fields, maxlen=stream_maxlen, approximate=True)
+            redis_client.xadd(stream_name, fields)
         except Exception as exc:
             counters["errors"] += 1
             current_state = _record_failure(
@@ -124,7 +123,6 @@ def dispatch_once(
                 base_backoff_seconds=base_backoff_seconds,
                 max_backoff_seconds=max_backoff_seconds,
                 dead_letter_stream=dead_letter_stream,
-                stream_maxlen=stream_maxlen,
             )
             if current_state == "dead":
                 counters["dead_lettered"] += 1
@@ -171,7 +169,6 @@ def _record_failure(
     base_backoff_seconds: float,
     max_backoff_seconds: float,
     dead_letter_stream: str,
-    stream_maxlen: int,
 ) -> str | None:
     # Never persist arbitrary connector exception text; it can contain endpoints or credentials.
     message = type(error).__name__[:1000]
@@ -191,8 +188,6 @@ def _record_failure(
                     "last_error": message,
                     "failed_at": now.isoformat(),
                 },
-                maxlen=stream_maxlen,
-                approximate=True,
             )
             dead_letter_published = True
         except Exception:
