@@ -184,6 +184,11 @@ def _record_failure(
                     "tenant_id": str(item["tenant_id"]),
                     "event_type": item["event_type"],
                     "payload": json.dumps(item["payload"], sort_keys=True, separators=(",", ":")),
+                    "created_at": (
+                        item["created_at"].isoformat()
+                        if item.get("created_at") is not None
+                        else now.isoformat()
+                    ),
                     "attempts": str(item["attempts"]),
                     "last_error": message,
                     "failed_at": now.isoformat(),
