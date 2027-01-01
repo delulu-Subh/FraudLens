@@ -32,7 +32,7 @@ flowchart TD
 
 1. **No accuracy-led model selection.** Report average precision / PR-AUC, precision, recall, F1, ROC-AUC, confusion counts, alert rate, and estimated cost. Fraud rate is the PR-AUC reference level.
 2. **Thresholds are operating policies.** Select them on validation data using explicit cost assumptions and optional review capacity. Never select the threshold from test performance.
-3. **Temporal generalization matters.** If `Time` exists, sort chronologically before splitting and keep rows with equal timestamps together at partition boundaries. The current benchmark spans only two days, so this is a limited test of temporal generalization. Do not random-split by default when time is available.
+3. **Temporal generalization matters.** Keep complete timestamp groups together. Use expanding-window walk-forward folds with distinct training, validation, and future test periods; tune each fold threshold on validation only. The current benchmark spans only two days, so it cannot establish long-term temporal stability.
 4. **Unsupervised models are triage signals.** Isolation Forest and the MLP autoencoder are fit on legitimate training rows. Their anomaly scores are not fraud probabilities and need separate threshold validation.
 5. **Human decision is separate from model score.** An alert is not a confirmed fraud case. Only an investigator can record a final outcome in this prototype.
 6. **Explainability must match feature semantics.** SHAP describes contributions in the model's feature space. PCA components do not provide directly interpretable transaction reasons.
