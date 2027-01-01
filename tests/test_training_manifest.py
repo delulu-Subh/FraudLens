@@ -1,0 +1,67 @@
+import hashlib
+import json
+
+import numpy as np
+
+from fraudlens.demo_data import generate_demo_transactions
+from fraudlens.models import train as train_module
+
+
+class TinyProbabilityModel:
+    def fit(self, X, y):
+        return self
+
+    def predict_proba(self, X):
+        positive = 1.0 / (1.0 + np.exp(-X["V9"].to_numpy(dtype=float)))
+        return np.column_stack([1.0 - positive, positive])
+
+
+class TinyAnomalyModel:
+    def fit(self, X):
+        return self
+
+    def decision_function(self, X):
+        return -X["V9"].to_numpy(dtype=float)
+
+
+def test_training_writes_manifest_and_test_intervals(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        train_module,
+        "build_supervised_models",
+        lambda y, random_state=42: {"tiny_supervised": TinyProbabilityModel()},
+    )
+    monkeypatch.setattr(
+        train_module,
+        "build_isolation_forest",
+        lambda contamination=0.002, random_state=42: TinyAnomalyModel(),
+    )
+
+    frame = generate_demo_transactions(rows=1_500, fraud_rate=0.05)
+    source = tmp_path / "transactions.csv"
+    frame.to_csv(source, index=False)
+    bundle_path = tmp_path / "artifacts" / "model_bundle.joblib"
+
+    report = train_module.train_and_evaluate(
+        frame,
+        bundle_path,
+        target_column="Class",
+        include_autoencoder=False,
+        random_state=19,
+        bootstrap_replicates=12,
+        source_path=source,
+    )
+
+    manifest_path = bundle_path.with_name("training_manifest.json")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    training_report = json.loads(
+        bundle_path.with_name("training_report.json").read_text(encoding="utf-8")
+    )
+
+    assert manifest["training_run_id"] == report["training_run_id"]
+    assert manifest["source_file_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert manifest["random_state"] == 19
+    assert manifest["class_counts"]["test"]["0"] > 0
+    assert manifest["class_counts"]["test"]["1"] > 0
+    assert set(manifest["model_parameters"]) == {"tiny_supervised", "isolation_forest"}
+    assert len(training_report["models"][0]["confidence_intervals"]) == 6
+    assert "precision_at_100" in training_report["models"][0]
