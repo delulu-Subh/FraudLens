@@ -620,6 +620,35 @@ def authenticate_producer_access_token(
         return identity
 
 
+
+def revoke_producer_access_token(
+    session_factory,
+    *,
+    client_id: str,
+    client_secret: str,
+    access_token: str,
+) -> bool:
+    """Revoke an access token only when it belongs to the authenticated producer client."""
+    identity = authenticate_producer_client(session_factory, client_id, client_secret)
+    if identity is None or not isinstance(access_token, str) or not access_token.startswith("flx_at_"):
+        return False
+    digest = hashlib.sha256(access_token.encode("utf-8")).hexdigest()
+    now = datetime.now(UTC)
+    with session_factory() as session:
+        row = session.scalar(
+            select(ProducerAccessToken).where(
+                ProducerAccessToken.token_hash == digest,
+                ProducerAccessToken.producer_id == identity["id"],
+            )
+        )
+        if row is None:
+            return False
+        if row.revoked_at is None:
+            row.revoked_at = now
+            session.commit()
+        return True
+
+
 def revoke_producer_credential(session_factory, public_id: str) -> None:
     with session_factory() as session:
         producer = session.scalar(
