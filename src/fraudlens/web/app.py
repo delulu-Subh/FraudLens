@@ -585,7 +585,6 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                     facts=None,
                     event_time=event_time,
                     schema_version=schema_version,
-                    provenance=provenance,
                 )
             else:
                 derived = provider.build_features(
@@ -623,6 +622,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                     producer_id=g.producer["public_id"],
                     event_time=event_time,
                     schema_version=schema_version,
+                    provenance=provenance,
                 )
         except DuplicateTransactionError:
             return jsonify({"error": "Transaction reference has already been processed for this producer.", "code": "DUPLICATE_TRANSACTION"}), 409
