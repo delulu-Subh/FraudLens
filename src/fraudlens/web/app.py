@@ -66,6 +66,8 @@ from fraudlens.storage import (
     init_database,
     record_realtime_transaction,
     tenant_session,
+    authenticate_producer_client,
+    issue_producer_access_token,
 )
 
 ALLOWED_STATUSES = {"NEW", "IN_REVIEW", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "ESCALATED"}
@@ -435,6 +437,68 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             app.logger.exception("Readiness model verification failed")
         ready = database_ready and model_ready
         return jsonify({"status": "ready" if ready else "not_ready"}), 200 if ready else 503
+
+    @app.post("/oauth/token")
+    @csrf.exempt
+    @limiter.limit("20 per minute")
+    def oauth_token():
+        """OAuth2 client_credentials grant for scoped, short-lived producer access."""
+        if request.mimetype != "application/x-www-form-urlencoded":
+            return jsonify({"error": "unsupported_media_type"}), 415
+        authorization = request.authorization
+        if authorization is None or (authorization.type or "").lower() != "basic":
+            response = jsonify({"error": "invalid_client"})
+            response.status_code = 401
+            response.headers["WWW-Authenticate"] = 'Basic realm="FraudLens OAuth2"'
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            return response
+        if request.form.get("grant_type") != "client_credentials":
+            response = jsonify({"error": "unsupported_grant_type"})
+            response.status_code = 400
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            return response
+
+        client_id = authorization.username or ""
+        client_secret = authorization.password or ""
+        session_factory = app.extensions["fraudlens_session_factory"]
+        if authenticate_producer_client(session_factory, client_id, client_secret) is None:
+            response = jsonify({"error": "invalid_client"})
+            response.status_code = 401
+            response.headers["WWW-Authenticate"] = 'Basic realm="FraudLens OAuth2"'
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            return response
+
+        requested_scope = request.form.get("scope", "transactions:write")
+        scopes = requested_scope.split()
+        try:
+            token = issue_producer_access_token(
+                session_factory,
+                client_id=client_id,
+                client_secret=client_secret,
+                requested_scopes=scopes,
+                lifetime_seconds=900,
+            )
+        except ValueError:
+            response = jsonify({"error": "invalid_scope"})
+            response.status_code = 400
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            return response
+        if token is None:
+            response = jsonify({"error": "invalid_client"})
+            response.status_code = 401
+            response.headers["WWW-Authenticate"] = 'Basic realm="FraudLens OAuth2"'
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            return response
+        response = jsonify(token)
+        response.status_code = 200
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        return response
 
     @app.post("/api/transactions")
     @csrf.exempt
