@@ -302,7 +302,13 @@ FRAUDLENS_ISSUER_CLIENT_CERT_FILE=/run/secrets/issuer-client.crt
 FRAUDLENS_ISSUER_CLIENT_KEY_FILE=/run/secrets/issuer-client.key
 FRAUDLENS_ISSUER_CA_FILE=/run/secrets/issuer-ca.pem
 FRAUDLENS_ISSUER_API_TIMEOUT_SECONDS=5
-FRAUDLENS_EVENT_HANDLER=<installed_handler_module>:build_handler
+# Bundled generic signed HTTPS webhook; receiver must dedupe Idempotency-Key
+FRAUDLENS_EVENT_HANDLER=fraudlens.webhook_handler:create_webhook_event_handler
+FRAUDLENS_EVENT_WEBHOOK_URL=https://risk-ops.example/events
+FRAUDLENS_EVENT_WEBHOOK_SECRET=<32-plus-random-characters>
+FRAUDLENS_EVENT_WEBHOOK_TIMEOUT_SECONDS=5
+# Or install a domain-specific module implementing handle_event(session, event):
+# FRAUDLENS_EVENT_HANDLER=<installed_handler_module>:build_handler
 ~~~
 
 Sign a trained model bundle offline using `fraudlens sign-model --bundle artifacts/model_bundle.joblib --private-key model_signing_private.pem`; deploy only the public key and signed manifest. Producer client credentials are issued individually with `fraudlens create-producer` and stored hashed in the database. In production, exchange the public ID and one-time client secret at `POST /oauth/token` using HTTP Basic authentication and `grant_type=client_credentials&scope=transactions:write`; send the returned 900-second access token as `Authorization: Bearer ...` to `/api/transactions`. `POST /oauth/revoke` revokes one access token, while `fraudlens revoke-producer` immediately disables the client and all its tokens. `FRAUDLENS_PRODUCER_TOKEN` is a development simulator convenience only; do not configure it on the production web service.
