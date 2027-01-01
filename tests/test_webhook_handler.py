@@ -68,6 +68,7 @@ def test_signed_webhook_uses_stable_idempotency_key_and_hmac():
     assert captured["headers"]["X-FraudLens-Signature"] == f"sha256={signature}"
     assert captured["headers"]["Content-Type"] == "application/json"
     assert captured["timeout"] == (3.0, 4.0)
+    assert captured["verify"] is True
     assert captured["allow_redirects"] is False
     assert captured["stream"] is True
     assert response.closed is True
@@ -179,3 +180,18 @@ def test_webhook_factory_rejects_invalid_timeout(monkeypatch):
 
     with pytest.raises(RuntimeError, match="must be numeric"):
         create_webhook_event_handler()
+
+
+def test_signed_webhook_response_cleanup_failure_is_sanitized_and_retried():
+    class BrokenCloseResponse(FakeResponse):
+        def close(self):
+            raise OSError("credential leaked from response stream")
+
+    handler = SignedWebhookEventHandler(
+        url="https://risk-ops.example/events",
+        secret=SECRET,
+        request_post=lambda *_args, **_kwargs: BrokenCloseResponse(),
+    )
+    with pytest.raises(WebhookDeliveryError, match="response cleanup failed") as error:
+        handler.handle_event(None, _event())
+    assert "credential leaked" not in str(error.value)
