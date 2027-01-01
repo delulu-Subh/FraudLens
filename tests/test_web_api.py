@@ -412,6 +412,7 @@ def test_operations_summary_is_admin_only_and_reports_tenant_queue(tmp_path: Pat
     assert summary["outbox"]["backlog"] == 1
     assert summary["outbox"]["limit"] == 10_000
     assert summary["consumer_receipts"] == 0
+    assert summary["alerts"] == []
 
 
 
@@ -435,6 +436,18 @@ def test_broker_metrics_reports_stream_groups_and_closes_connection(monkeypatch)
                     "pending": 3,
                     "last-delivered-id": "1700000000000-0",
                 }
+            ]
+
+        def xpending_range(self, stream, group, min, max, count, idle):
+            assert stream == "fraudlens:events"
+            assert group == "fraudlens-workers"
+            assert min == "-"
+            assert max == "+"
+            assert count == 100
+            assert idle == 300_000
+            return [
+                {"time_since_delivered": 360_000, "times_delivered": 4},
+                {"time_since_delivered": 420_000, "times_delivered": 6},
             ]
 
         def xlen(self, stream):
@@ -465,7 +478,11 @@ def test_broker_metrics_reports_stream_groups_and_closes_connection(monkeypatch)
     assert result["publisher_dead_letter_length"] == 2
     assert result["consumer_dead_letter_length"] == 1
     assert result["pending_messages"] == 3
+    assert result["scope"] == "shared_broker_global"
     assert result["consumer_groups"][0]["name"] == "fraudlens-workers"
+    assert result["consumer_groups"][0]["pending_age_status"] == "available"
+    assert result["consumer_groups"][0]["stale_pending_sample_count"] == 2
+    assert result["consumer_groups"][0]["max_sampled_pending_idle_ms"] == 420_000
     assert fake.closed is True
 
 
