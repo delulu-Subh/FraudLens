@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import UTC, datetime
 import urllib.error
 import urllib.request
 import uuid
@@ -41,8 +42,9 @@ def build_simulated_transaction(bundle: dict, *, anomaly: bool, rng: np.random.G
                 row[name] += float(rng.choice([-1.0, 1.0]) * max(spread, 1e-6) * rng.uniform(3.0, 5.0))
     return {
         "transaction_id": f"SIM-{sequence:06d}-{uuid.uuid4().hex[:8]}",
+        "event_time": datetime.now(UTC).isoformat(),
+        "schema_version": str(bundle.get("feature_schema_version", "legacy-pca-v1")),
         "features": row,
-        "source": "fraudlens-simulator",
         "scenario": "synthetic_anomaly_injected" if anomaly else "baseline_simulation",
     }
 
@@ -53,9 +55,9 @@ def iter_simulated_transactions(bundle: dict, *, count: int, anomaly_rate: float
         yield build_simulated_transaction(bundle, anomaly=bool(rng.random() < anomaly_rate), rng=rng, sequence=sequence)
 
 
-def post_transaction(api_url: str, transaction: dict, *, api_token: str, timeout: float = 10.0) -> dict:
-    if not api_token:
-        raise ValueError("Set FRAUDLENS_API_TOKEN before using the authenticated simulator.")
+def post_transaction(api_url: str, transaction: dict, *, producer_token: str, timeout: float = 10.0) -> dict:
+    if not producer_token:
+        raise ValueError("Set FRAUDLENS_PRODUCER_TOKEN before using the authenticated simulator.")
     parsed = urlsplit(api_url)
     if (
         parsed.scheme not in {"http", "https"}
@@ -73,7 +75,7 @@ def post_transaction(api_url: str, transaction: dict, *, api_token: str, timeout
         headers={
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "Authorization": f"Bearer {api_token}",
+            "Authorization": f"Bearer {producer_token}",
         },
         method="POST",
     )
@@ -87,7 +89,7 @@ def post_transaction(api_url: str, transaction: dict, *, api_token: str, timeout
 
 
 def run_simulator(
-    bundle: dict, *, api_url: str, api_token: str, count: int = 100,
+    bundle: dict, *, api_url: str, producer_token: str, count: int = 100,
     interval: float = 1.0, anomaly_rate: float = 0.05, seed: int = 42,
 ) -> None:
     if count < 0:
@@ -96,8 +98,8 @@ def run_simulator(
         raise ValueError("interval cannot be negative.")
     if not 0 <= anomaly_rate <= 1:
         raise ValueError("anomaly_rate must be between 0 and 1.")
-    if not api_token:
-        raise ValueError("Set FRAUDLENS_API_TOKEN before using fraudlens simulate.")
+    if not producer_token:
+        raise ValueError("Set FRAUDLENS_PRODUCER_TOKEN before using fraudlens simulate.")
     rng = np.random.default_rng(seed)
     sequence = 0
     print(f"Sending authenticated synthetic events to {api_url.rstrip('/')}/api/transactions; press Ctrl+C to stop.")
@@ -107,7 +109,7 @@ def run_simulator(
             transaction = build_simulated_transaction(
                 bundle, anomaly=bool(rng.random() < anomaly_rate), rng=rng, sequence=sequence
             )
-            result = post_transaction(api_url, transaction, api_token=api_token)
+            result = post_transaction(api_url, transaction, producer_token=producer_token)
             print(f"{sequence:05d} {result['transaction_id']} | {result['risk_tier']:<6} case={'yes' if result['case_created'] else 'no'}")
             if interval:
                 time.sleep(interval)

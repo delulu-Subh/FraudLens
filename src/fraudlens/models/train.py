@@ -58,7 +58,10 @@ def train_and_evaluate(
     review_capacity: int | None = None,
     include_autoencoder: bool = True,
     exclude_columns: list[str] | None = None,
+    feature_schema_version: str = "legacy-pca-v1",
 ) -> dict:
+    if not isinstance(feature_schema_version, str) or not feature_schema_version.strip() or len(feature_schema_version) > 32:
+        raise ValueError("feature_schema_version must be a non-empty version string of at most 32 characters.")
     clean, profile = validate_binary_dataset(
         frame, target_column, exclude_columns=exclude_columns
     )
@@ -190,6 +193,7 @@ def train_and_evaluate(
         "champion": champion,
         "models": fitted,
         "feature_columns": list(profile.feature_columns),
+        "feature_schema_version": feature_schema_version.strip(),
         "background_features": split.X_train.sample(min(100, len(split.X_train)), random_state=42).copy(),
         "target_column": profile.target_column,
         "thresholds": thresholds,

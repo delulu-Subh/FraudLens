@@ -19,7 +19,8 @@ class Settings:
     model_bundle: Path = PROJECT_ROOT / "artifacts" / "model_bundle.joblib"
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'instance' / 'fraudlens.db').as_posix()}"
     secret_key: str | None = None
-    api_token: str | None = None
+    producer_token: str | None = None
+    feature_provider: str | None = None
     environment: str = "development"
     rate_limit_storage_uri: str = "memory://"
     model_public_key_file: Path | None = None
@@ -43,7 +44,8 @@ class Settings:
                 f"sqlite:///{(PROJECT_ROOT / 'instance' / 'fraudlens.db').as_posix()}",
             ),
             secret_key=os.getenv("FRAUDLENS_SECRET_KEY"),
-            api_token=os.getenv("FRAUDLENS_API_TOKEN"),
+            producer_token=os.getenv("FRAUDLENS_PRODUCER_TOKEN"),
+            feature_provider=os.getenv("FRAUDLENS_FEATURE_PROVIDER"),
             environment=os.getenv("FRAUDLENS_ENV", "development").strip().lower(),
             rate_limit_storage_uri=os.getenv("FRAUDLENS_RATE_LIMIT_STORAGE_URI", "memory://"),
             model_public_key_file=Path(public_key) if public_key else None,
@@ -57,8 +59,12 @@ class Settings:
             return
         if not self.secret_key or len(self.secret_key) < 32:
             raise RuntimeError("FRAUDLENS_SECRET_KEY must contain at least 32 characters in production.")
-        if not self.api_token or len(self.api_token) < 32:
-            raise RuntimeError("FRAUDLENS_API_TOKEN must contain at least 32 characters in production.")
+        if not self.database_url.startswith(("postgresql://", "postgresql+")):
+            raise RuntimeError("Production requires PostgreSQL; SQLite is restricted to local development and tests.")
+        if "sslmode=verify-full" not in self.database_url:
+            raise RuntimeError("Production PostgreSQL connections must use sslmode=verify-full.")
+        if not self.feature_provider or ":" not in self.feature_provider:
+            raise RuntimeError("FRAUDLENS_FEATURE_PROVIDER must be module:factory in production.")
         if (
             not self.rate_limit_storage_uri.startswith("rediss://")
             or "ssl_cert_reqs=required" not in self.rate_limit_storage_uri

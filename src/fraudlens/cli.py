@@ -34,6 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--false-negative-cost", type=float, default=500.0)
     train.add_argument("--review-capacity", type=int, default=None)
     train.add_argument("--skip-autoencoder", action="store_true")
+    train.add_argument("--feature-schema-version", default="legacy-pca-v1")
 
     score = sub.add_parser("score", help="Score a CSV and rank transactions for investigation")
     score.add_argument("--data", required=True)
@@ -69,6 +70,18 @@ def build_parser() -> argparse.ArgumentParser:
     user.add_argument("--role", required=True, choices=[
         "fraud_analyst", "senior_investigator", "ml_engineer", "security_admin", "auditor"
     ])
+    user.add_argument("--tenant", default="default")
+
+    tenant = sub.add_parser("create-tenant", help="Create a workspace/tenant")
+    tenant.add_argument("--slug", required=True)
+    tenant.add_argument("--name", required=True)
+
+    producer = sub.add_parser("create-producer", help="Issue a one-time producer credential")
+    producer.add_argument("--tenant", required=True)
+    producer.add_argument("--name", required=True)
+
+    revoke = sub.add_parser("revoke-producer", help="Revoke a producer credential immediately")
+    revoke.add_argument("--public-id", required=True)
 
     sign = sub.add_parser("sign-model", help="Sign a trained model bundle with an offline Ed25519 key")
     sign.add_argument("--bundle", required=True)
@@ -95,6 +108,7 @@ def main() -> None:
             review_capacity=args.review_capacity,
             include_autoencoder=not args.skip_autoencoder,
             exclude_columns=[name.strip() for name in args.exclude_columns.split(",") if name.strip()],
+            feature_schema_version=args.feature_schema_version,
         )
         print(json.dumps(report, indent=2, default=list))
         return
@@ -124,7 +138,7 @@ def main() -> None:
         run_simulator(
             load_bundle(args.bundle),
             api_url=args.api_url,
-            api_token=settings.api_token or "",
+            producer_token=settings.producer_token or "",
             count=args.count,
             interval=args.interval,
             anomaly_rate=args.anomaly_rate,
@@ -143,8 +157,37 @@ def main() -> None:
             username=args.username,
             password=password,
             role=args.role,
+            tenant_slug=args.tenant,
         )
-        print(f"Created {args.role} account {args.username.strip().lower()}.")
+        print(f"Created {args.role} account {args.username.strip().lower()} in tenant {args.tenant}.")
+        return
+
+    if args.command == "create-tenant":
+        from fraudlens.storage import create_tenant, init_database
+        tenant_id = create_tenant(
+            init_database(settings.database_url),
+            slug=args.slug,
+            name=args.name,
+        )
+        print(f"Tenant {args.slug} is ready (id={tenant_id}).")
+        return
+
+    if args.command == "create-producer":
+        from fraudlens.storage import create_producer_credential, init_database
+        public_id, token = create_producer_credential(
+            init_database(settings.database_url),
+            tenant_slug=args.tenant,
+            name=args.name,
+        )
+        print(f"Producer credential created. Public ID: {public_id}")
+        print("Copy this token now; it will not be shown again:")
+        print(token)
+        return
+
+    if args.command == "revoke-producer":
+        from fraudlens.storage import init_database, revoke_producer_credential
+        revoke_producer_credential(init_database(settings.database_url), args.public_id)
+        print(f"Producer credential {args.public_id} revoked.")
         return
     if args.command == "sign-model":
         from fraudlens.artifact_security import sign_model_artifact

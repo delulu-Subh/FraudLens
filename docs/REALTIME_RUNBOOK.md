@@ -1,111 +1,165 @@
-# FraudLens local real-time demo runbook
+# FraudLens ingestion and investigation runbook
 
-This runbook starts the local streaming simulator. It does not connect to a bank, merchant acquirer, card network, or payment gateway.
+FraudLens currently demonstrates a near-real-time fraud scoring and investigation workflow. It does not connect to a bank, merchant acquirer, card network or payment authorization system.
 
 ## Prerequisites
 
 - Python 3.11–3.13.
-- Dependencies installed with `python -m pip install -e ".[all]"`.
-- A trained `artifacts/model_bundle.joblib` file.
-- No cloud account, Redis instance, or paid service is required for the local simulation.
+- Dependencies installed with python -m pip install -e ".[all]".
+- A trained artifacts/model_bundle.joblib file.
+- No cloud account or paid service is required for the local simulation.
 
-## Terminal A — prepare and train a demo model
+## 1. Train the development benchmark model
 
-```powershell
+~~~powershell
 fraudlens demo-data --output data/raw/demo_transactions.csv --rows 12000 --fraud-rate 0.015
-fraudlens train --data data/raw/demo_transactions.csv --target-column Class --output artifacts/model_bundle.joblib
-```
+fraudlens train --data data/raw/demo_transactions.csv --target-column Class --feature-schema-version legacy-pca-v1 --output artifacts/model_bundle.joblib
+~~~
 
-The default training command fits all available baselines. For a faster experiment while changing the app, add `--skip-autoencoder`.
+The simulator uses a development-only adapter for the benchmark's numeric PCA features. That path is not permitted in production.
 
-## Terminal B — set a machine token and run the web app
+## 2. Create investigator and producer identities
 
-Generate a random development API token and set the same value in the producer and server terminals:
+The database creates a default workspace automatically. Create a local administrator:
 
-```powershell
-$env:FRAUDLENS_API_TOKEN = python -c "import secrets; print(secrets.token_urlsafe(48))"
+~~~powershell
 fraudlens create-user --username admin --role security_admin
+~~~
+
+Create an individual producer credential:
+
+~~~powershell
+fraudlens create-producer --tenant default --name "local-simulator"
+~~~
+
+The CLI prints the token once. The database stores only its SHA-256 digest. Keep the token out of source control and revoke it when no longer required:
+
+~~~powershell
+fraudlens revoke-producer --public-id <producer-public-id>
+~~~
+
+For an isolated workspace, create a tenant first and assign both investigator and producer identities to it:
+
+~~~powershell
+fraudlens create-tenant --slug issuer-demo --name "Issuer Demo"
+fraudlens create-user --username issuer-admin --role security_admin --tenant issuer-demo
+fraudlens create-producer --tenant issuer-demo --name "issuer-sandbox"
+~~~
+
+## 3. Start the local dashboard
+
+~~~powershell
 fraudlens serve --host 127.0.0.1 --port 5000
-```
+~~~
 
-The account command prompts for a password and stores only a scrypt hash. Sign in at `http://127.0.0.1:5000/login`. The `/api/health` endpoint is a public liveness probe; `/api/ready` checks the database and model readiness.
+Open http://127.0.0.1:5000/login and sign in. The public health endpoint exposes liveness only; authenticated investigator routes are tenant-scoped.
 
-## Terminal C — generate live events
+## 4. Generate synthetic events
 
-Set the same API token in this terminal before running the simulator:
+In another terminal, set the one-time token printed by create-producer:
 
-```powershell
-$env:FRAUDLENS_API_TOKEN = "<copy the random token from Terminal B>"
+~~~powershell
+$env:FRAUDLENS_PRODUCER_TOKEN = "<paste the producer token>"
 fraudlens simulate --count 120 --interval 0.5 --anomaly-rate 0.08
-```
+~~~
 
-- `--count 0` runs continuously until Ctrl+C.
-- `--interval 0` sends events as quickly as possible; this is a stress exercise, not a throughput benchmark.
-- `--anomaly-rate` controls the share of generated events with injected feature deviations. It is not the expected fraud prevalence and does not guarantee model detections.
+- --count 0 runs continuously until Ctrl+C.
+- --interval 0 sends events without a deliberate pause; it is not a throughput benchmark.
+- --anomaly-rate controls synthetic feature perturbations. It is not the dataset fraud prevalence and does not guarantee model detections.
 
-The simulator samples from the saved model bundle's training background, adds small jitter, and sometimes modifies amount and selected numeric features. It does not send a fraud label to the model. It tags the event with a scenario string so the UI makes the synthetic origin visible.
+The simulator samples the saved model bundle's training background, adds small jitter and sometimes modifies amount and selected numeric features. It tags the event with a scenario for demonstration purposes; it does not send a fraud label to the model.
 
-## API contract
+## Transaction contract
 
-### `POST /api/transactions`
+### Development benchmark path
 
-```json
+~~~json
 {
   "transaction_id": "demo-000001",
-  "source": "fraudlens-simulator",
-  "scenario": "baseline_simulation",
+  "event_time": "2027-01-01T10:15:00+00:00",
+  "schema_version": "legacy-pca-v1",
   "features": {
     "Time": 172801,
     "Amount": 42.5,
     "V1": 0.12,
     "V2": -0.22
-  }
+  },
+  "scenario": "baseline_simulation"
 }
-```
+~~~
 
-The feature object above is abbreviated. Send every feature named by `bundle["feature_columns"]`. Values must be finite numeric values expressed in exactly the same units and transformations used in training. Transaction IDs are unique and restricted to a safe character set. Duplicate IDs return HTTP 409; invalid payloads return HTTP 400; a missing bundle returns HTTP 503.
+The feature list is abbreviated. Send every feature in the model bundle. This is strictly a development-only contract for anonymized benchmark data.
 
-A successful response returns the transaction reference, risk tier, and `case_created` flag. Raw scores, percentiles, model identity and thresholds are not exposed to the machine producer. They remain in the authenticated investigation workspace. A stored raw score is not a calibrated fraud probability.
+### Production contract
 
-### Read endpoints
+The production endpoint rejects caller-supplied features and facts. An authenticated producer sends only its transaction reference and event-time/schema metadata; the trusted adapter resolves the canonical facts independently:
 
-- `GET /api/health` — public liveness only.
-- `GET /api/ready` — readiness probe.
-- `GET /api/realtime/summary` — authenticated user session required.
-- `GET /api/realtime/events?after=0&limit=50` — authenticated user session required.
-- `GET /api/stream` (Server-Sent Events) — authenticated user session required.
+~~~json
+{
+  "transaction_id": "issuer-event-000001",
+  "event_time": "2027-01-01T10:15:00+00:00",
+  "schema_version": "issuer-v1"
+}
+~~~
 
-Only the liveness/readiness probes are public. `POST /api/transactions` requires `Authorization: Bearer <FRAUDLENS_API_TOKEN>`; the simulator reads that token from the environment. Browser state changes use CSRF tokens.
+Production must be configured with an installed FRAUDLENS_FEATURE_PROVIDER=module:factory adapter implementing build_features(tenant_id, producer_id, transaction_id, facts, event_time, schema_version). The production app passes facts=None; the adapter must independently fetch canonical transaction facts from trusted issuer/processor systems using the tenant/producer-scoped transaction reference and return the exact feature schema embedded in the model bundle. Producer-supplied facts and feature vectors are rejected in production. This repository does not include a production issuer adapter; the operator must implement and validate that trust boundary.
 
-Each streamed event is persisted. LOW risk is recorded without opening a case. MEDIUM/HIGH risk creates a case and a `CASE_CREATED` audit event. Analysts can update the case status and notes in the dashboard. No payment action is taken.
+The feature schema version must match the model bundle's feature_schema_version. Retrain or promote the model and adapter together when changing the feature contract.
+
+## API behaviour
+
+- GET /api/health — unauthenticated liveness probe.
+- GET /api/ready — database and model readiness probe.
+- POST /api/transactions — bearer-authenticated producer ingestion; response includes the transaction ID, risk tier and case-created flag only.
+- GET /api/realtime/summary — signed-in user's tenant summary.
+- GET /api/realtime/events?after=0&limit=50 — signed-in user's tenant event feed.
+- GET /api/stream — signed-in user's tenant SSE stream.
+
+Each producer has an independent credential. The credential digest, producer ID and tenant ID are stored server-side; the request cannot choose its tenant. Transaction references are namespaced by tenant and producer. A repeated event ID from the same producer returns HTTP 409; the same external ID from another producer is a separate event. Producer rate limits use the authenticated producer ID.
+
+Event time and model feature-schema version are persisted separately from the server receive timestamp. A model's raw score is not necessarily a calibrated fraud probability. No payment action is taken; MEDIUM/HIGH results enter a human investigation workflow.
+
+## Production configuration
+
+Production requires:
+
+- PostgreSQL configured through FRAUDLENS_DATABASE_URL using sslmode=verify-full and a trusted sslrootcert path.
+- A non-superuser PostgreSQL application role without BYPASSRLS.
+- TLS-protected Redis rate-limit storage, for example rediss://redis-host:6379/0?ssl_cert_reqs=required.
+- A strong FRAUDLENS_SECRET_KEY (32+ characters).
+- An Ed25519 public key and a matching signed model artifact.
+- An installed trusted feature-provider adapter configured through FRAUDLENS_FEATURE_PROVIDER=module:factory.
+- Individually issued producer credentials; set FRAUDLENS_PRODUCER_TOKEN only in the producer process that needs it.
+
+The startup migration adds tenant and event-contract columns, backfills existing records into the default tenant and installs forced PostgreSQL row-level security policies for cases, transaction events and case audit events. Web database sessions set a transaction-local tenant identifier; the application checks that its PostgreSQL role is neither SUPERUSER nor BYPASSRLS. Policy installation currently requires schema ownership and is not yet split into a separate Alembic migration role. Do not grant this role SUPERUSER or BYPASSRLS.
+
+A dedicated GitHub Actions integration job runs PostgreSQL RLS tests under a non-superuser, non-BYPASSRLS database owner. Backup/restore, a least-privilege migration/runtime-role split and deployment-specific database failover tests remain outstanding.
 
 ## Expected local data flow
 
-```text
-simulator process
-    -> POST /api/transactions
-    -> feature-contract validation
-    -> champion model inference
-    -> transaction_events table
-    -> risk tier routing
-       -> LOW: event log only
-       -> MEDIUM/HIGH: event log + investigation case
-    -> GET /api/stream (SSE)
-    -> live dashboard
-```
+~~~text
+Producer credential
+    -> tenant/producer identity lookup
+    -> event envelope validation
+    -> server-side feature-provider adapter
+    -> exact model feature-schema validation
+    -> champion model scoring
+    -> tenant-tagged transaction event
+    -> MEDIUM/HIGH investigation case + audit event
+    -> tenant-scoped SSE/dashboard
+~~~
 
 ## Troubleshooting
 
-- `MODEL_NOT_READY`: train a model and ensure the path matches `FRAUDLENS_MODEL_BUNDLE`.
-- Missing feature errors: compare the request's feature keys with `feature_columns` in the saved bundle. Do not add ad-hoc fields to the model feature set.
-- `Could not reach FraudLens API`: make sure Terminal B is running and `--api-url` points to the correct host and port.
-- Duplicate transaction reference: each `transaction_id` must be unique. The built-in simulator creates unique references.
-- No HIGH alerts: the model may not consider injected deviations suspicious. Increase the demonstration anomaly rate or choose another trained model only after evaluating it; do not hardcode the expected outcome in the API.
+- MODEL_NOT_READY: train a model, sign it for production and verify FRAUDLENS_MODEL_BUNDLE.
+- UNAUTHORIZED: check that the producer token is active and copied accurately; it is displayed once at creation.
+- DUPLICATE_TRANSACTION: issue a new transaction ID or investigate why the producer reused an ID.
+- INVALID_TRANSACTION: check timezone-aware event time, model feature-schema version, prohibited facts and the configured feature adapter's output contract.
+- FEATURE_PROVIDER_UNAVAILABLE: inspect protected server logs and verify the installed adapter module/factory and its upstream dependencies.
+- No HIGH alerts: synthetic perturbations may not cross the model's threshold. Do not hardcode expected decisions.
 
-## Limits and production gap
+## Remaining production gap
 
-The local SSE implementation polls the configured database and remains a demonstration architecture, not a horizontally scalable stream processor. The security baseline adds local role-based accounts, CSRF, bearer-protected ingestion, Redis-backed production rate-limit configuration, upload bounds, security headers, generic errors, append-only audit triggers/hash chaining, and signed artifact verification before production deserialization. The Docker image uses Gunicorn and a non-root account.
+The local SSE implementation polls the database and is a demonstration architecture, not a horizontally scalable stream processor. FraudLens still needs a transactional outbox, durable broker/worker processing, retries and dead-letter queues, replay/backpressure, online/offline feature-store parity, identity-provider integration (OIDC/mTLS), a full Alembic migration history, external immutable audit replication, privacy/retention workflows, load/recovery testing and an independent penetration test.
 
-Production configuration must set a random `FRAUDLENS_SECRET_KEY` (32+ characters), a random `FRAUDLENS_API_TOKEN` (32+ characters), a shared TLS Redis URI such as `rediss://redis-host:6379/0?ssl_cert_reqs=required` for `FRAUDLENS_RATE_LIMIT_STORAGE_URI`, `FRAUDLENS_ENV=production`, and `FRAUDLENS_MODEL_PUBLIC_KEY_FILE`. Generate an Ed25519 key pair offline, sign the trained bundle using `fraudlens sign-model --bundle <bundle> --private-key <private-key.pem>`, and deploy only the public key. The Flask development server refuses to start in production; use the Gunicorn WSGI entry point.
-
-Remaining work includes OIDC/SSO and per-producer mTLS/credentials, trusted upstream feature generation, database migrations and least-privilege roles, independent audit replication, durable broker/worker processing, queue backpressure, load/recovery testing, privacy/retention workflows, and independent penetration testing. The app is not production approved and must not be exposed to public payment traffic.
+FraudLens remains a prototype/research platform. Do not connect it to live payment authorization or real cardholder data.

@@ -1,0 +1,130 @@
+"""Live PostgreSQL tenant-isolation integration test.
+
+Set FRAUDLENS_TEST_POSTGRES_URL to a dedicated non-superuser database owner.
+The test deliberately queries tables without tenant WHERE clauses to verify RLS itself.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
+
+from fraudlens.storage import (
+    AuditEvent,
+    Case,
+    TransactionEvent,
+    create_tenant,
+    init_database,
+    record_realtime_transaction,
+    tenant_session,
+)
+
+POSTGRES_URL = os.getenv("FRAUDLENS_TEST_POSTGRES_URL")
+pytestmark = pytest.mark.skipif(
+    not POSTGRES_URL,
+    reason="Set FRAUDLENS_TEST_POSTGRES_URL to run live PostgreSQL RLS tests.",
+)
+
+
+def _scored(amount: float) -> dict:
+    return {
+        "model_name": "rls-test-model",
+        "model_score": 0.99,
+        "risk_percentile": 99.9,
+        "risk_tier": "HIGH",
+        "payload": {"Amount": amount},
+    }
+
+
+def test_postgres_rls_isolates_tenant_reads_and_writes():
+    sessions = init_database(POSTGRES_URL)
+
+    with sessions() as session:
+        flags = session.execute(
+            text("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+        ).one()
+        assert flags[0] is False
+        assert flags[1] is False
+
+    suffix = uuid4().hex[:8]
+    tenant_a_id = create_tenant(
+        sessions,
+        slug=f"rls-tenant-a-{suffix}",
+        name="RLS Tenant A",
+    )
+    tenant_b_id = create_tenant(
+        sessions,
+        slug=f"rls-tenant-b-{suffix}",
+        name="RLS Tenant B",
+    )
+    producer_a = "a" * 16
+    producer_b = "b" * 16
+    event_time = datetime.now(UTC).isoformat()
+
+    with tenant_session(sessions, tenant_a_id) as session:
+        event_a, case_a = record_realtime_transaction(
+            session,
+            transaction_ref=f"t{tenant_a_id}:p{producer_a}:shared-event-{suffix}",
+            scored_row=_scored(25.0),
+            tenant_id=tenant_a_id,
+            producer_id=producer_a,
+            event_time=event_time,
+            schema_version="rls-test-v1",
+        )
+        assert case_a is not None
+
+    with tenant_session(sessions, tenant_b_id) as session:
+        event_b, case_b = record_realtime_transaction(
+            session,
+            transaction_ref=f"t{tenant_b_id}:p{producer_b}:shared-event-{suffix}",
+            scored_row=_scored(75.0),
+            tenant_id=tenant_b_id,
+            producer_id=producer_b,
+            event_time=event_time,
+            schema_version="rls-test-v1",
+        )
+        assert case_b is not None
+
+    # No explicit tenant filter: the database must enforce visibility.
+    with tenant_session(sessions, tenant_a_id) as session:
+        cases = session.scalars(select(Case)).all()
+        events = session.scalars(select(TransactionEvent)).all()
+        audits = session.scalars(select(AuditEvent)).all()
+        assert {item.id for item in cases} == {case_a.id}
+        assert {item.id for item in events} == {event_a.id}
+        assert {item.case_id for item in audits} == {case_a.id}
+        stored_event = session.get(TransactionEvent, event_a.id)
+        assert stored_event is not None
+        assert stored_event.schema_version == "rls-test-v1"
+        assert stored_event.event_time is not None
+
+    # A tenant-A transaction must not be able to write a tenant-B case.
+    with tenant_session(sessions, tenant_a_id) as session:
+        session.add(
+            Case(
+                transaction_ref=f"t{tenant_b_id}:manual-cross-tenant-write",
+                tenant_id=tenant_b_id,
+                model_name="rls-test-model",
+                model_score=0.99,
+                risk_percentile=99.9,
+                risk_tier="HIGH",
+                payload={"Amount": 99.0},
+            )
+        )
+        with pytest.raises(DBAPIError):
+            session.flush()
+        session.rollback()
+
+    # Repeat for tenant B and assert there is no cross-tenant visibility.
+    with tenant_session(sessions, tenant_b_id) as session:
+        cases = session.scalars(select(Case)).all()
+        events = session.scalars(select(TransactionEvent)).all()
+        audits = session.scalars(select(AuditEvent)).all()
+        assert {item.id for item in cases} == {case_b.id}
+        assert {item.id for item in events} == {event_b.id}
+        assert {item.case_id for item in audits} == {case_b.id}

@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import hmac
 import re
 from functools import wraps
 
-from flask import current_app, jsonify, request
+from flask import current_app, g, jsonify, request
 from flask_login import current_user
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from werkzeug.exceptions import abort
 from werkzeug.security import generate_password_hash
 
-from fraudlens.storage import User
+from fraudlens.storage import User, authenticate_producer, get_tenant_id
 
 ROLE_NAMES = {
     "fraud_analyst", "senior_investigator", "ml_engineer", "security_admin", "auditor"
@@ -24,7 +23,7 @@ CASE_REVIEW_ROLES = {"fraud_analyst", "senior_investigator", "security_admin"}
 BATCH_SCORE_ROLES = {"fraud_analyst", "senior_investigator", "ml_engineer", "security_admin"}
 
 
-def create_local_user(session_factory, *, username: str, password: str, role: str) -> None:
+def create_local_user(session_factory, *, username: str, password: str, role: str, tenant_slug: str = "default") -> None:
     """Create an initial local operator; never store plaintext passwords."""
     username = username.strip().lower()
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,79}", username):
@@ -36,8 +35,10 @@ def create_local_user(session_factory, *, username: str, password: str, role: st
     with session_factory() as session:
         if session.scalar(select(User.id).where(User.username == username)):
             raise ValueError("A user with that username already exists.")
+        tenant_id = get_tenant_id(session, tenant_slug)
         session.add(User(
             username=username,
+            tenant_id=tenant_id,
             password_hash=generate_password_hash(password, method="scrypt"),
             role=role,
             active=True,
@@ -58,22 +59,30 @@ def require_roles(*roles: str):
         def wrapped(*args, **kwargs):
             if not current_user.is_authenticated:
                 abort(401)
-            if current_user.role not in allowed:
+            if current_user.role not in allowed or current_user.tenant_id is None:
                 abort(403)
             return view(*args, **kwargs)
         return wrapped
     return decorator
 
 
-def require_api_token(view):
-    """Require the configured machine credential for transaction ingestion."""
+def producer_rate_limit_key() -> str:
+    """Use the authenticated producer identity, never a body-supplied client identifier."""
+    producer = getattr(g, "producer", None)
+    return f"producer:{producer['public_id']}" if producer else "producer:unauthenticated"
+
+
+def require_producer(view):
+    """Authenticate an individually revocable producer credential."""
     @wraps(view)
     def wrapped(*args, **kwargs):
-        expected = current_app.config["FRAUDLENS_SETTINGS"].api_token
-        if not expected:
-            return jsonify({"error": "Scoring API credentials are not configured.", "code": "API_AUTH_UNAVAILABLE"}), 503
-        scheme, separator, supplied = request.headers.get("Authorization", "").partition(" ")
-        if not separator or scheme.lower() != "bearer" or not hmac.compare_digest(supplied.strip(), expected):
-            return jsonify({"error": "Authentication required.", "code": "UNAUTHORIZED"}), 401
+        scheme, separator, token = request.headers.get("Authorization", "").partition(" ")
+        if not separator or scheme.lower() != "bearer":
+            return jsonify({"error": "Producer authentication required.", "code": "UNAUTHORIZED"}), 401
+        session_factory = current_app.extensions["fraudlens_session_factory"]
+        producer = authenticate_producer(session_factory, token.strip())
+        if producer is None:
+            return jsonify({"error": "Producer authentication required.", "code": "UNAUTHORIZED"}), 401
+        g.producer = producer
         return view(*args, **kwargs)
     return wrapped

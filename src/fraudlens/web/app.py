@@ -14,6 +14,7 @@ from flask import (
     Flask,
     Response,
     flash,
+    g,
     jsonify,
     redirect,
     render_template,
@@ -33,7 +34,9 @@ from fraudlens.explain import explain_with_shap
 from fraudlens.realtime import (
     TransactionValidationError,
     score_transaction,
-    validate_transaction_payload,
+    scoped_transaction_reference,
+    validate_provider_features,
+    validate_transaction_envelope,
 )
 from fraudlens.scoring import load_bundle, score_dataframe
 from fraudlens.security import (
@@ -41,7 +44,8 @@ from fraudlens.security import (
     CASE_READ_ROLES,
     CASE_REVIEW_ROLES,
     DASHBOARD_ROLES,
-    require_api_token,
+    producer_rate_limit_key,
+    require_producer,
     require_roles,
 )
 from fraudlens.storage import (
@@ -54,6 +58,12 @@ from fraudlens.storage import (
     create_cases,
     init_database,
     record_realtime_transaction,
+    tenant_session,
+)
+from fraudlens.feature_provider import (
+    DevelopmentFeatureVectorProvider,
+    FeatureProviderError,
+    load_feature_provider,
 )
 
 ALLOWED_STATUSES = {"NEW", "IN_REVIEW", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "ESCALATED"}
@@ -70,27 +80,41 @@ def _event_dict(event: TransactionEvent) -> dict:
         "risk_tier": event.risk_tier,
         "source": event.source,
         "scenario": event.scenario,
+        "event_time": event.event_time.isoformat() if event.event_time else None,
+        "schema_version": event.schema_version,
         "case_id": event.case_id,
         "created_at": event.created_at.isoformat() if event.created_at else None,
         "amount": event.payload.get("Amount", event.payload.get("amount")),
     }
 
 
-def _summary(session) -> dict:
+def _summary(session, tenant_id: int) -> dict:
     now = datetime.now(UTC)
     one_minute_ago = now - timedelta(minutes=1)
-    total = session.scalar(select(func.count(TransactionEvent.id))) or 0
+    total = session.scalar(select(func.count(TransactionEvent.id)).where(TransactionEvent.tenant_id == tenant_id)) or 0
     last_minute = session.scalar(
-        select(func.count(TransactionEvent.id)).where(TransactionEvent.created_at >= one_minute_ago)
+        select(func.count(TransactionEvent.id)).where(
+            TransactionEvent.tenant_id == tenant_id,
+            TransactionEvent.created_at >= one_minute_ago,
+        )
     ) or 0
     flagged = session.scalar(
-        select(func.count(TransactionEvent.id)).where(TransactionEvent.risk_tier.in_(["HIGH", "MEDIUM"]))
+        select(func.count(TransactionEvent.id)).where(
+            TransactionEvent.tenant_id == tenant_id,
+            TransactionEvent.risk_tier.in_(["HIGH", "MEDIUM"]),
+        )
     ) or 0
     open_cases = session.scalar(
-        select(func.count(Case.id)).where(Case.status.in_(["NEW", "IN_REVIEW", "ESCALATED"]))
+        select(func.count(Case.id)).where(
+            Case.tenant_id == tenant_id,
+            Case.status.in_(["NEW", "IN_REVIEW", "ESCALATED"]),
+        )
     ) or 0
     high_risk = session.scalar(
-        select(func.count(TransactionEvent.id)).where(TransactionEvent.risk_tier == "HIGH")
+        select(func.count(TransactionEvent.id)).where(
+            TransactionEvent.tenant_id == tenant_id,
+            TransactionEvent.risk_tier == "HIGH",
+        )
     ) or 0
     return {
         "total_transactions": int(total),
@@ -111,7 +135,7 @@ def _safe_redirect_target(candidate: str | None) -> str | None:
     return candidate
 
 
-def create_app(settings: Settings | None = None) -> Flask:
+def create_app(settings: Settings | None = None, feature_provider=None) -> Flask:
     cfg = settings or Settings.from_env()
     cfg.validate_production()
     if cfg.environment not in {"development", "testing", "production"}:
@@ -137,7 +161,28 @@ def create_app(settings: Settings | None = None) -> Flask:
     )
 
     session_factory = init_database(cfg.database_url)
+    if cfg.environment == "production":
+        with session_factory() as session:
+            role_flags = session.execute(
+                text(
+                    "SELECT rolsuper, rolbypassrls FROM pg_roles "
+                    "WHERE rolname = current_user"
+                )
+            ).one()
+            if bool(role_flags[0]) or bool(role_flags[1]):
+                raise RuntimeError(
+                    "The FraudLens PostgreSQL role must not be SUPERUSER or BYPASSRLS."
+                )
     app.extensions["fraudlens_session_factory"] = session_factory
+    if feature_provider is not None:
+        active_feature_provider = feature_provider
+    elif cfg.environment == "production":
+        active_feature_provider = load_feature_provider(cfg.feature_provider or "")
+    else:
+        active_feature_provider = DevelopmentFeatureVectorProvider()
+    if cfg.environment == "production" and isinstance(active_feature_provider, DevelopmentFeatureVectorProvider):
+        raise RuntimeError("Development feature-vector ingestion is prohibited in production.")
+    app.extensions["fraudlens_feature_provider"] = active_feature_provider
     bundle_cache: dict = {"mtime_ns": None, "value": None}
 
     login_manager = LoginManager()
@@ -165,7 +210,7 @@ def create_app(settings: Settings | None = None) -> Flask:
             return None
         with session_factory() as session:
             user = session.get(User, numeric_id)
-            if user is None or not user.active:
+            if user is None or not user.active or user.tenant_id is None:
                 return None
             return user
 
@@ -236,16 +281,26 @@ def create_app(settings: Settings | None = None) -> Flask:
     @login_required
     @require_roles(*DASHBOARD_ROLES)
     def dashboard():
-        with session_factory() as session:
-            total = session.scalar(select(func.count(Case.id))) or 0
+        tenant_id = current_user.tenant_id
+        with tenant_session(session_factory, tenant_id) as session:
+            total = session.scalar(select(func.count(Case.id)).where(Case.tenant_id == tenant_id)) or 0
             open_count = session.scalar(
-                select(func.count(Case.id)).where(Case.status.in_(["NEW", "IN_REVIEW", "ESCALATED"]))
+                select(func.count(Case.id)).where(
+                    Case.tenant_id == tenant_id,
+                    Case.status.in_(["NEW", "IN_REVIEW", "ESCALATED"]),
+                )
             ) or 0
-            high_count = session.scalar(select(func.count(Case.id)).where(Case.risk_tier == "HIGH")) or 0
-            cases = session.scalars(select(Case).order_by(Case.model_score.desc()).limit(50)).all()
-            summary = _summary(session)
+            high_count = session.scalar(
+                select(func.count(Case.id)).where(Case.tenant_id == tenant_id, Case.risk_tier == "HIGH")
+            ) or 0
+            cases = session.scalars(
+                select(Case).where(Case.tenant_id == tenant_id)
+                .order_by(Case.model_score.desc()).limit(50)
+            ).all()
+            summary = _summary(session, tenant_id)
             recent_events = session.scalars(
-                select(TransactionEvent).order_by(TransactionEvent.id.desc()).limit(20)
+                select(TransactionEvent).where(TransactionEvent.tenant_id == tenant_id)
+                .order_by(TransactionEvent.id.desc()).limit(20)
             ).all()
         try:
             get_bundle_cached()
@@ -286,8 +341,8 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     @app.post("/api/transactions")
     @csrf.exempt
-    @limiter.limit("60 per minute")
-    @require_api_token
+    @require_producer
+    @limiter.limit("60 per minute", key_func=producer_rate_limit_key)
     def ingest_transaction():
         if request.content_length is not None and request.content_length > API_BODY_LIMIT:
             return jsonify({"error": "Request body exceeds the API limit.", "code": "PAYLOAD_TOO_LARGE"}), 413
@@ -307,31 +362,67 @@ def create_app(settings: Settings | None = None) -> Flask:
             return jsonify({"error": "Scoring model is not ready.", "code": "MODEL_NOT_READY"}), 503
 
         try:
-            transaction_ref, features, source, scenario = validate_transaction_payload(
-                body, bundle["feature_columns"]
-            )
-        except TransactionValidationError:
-            return jsonify({"error": "Transaction does not match the scoring contract.", "code": "INVALID_TRANSACTION"}), 400
+            client_reference, event_time, schema_version, facts, scenario = validate_transaction_envelope(body)
+            expected_schema = bundle.get("feature_schema_version")
+            if not expected_schema or schema_version != expected_schema:
+                raise TransactionValidationError("Transaction schema version does not match the model feature schema.")
+            provider = app.extensions["fraudlens_feature_provider"]
+            if cfg.environment == "production":
+                # Producers submit only an event reference. The installed adapter must
+                # independently fetch canonical facts from trusted issuer/processor systems.
+                if facts:
+                    raise TransactionValidationError(
+                        "Producer-supplied facts/features are disabled in production."
+                    )
+                derived = provider.build_features(
+                    tenant_id=g.producer["tenant_id"],
+                    producer_id=g.producer["public_id"],
+                    transaction_id=client_reference,
+                    facts=None,
+                    event_time=event_time,
+                    schema_version=schema_version,
+                )
+            else:
+                derived = provider.build_features(
+                    tenant_id=g.producer["tenant_id"],
+                    producer_id=g.producer["public_id"],
+                    transaction_id=client_reference,
+                    facts=facts,
+                    event_time=event_time,
+                    schema_version=schema_version,
+                )
+            features = validate_provider_features(derived, bundle["feature_columns"])
+        except (TransactionValidationError, FeatureProviderError, ValueError):
+            return jsonify({"error": "Transaction does not match the approved ingestion contract.", "code": "INVALID_TRANSACTION"}), 400
+        except Exception:
+            app.logger.exception("Trusted feature provider failed for producer %s", g.producer["public_id"])
+            return jsonify({"error": "Feature enrichment is unavailable.", "code": "FEATURE_PROVIDER_UNAVAILABLE"}), 503
 
         try:
+            transaction_ref = scoped_transaction_reference(
+                g.producer["tenant_id"], g.producer["public_id"], client_reference
+            )
             scored = score_transaction(features, bundle)
-            with session_factory() as session:
+            with tenant_session(session_factory, g.producer["tenant_id"]) as session:
                 event_record, case = record_realtime_transaction(
                     session,
                     transaction_ref=transaction_ref,
                     scored_row=scored,
-                    source=source,
+                    source=g.producer["name"],
                     scenario=scenario,
+                    tenant_id=g.producer["tenant_id"],
+                    producer_id=g.producer["public_id"],
+                    event_time=event_time,
+                    schema_version=schema_version,
                 )
         except DuplicateTransactionError:
-            return jsonify({"error": "Transaction reference has already been processed.", "code": "DUPLICATE_TRANSACTION"}), 409
+            return jsonify({"error": "Transaction reference has already been processed for this producer.", "code": "DUPLICATE_TRANSACTION"}), 409
         except Exception:
             app.logger.exception("Transaction scoring or persistence failed")
             return jsonify({"error": "Transaction could not be processed.", "code": "SCORING_FAILED"}), 500
 
-        # Raw scores and decision thresholds remain inside the authenticated workspace.
         return jsonify({
-            "transaction_id": event_record.transaction_ref,
+            "transaction_id": client_reference,
             "risk_tier": event_record.risk_tier,
             "case_created": case is not None,
             "case_id": case.id if case else None,
@@ -342,8 +433,8 @@ def create_app(settings: Settings | None = None) -> Flask:
     @login_required
     @require_roles(*DASHBOARD_ROLES)
     def realtime_summary():
-        with session_factory() as session:
-            return jsonify(_summary(session))
+        with tenant_session(session_factory, current_user.tenant_id) as session:
+            return jsonify(_summary(session, current_user.tenant_id))
 
     @app.get("/api/realtime/events")
     @login_required
@@ -354,10 +445,10 @@ def create_app(settings: Settings | None = None) -> Flask:
             limit = min(max(1, int(request.args.get("limit", "50"))), 200)
         except ValueError:
             return jsonify({"error": "after and limit must be integers."}), 400
-        with session_factory() as session:
+        with tenant_session(session_factory, current_user.tenant_id) as session:
             events = session.scalars(
                 select(TransactionEvent)
-                .where(TransactionEvent.id > after_id)
+                .where(TransactionEvent.tenant_id == current_user.tenant_id, TransactionEvent.id > after_id)
                 .order_by(TransactionEvent.id.asc())
                 .limit(limit)
             ).all()
@@ -367,6 +458,7 @@ def create_app(settings: Settings | None = None) -> Flask:
     @login_required
     @require_roles(*DASHBOARD_ROLES)
     def event_stream():
+        tenant_id = current_user.tenant_id
         last_event_id = request.headers.get("Last-Event-ID")
         try:
             initial_cursor = max(
@@ -375,21 +467,23 @@ def create_app(settings: Settings | None = None) -> Flask:
         except ValueError:
             initial_cursor = 0
         if last_event_id is None and "after" not in request.args:
-            with session_factory() as session:
-                initial_cursor = session.scalar(select(func.max(TransactionEvent.id))) or 0
+            with tenant_session(session_factory, tenant_id) as session:
+                initial_cursor = session.scalar(
+                    select(func.max(TransactionEvent.id)).where(TransactionEvent.tenant_id == tenant_id)
+                ) or 0
 
         @stream_with_context
         def generate():
             cursor = initial_cursor
             while True:
-                with session_factory() as session:
+                with tenant_session(session_factory, tenant_id) as session:
                     events = session.scalars(
                         select(TransactionEvent)
-                        .where(TransactionEvent.id > cursor)
+                        .where(TransactionEvent.tenant_id == tenant_id, TransactionEvent.id > cursor)
                         .order_by(TransactionEvent.id.asc())
                         .limit(100)
                     ).all()
-                    summary = _summary(session)
+                    summary = _summary(session, tenant_id)
                     for event_record in events:
                         cursor = max(cursor, event_record.id)
                         yield f"id: {event_record.id}\nevent: transaction\ndata: {json.dumps(_event_dict(event_record))}\n\n"
@@ -407,8 +501,10 @@ def create_app(settings: Settings | None = None) -> Flask:
     @login_required
     @require_roles(*CASE_READ_ROLES)
     def case_detail(case_id: int):
-        with session_factory() as session:
-            case = session.get(Case, case_id)
+        with tenant_session(session_factory, current_user.tenant_id) as session:
+            case = session.scalar(
+                select(Case).where(Case.id == case_id, Case.tenant_id == current_user.tenant_id)
+            )
             if case is None:
                 flash("Case not found.", "error")
                 return redirect(url_for("dashboard"))
@@ -444,8 +540,10 @@ def create_app(settings: Settings | None = None) -> Flask:
         if status not in ALLOWED_STATUSES:
             flash("Invalid case status.", "error")
             return redirect(url_for("case_detail", case_id=case_id))
-        with session_factory() as session:
-            case = session.get(Case, case_id)
+        with tenant_session(session_factory, current_user.tenant_id) as session:
+            case = session.scalar(
+                select(Case).where(Case.id == case_id, Case.tenant_id == current_user.tenant_id)
+            )
             if case is None:
                 flash("Case not found.", "error")
                 return redirect(url_for("dashboard"))
@@ -486,12 +584,13 @@ def create_app(settings: Settings | None = None) -> Flask:
                 raise ValueError("CSV exceeds the configured row limit.")
             bundle = get_bundle_cached()
             scored = score_dataframe(frame, bundle)
-            with session_factory() as session:
+            with tenant_session(session_factory, current_user.tenant_id) as session:
                 count = create_cases(
                     session,
                     scored,
                     actor=current_user.username,
                     feature_columns=bundle["feature_columns"],
+                    tenant_id=current_user.tenant_id,
                 )
             flash(f"Scored {len(scored)} transactions; added {count} cases to the queue.", "success")
         except Exception:

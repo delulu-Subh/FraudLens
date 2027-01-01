@@ -35,3 +35,42 @@ jobs:
         run: bandit -q -r src
       - name: Dependency vulnerability audit
         run: pip-audit --skip-editable
+
+  postgres-tenant-rls:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install project
+        run: python -m pip install --upgrade pip "setuptools>=84.1.0" && pip install -e ".[dev,web]"
+      - name: Create restricted database owner
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE fraudlens_app LOGIN PASSWORD 'fraudlens_test' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE fraudlens_test OWNER fraudlens_app"
+      - name: Verify PostgreSQL row-level tenant isolation
+        env:
+          FRAUDLENS_TEST_POSTGRES_URL: postgresql+psycopg://fraudlens_app:fraudlens_test@127.0.0.1:5432/fraudlens_test
+        run: pytest -q tests/test_postgres_tenant_rls.py
+      - name: Lint PostgreSQL integration
+        run: ruff check src tests

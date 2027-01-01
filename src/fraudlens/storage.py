@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
 import json
 import math
+import hashlib
+import secrets
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,6 +22,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Index,
     String,
     Text,
     create_engine,
@@ -39,6 +44,31 @@ class DuplicateTransactionError(ValueError):
     """Raised when an idempotency reference has already been processed."""
 
 
+class Tenant(Base):
+    __tablename__ = "tenants"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    slug: Mapped[str] = mapped_column(String(48), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+
+class ProducerCredential(Base):
+    __tablename__ = "producer_credentials"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(24), unique=True, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -46,6 +76,7 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(32), index=True)
+    tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id"), nullable=True, index=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
@@ -70,6 +101,7 @@ class Case(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     transaction_ref: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id"), nullable=True, index=True)
     model_name: Mapped[str] = mapped_column(String(80))
     model_score: Mapped[float] = mapped_column(Float)
     risk_percentile: Mapped[float] = mapped_column(Float)
@@ -123,6 +155,10 @@ class TransactionEvent(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     transaction_ref: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id"), nullable=True, index=True)
+    producer_id: Mapped[str | None] = mapped_column(String(24), nullable=True, index=True)
+    event_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    schema_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     model_name: Mapped[str] = mapped_column(String(80))
     model_score: Mapped[float] = mapped_column(Float)
     risk_percentile: Mapped[float] = mapped_column(Float)
@@ -258,6 +294,32 @@ def _install_audit_guards(engine) -> None:
                     "FOR EACH ROW EXECUTE FUNCTION fraudlens_reject_audit_mutation()"
                 ))
 
+            # Force row-level tenant isolation even for the table owner. The application role
+            # must not be a PostgreSQL superuser or carry BYPASSRLS.
+            for table in ("cases", "transaction_events"):
+                connection.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+                connection.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+                connection.execute(text(f"DROP POLICY IF EXISTS fraudlens_tenant_scope ON {table}"))
+                predicate = (
+                    "tenant_id = NULLIF(current_setting('fraudlens.tenant_id', true), '')::integer"
+                )
+                connection.execute(text(
+                    f"CREATE POLICY fraudlens_tenant_scope ON {table} "
+                    f"USING ({predicate}) WITH CHECK ({predicate})"
+                ))
+
+            connection.execute(text("ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY"))
+            connection.execute(text("ALTER TABLE audit_events FORCE ROW LEVEL SECURITY"))
+            connection.execute(text("DROP POLICY IF EXISTS fraudlens_tenant_scope ON audit_events"))
+            audit_scope = (
+                "EXISTS (SELECT 1 FROM cases c WHERE c.id = audit_events.case_id "
+                "AND c.tenant_id = NULLIF(current_setting('fraudlens.tenant_id', true), '')::integer)"
+            )
+            connection.execute(text(
+                "CREATE POLICY fraudlens_tenant_scope ON audit_events "
+                f"USING ({audit_scope}) WITH CHECK ({audit_scope})"
+            ))
+
 
 def _seal_legacy_audit_events(session) -> None:
     """Backfill integrity links for events written before hash chaining was deployed."""
@@ -298,13 +360,150 @@ def make_engine(database_url: str):
     return create_engine(database_url, pool_pre_ping=True)
 
 
+def _upgrade_tenant_columns(engine) -> None:
+    """Additive migration for installations created before tenant columns existed."""
+    additions = {
+        "users": {"tenant_id": "INTEGER REFERENCES tenants(id)"},
+        "cases": {"tenant_id": "INTEGER REFERENCES tenants(id)"},
+        "transaction_events": {
+            "tenant_id": "INTEGER REFERENCES tenants(id)",
+            "producer_id": "VARCHAR(24)",
+            "event_time": "DATETIME" if engine.dialect.name == "sqlite" else "TIMESTAMP WITH TIME ZONE",
+            "schema_version": "VARCHAR(32)",
+        },
+    }
+    with engine.begin() as connection:
+        inspector = __import__("sqlalchemy").inspect(connection)
+        for table, columns in additions.items():
+            existing = {item["name"] for item in inspector.get_columns(table)}
+            for name, ddl in columns.items():
+                if name not in existing:
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_users_tenant_id ON users (tenant_id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_cases_tenant_id ON cases (tenant_id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_transaction_events_tenant_id ON transaction_events (tenant_id)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_transaction_events_producer_id ON transaction_events (producer_id)"))
+        connection.execute(text(
+            "UPDATE transaction_events SET event_time = created_at WHERE event_time IS NULL"
+        ))
+        connection.execute(text(
+            "UPDATE transaction_events SET schema_version = 'legacy-pca-v1' WHERE schema_version IS NULL"
+        ))
+
+
+def create_tenant(session_factory, *, slug: str, name: str) -> int:
+    import re
+
+    normalized = slug.strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,46}[a-z0-9]", normalized):
+        raise ValueError("Tenant slug must be 3-48 lowercase letters, digits or hyphens.")
+    clean_name = name.strip()[:120]
+    if not clean_name:
+        raise ValueError("Tenant name is required.")
+    with session_factory() as session:
+        tenant = session.scalar(select(Tenant).where(Tenant.slug == normalized))
+        if tenant:
+            return tenant.id
+        tenant = Tenant(slug=normalized, name=clean_name, active=True)
+        session.add(tenant)
+        session.commit()
+        return tenant.id
+
+
+def get_tenant_id(session, slug: str) -> int:
+    tenant = session.scalar(select(Tenant).where(Tenant.slug == slug, Tenant.active.is_(True)))
+    if tenant is None:
+        raise ValueError(f"Active tenant {slug!r} was not found.")
+    return tenant.id
+
+
+def create_producer_credential(session_factory, *, tenant_slug: str, name: str) -> tuple[str, str]:
+    """Create a producer token; only its SHA-256 digest is persisted and raw token shown once."""
+    clean_name = name.strip()[:120]
+    if not clean_name:
+        raise ValueError("Producer name is required.")
+    public_id = uuid.uuid4().hex[:16]
+    token = f"flp_{public_id}_{secrets.token_urlsafe(32)}"
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with session_factory() as session:
+        tenant_id = get_tenant_id(session, tenant_slug)
+        session.add(ProducerCredential(
+            public_id=public_id, tenant_id=tenant_id, name=clean_name, token_hash=digest, active=True
+        ))
+        session.commit()
+    return public_id, token
+
+
+def authenticate_producer(session_factory, token: str) -> dict | None:
+    """Resolve a producer token without storing or logging its cleartext secret."""
+    import hmac
+
+    parts = token.split("_", 2)
+    if len(parts) != 3 or parts[0] != "flp" or len(parts[1]) != 16:
+        return None
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with session_factory() as session:
+        producer = session.scalar(
+            select(ProducerCredential).where(ProducerCredential.public_id == parts[1])
+        )
+        if (
+            producer is None
+            or not producer.active
+            or producer.revoked_at is not None
+            or (producer.expires_at is not None and producer.expires_at <= datetime.now(UTC))
+            or not hmac.compare_digest(producer.token_hash, digest)
+        ):
+            return None
+        producer.last_used_at = datetime.now(UTC)
+        identity = {
+            "id": producer.id,
+            "public_id": producer.public_id,
+            "name": producer.name,
+            "tenant_id": producer.tenant_id,
+        }
+        session.commit()
+        return identity
+
+
+def revoke_producer_credential(session_factory, public_id: str) -> None:
+    with session_factory() as session:
+        producer = session.scalar(
+            select(ProducerCredential).where(ProducerCredential.public_id == public_id)
+        )
+        if producer is None:
+            raise ValueError("Producer credential was not found.")
+        producer.active = False
+        producer.revoked_at = datetime.now(UTC)
+        session.commit()
+
+
 def init_database(database_url: str):
     engine = make_engine(database_url)
     Base.metadata.create_all(engine)
-    _install_audit_guards(engine)
+    _upgrade_tenant_columns(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     with sessions() as session:
+        tenant = session.scalar(select(Tenant).where(Tenant.slug == "default"))
+        if tenant is None:
+            tenant = Tenant(slug="default", name="Default workspace", active=True)
+            session.add(tenant)
+            session.flush()
+        tenant_id = tenant.id
+        session.execute(text("UPDATE users SET tenant_id = :tenant_id WHERE tenant_id IS NULL"), {"tenant_id": tenant_id})
+        session.execute(text("UPDATE cases SET tenant_id = :tenant_id WHERE tenant_id IS NULL"), {"tenant_id": tenant_id})
+        session.execute(text("UPDATE transaction_events SET tenant_id = :tenant_id WHERE tenant_id IS NULL"), {"tenant_id": tenant_id})
+        session.execute(text("UPDATE transaction_events SET producer_id = 'legacy' WHERE producer_id IS NULL"))
+        session.commit()
         _seal_legacy_audit_events(session)
+        if engine.dialect.name == "postgresql":
+            session.execute(text("ALTER TABLE users ALTER COLUMN tenant_id SET NOT NULL"))
+            session.execute(text("ALTER TABLE cases ALTER COLUMN tenant_id SET NOT NULL"))
+            session.execute(text("ALTER TABLE transaction_events ALTER COLUMN tenant_id SET NOT NULL"))
+            session.execute(text("ALTER TABLE transaction_events ALTER COLUMN producer_id SET NOT NULL"))
+            session.execute(text("ALTER TABLE transaction_events ALTER COLUMN event_time SET NOT NULL"))
+            session.execute(text("ALTER TABLE transaction_events ALTER COLUMN schema_version SET NOT NULL"))
+            session.commit()
+    _install_audit_guards(engine)
     return sessions
 
 
@@ -314,6 +513,7 @@ def create_cases(
     *,
     actor: str = "system:batch-score",
     feature_columns: list[str] | None = None,
+    tenant_id: int = 1,
 ) -> int:
     """Create cases using only declared model features; never retain arbitrary CSV columns."""
     metadata_columns = {
@@ -327,8 +527,12 @@ def create_cases(
     reject_prohibited_sensitive_columns(retained_features)
     created = 0
     for row_index, row in scored_frame.iterrows():
-        ref = str(row.get("transaction_id", row.get("TransactionID", f"batch-{row_index}")))
-        exists = session.scalar(select(Case.id).where(Case.transaction_ref == ref))
+        client_ref = str(row.get("transaction_id", row.get("TransactionID", f"batch-{row_index}")))
+        ref_digest = hashlib.sha256(client_ref.encode("utf-8")).hexdigest()[:32]
+        ref = f"t{tenant_id}:batch:{ref_digest}"
+        exists = session.scalar(
+            select(Case.id).where(Case.tenant_id == tenant_id, Case.transaction_ref == ref)
+        )
         if exists:
             continue
         payload = _json_safe({
@@ -338,6 +542,7 @@ def create_cases(
         })
         case = Case(
             transaction_ref=ref,
+            tenant_id=tenant_id,
             model_name=str(row["model_name"]),
             model_score=float(row["model_score"]),
             risk_percentile=float(row["risk_percentile"]),
@@ -366,13 +571,28 @@ def record_realtime_transaction(
     scored_row: dict,
     source: str = "api",
     scenario: str | None = None,
+    tenant_id: int = 1,
+    producer_id: str = "legacy",
+    event_time: str | None = None,
+    schema_version: str = "legacy-pca-v1",
 ) -> tuple[TransactionEvent, Case | None]:
     """Persist a score and its case atomically; database uniqueness is the idempotency gate."""
     payload = _json_safe(scored_row.get("payload", {}))
     reject_prohibited_sensitive_columns(payload.keys())
+    parsed_event_time = datetime.fromisoformat(
+        (event_time or datetime.now(UTC).isoformat()).replace("Z", "+00:00")
+    )
+    if parsed_event_time.tzinfo is None or parsed_event_time.utcoffset() is None:
+        raise ValueError("Transaction event_time must include a timezone.")
+    if not isinstance(schema_version, str) or not schema_version or len(schema_version) > 32:
+        raise ValueError("Transaction schema_version must be a non-empty short identifier.")
     risk_tier = str(scored_row["risk_tier"])
     event_record = TransactionEvent(
         transaction_ref=transaction_ref,
+        tenant_id=tenant_id,
+        producer_id=producer_id,
+        event_time=parsed_event_time,
+        schema_version=schema_version,
         model_name=str(scored_row["model_name"]),
         model_score=float(scored_row["model_score"]),
         risk_percentile=float(scored_row["risk_percentile"]),
@@ -386,6 +606,7 @@ def record_realtime_transaction(
         if risk_tier in {"HIGH", "MEDIUM"}:
             case = Case(
                 transaction_ref=transaction_ref,
+                tenant_id=tenant_id,
                 model_name=str(scored_row["model_name"]),
                 model_score=float(scored_row["model_score"]),
                 risk_percentile=float(scored_row["risk_percentile"]),
@@ -409,3 +630,18 @@ def record_realtime_transaction(
         session.rollback()
         raise DuplicateTransactionError("Transaction reference already exists.") from exc
     return event_record, case
+
+
+
+@contextmanager
+def tenant_session(session_factory, tenant_id: int):
+    """Open a tenant-scoped session; PostgreSQL RLS reads this transaction-local setting."""
+    if not isinstance(tenant_id, int) or tenant_id < 1:
+        raise ValueError("A valid tenant ID is required for tenant-scoped database access.")
+    with session_factory() as session:
+        if session.bind is not None and session.bind.dialect.name == "postgresql":
+            session.execute(
+                text("SELECT set_config('fraudlens.tenant_id', :tenant_id, true)"),
+                {"tenant_id": str(tenant_id)},
+            )
+        yield session

@@ -5,7 +5,7 @@ import pytest
 from fraudlens.realtime import (
     TransactionValidationError,
     score_transaction,
-    validate_transaction_payload,
+    validate_transaction_envelope,
 )
 from fraudlens.simulator import (
     build_simulated_transaction,
@@ -35,32 +35,36 @@ def make_bundle():
     }
 
 
-def test_validate_transaction_payload_enforces_contract():
+def test_validate_transaction_envelope_enforces_event_time_and_schema_contract():
     body = {
         "transaction_id": "txn-001",
+        "event_time": "2027-01-01T10:00:00+00:00",
+        "schema_version": "legacy-pca-v1",
         "features": {"Amount": 15.5, "Time": 10},
-        "source": "unit-test",
         "scenario": "normal",
     }
-    ref, features, source, scenario = validate_transaction_payload(body, ["Amount", "Time"])
+    ref, event_time, version, facts, scenario = validate_transaction_envelope(body)
     assert ref == "txn-001"
-    assert features == {"Amount": 15.5, "Time": 10.0}
-    assert source == "unit-test"
+    assert event_time == "2027-01-01T10:00:00+00:00"
+    assert version == "legacy-pca-v1"
+    assert facts == {"_development_features": {"Amount": 15.5, "Time": 10}}
     assert scenario == "normal"
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        None,
-        {"transaction_id": "bad id", "features": {"Amount": 1, "Time": 1}},
-        {"transaction_id": "txn-002", "features": {"Amount": 1}},
-        {"transaction_id": "txn-003", "features": {"Amount": "NaN", "Time": 1}},
-    ],
-)
-def test_validate_transaction_payload_rejects_invalid_event(body):
+@pytest.mark.parametrize("body", [
+    None,
+    {"transaction_id": "bad id", "event_time": "2027-01-01T10:00:00Z", "schema_version": "v1"},
+    {"transaction_id": "missing-time", "schema_version": "v1"},
+    {"transaction_id": "naive-time", "event_time": "2027-01-01T10:00:00", "schema_version": "v1"},
+    {
+        "transaction_id": "bad-schema",
+        "event_time": "2027-01-01T10:00:00Z",
+        "schema_version": "not valid",
+    },
+])
+def test_validate_transaction_envelope_rejects_invalid_event(body):
     with pytest.raises(TransactionValidationError):
-        validate_transaction_payload(body, ["Amount", "Time"])
+        validate_transaction_envelope(body)
 
 
 def test_score_transaction_returns_model_decision_fields():
@@ -76,7 +80,9 @@ def test_simulator_emits_only_model_features_and_demo_metadata():
     rng = np.random.default_rng(7)
     event = build_simulated_transaction(bundle, anomaly=True, rng=rng, sequence=1)
     assert set(event["features"]) == {"Amount", "Time"}
-    assert event["source"] == "fraudlens-simulator"
+    assert event["event_time"]
+    assert event["schema_version"] == "legacy-pca-v1"
+    assert "source" not in event
     assert event["scenario"] == "synthetic_anomaly_injected"
     assert "Class" not in event["features"]
 
@@ -91,4 +97,4 @@ def test_simulator_iterator_is_reproducible():
 
 def test_simulator_rejects_non_http_api_urls():
     with pytest.raises(ValueError, match="HTTP"):
-        post_transaction("file:///etc/passwd", {}, api_token="test-token")
+        post_transaction("file:///etc/passwd", {}, producer_token="test-token")

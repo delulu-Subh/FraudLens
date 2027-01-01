@@ -1,61 +1,60 @@
-# Delivery roadmap
+# FraudLens engineering roadmap
 
-## Milestone 1 — Reproducible baseline (implemented in this starter)
+FraudLens is a prototype/research platform. Roadmap checkboxes represent implemented code in the repository, not independent production certification.
 
-- [x] Modular package and CLI.
-- [x] Public benchmark download instructions and synthetic smoke-test generator.
-- [x] Dataset schema checks and chronological split.
-- [x] Logistic Regression, Random Forest, optional XGBoost, Isolation Forest, MLP reconstruction model.
-- [x] Validation-only cost threshold selection and test metrics.
-- [x] Batch risk scoring and empirical percentile ranking.
-- [x] PSI data-drift checks and optional SHAP hooks.
-- [x] Flask investigation queue, outcomes, notes, and audit events.
-- [x] Unit tests and evaluation documentation.
+## Milestone 1 — Research baseline
 
-## Milestone 2 — Make the evaluation credible
+- [x] Supervised and anomaly-detection benchmark models.
+- [x] Chronological train/validation/test workflow when a time column is available.
+- [x] Validation-only threshold selection and rare-event metrics.
+- [x] Investigator-budget metrics and reproducibility metadata.
+- [x] Walk-forward temporal backtesting.
 
-- [ ] Add rolling / expanding-window backtests across multiple chronological windows.
-- [ ] Add top-k precision, recall, fraud capture, and cost at fixed alert budgets.
-- [ ] Add calibrated probability support (e.g., calibration curves and calibration fitted on a dedicated calibration partition).
-- [ ] Add bootstrap confidence intervals for AP, precision, recall, and cost.
-- [ ] Add reproducibility manifest: source hash, row counts, feature contract, split boundaries, package versions, model parameters, and training run ID.
-- [ ] Add feature ablations and leakage probes.
-- [ ] Add score / alert distribution monitoring and delayed-label performance reporting.
+## Milestone 2 — Near-real-time local simulation
 
-## Milestone 3 — Investigator workflow
+- [x] Single-event scoring API and synthetic producer.
+- [x] Event persistence, risk tiers and investigation-case creation.
+- [x] Server-Sent Events dashboard updates.
+- [x] Development feature-vector adapter separated from production feature-provider contract.
+- [x] Event-time and model feature-schema version in the ingestion envelope and persisted event.
 
-- [x] Add local user accounts, password hashing, investigator role checks, login throttling, CSRF protection, and session security defaults.
-- [ ] Integrate OIDC/SSO for workforce identity and per-producer service credentials/mTLS.
-- [ ] Add case assignment, SLA age, bulk actions, evidence attachments, and structured disposition reasons.
-- [ ] Add review-capacity queue policies, alert deduplication, and entity-level case aggregation.
-- [ ] Add feedback exports with label provenance and reviewer disagreement analysis.
-- [ ] Add data retention controls, PII minimization, and audit export.
+## Milestone 3 — Application security baseline
 
-## Milestone 4 — Local real-time simulation (implemented)
+- [x] Local investigator authentication with scrypt password hashes.
+- [x] Role-based backend authorization and CSRF protection.
+- [x] Per-producer high-entropy credentials, hashed at rest and individually revocable.
+- [x] Producer-specific rate-limit identity and minimal external scoring response.
+- [x] Generic API errors, upload limits, sensitive-field name denylist and security headers.
+- [x] Signed model-manifest verification before production deserialization.
+- [x] Gunicorn/non-root Docker deployment and CI tests, Ruff, Bandit and dependency audit.
 
-- [x] Add single-event REST scoring with strict model-feature validation.
-- [x] Persist every incoming event and open cases for MEDIUM/HIGH risk.
-- [x] Add Server-Sent Events and live dashboard counters/feed.
-- [x] Add a synthetic event simulator with optional injected anomalies.
-- [x] Add health, summary, recent-event API endpoints and integration-ready API contracts.
+## Milestone 4 — Tenant boundary and trusted feature contract (partially implemented)
 
-## Milestone 5 — Production engineering (partially implemented; NOT production approved)
+- [x] Tenant/workspace and producer-credential data models.
+- [x] Server-derived tenant/producer identity; caller cannot choose the target tenant.
+- [x] Tenant-namespaced transaction references and tenant-scoped investigator reads/writes.
+- [x] PostgreSQL row-level security policies for cases, transaction events and case audit events.
+- [x] Transaction-local PostgreSQL tenant context in tenant-scoped application sessions.
+- [x] Production rejects SQLite and PostgreSQL roles with SUPERUSER/BYPASSRLS.
+- [x] Production rejects caller-supplied model-feature vectors and requires a configured feature-provider adapter.
+- [x] Event-time/schema-version contract and persisted metadata.
+- [ ] Include and validate a real issuer/processor feature-provider adapter, source authentication and lineage.
+- [ ] Add OIDC/SSO for investigators and mTLS or scoped OAuth client credentials for producer identity.
+- [ ] Validate PostgreSQL RLS and migration behaviour in deployment-specific environments; CI coverage is being added.
+- [ ] Separate database migration ownership from runtime privileges; add Alembic migration history.
 
-- [x] Add service bearer authentication for transaction ingestion and minimize its external response.
-- [x] Add a local user/role baseline, CSRF protection, login throttling and security headers.
-- [x] Fail closed on production secrets, require shared rate-limit storage and a signed model artifact.
-- [x] Run Docker with Gunicorn as a non-root user; add health checks.
-- [x] Add CSV row/column bounds, generic error responses, and tamper-evident audit hash chaining.
-- [x] Add CI tests, Ruff, Bandit and dependency vulnerability auditing.
-- [ ] Integrate OIDC/SSO, per-producer identity/rotation, scoped credentials and mTLS.
-- [ ] Build trusted issuer-side feature generation, lineage and training-serving parity.
-- [ ] Move to Postgres with Alembic migrations, least-privilege database roles, backups and restore tests.
-- [ ] Replace database polling with a durable broker and worker/consumer groups.
-- [ ] Add retries, dead-letter handling, durable idempotency keys, backpressure and timeout policies.
-- [ ] Add production model registry, approval gates, rollback, and champion/challenger deployment.
-- [ ] Add service latency, queue depth, model metrics, data-quality monitoring and alerting.
-- [ ] Add external immutable audit replication, privacy/retention controls, and independent security testing.
+## Milestone 5 — Durable event and production operations (not implemented)
+
+- [ ] Transactional outbox and durable broker/worker consumers.
+- [ ] Idempotent event processing across retries, replay and DLQ.
+- [ ] Backpressure, circuit breakers, timeouts and graceful degradation.
+- [ ] Online/offline feature store, trusted entity history and cold-start policies.
+- [ ] Production model registry, approvals, rollback and champion/challenger deployment.
+- [ ] Delayed-label reconciliation, feedback governance and concept-drift performance monitoring.
+- [ ] External immutable audit replication and verified backup/restore.
+- [ ] p50/p95/p99 latency, concurrency, sustained load and failure-recovery evidence.
+- [ ] Independent penetration test, threat-model review, SBOM and container image scanning.
 
 ## Portfolio acceptance criteria
 
-A hiring reviewer should be able to clone the repository, install it, generate smoke-test data, run unit tests, train the baselines, inspect the threshold/cost report, score a holdout file, and launch the investigator UI locally. Final portfolio evidence should include benchmark results, PR curves, cost/capacity sensitivity, a drift scenario, model limitations, and a short recorded walkthrough.
+A hiring reviewer should be able to clone the repository, install it, generate smoke-test data, run unit tests, train the baselines, inspect the evaluation report, score a holdout file, and launch the local investigator UI. Evidence should include reproducible benchmark results, rare-event metrics, capacity/cost sensitivity, an adversarial experiment, drift behaviour, model limitations, a security threat model and a short recorded walkthrough.

@@ -5,15 +5,8 @@ import re
 import pytest
 from sqlalchemy import select
 
-pytest.importorskip("flask")
-pytest.importorskip("flask_login")
-pytest.importorskip("flask_wtf")
-pytest.importorskip("flask_limiter")
-
 from fraudlens.config import Settings
-from fraudlens.security import create_local_user
 from fraudlens.storage import User, init_database
-from fraudlens.web.app import create_app
 
 
 def test_production_settings_reject_known_or_missing_secrets():
@@ -21,24 +14,30 @@ def test_production_settings_reject_known_or_missing_secrets():
         Settings(environment="production").validate_production()
 
 
-def test_production_settings_reject_short_api_credentials():
-    with pytest.raises(RuntimeError, match="FRAUDLENS_API_TOKEN"):
+def test_production_requires_a_server_side_feature_provider():
+    with pytest.raises(RuntimeError, match="FRAUDLENS_FEATURE_PROVIDER"):
         Settings(
             environment="production",
             secret_key="s" * 48,
-            api_token="short",
-            rate_limit_storage_uri="redis://localhost:6379/0",
+            database_url="postgresql+psycopg://user:password@localhost/fraudlens?sslmode=verify-full",
+            rate_limit_storage_uri="rediss://redis.example:6379/0?ssl_cert_reqs=required",
         ).validate_production()
 
 
 def test_login_and_logout_are_csrf_protected(tmp_path):
+    pytest.importorskip("flask")
+    pytest.importorskip("flask_login")
+    pytest.importorskip("flask_wtf")
+    pytest.importorskip("flask_limiter")
+    from fraudlens.security import create_local_user
+    from fraudlens.web.app import create_app
+
     settings = Settings(
         data_dir=tmp_path / "data",
         artifact_dir=tmp_path / "artifacts",
         report_dir=tmp_path / "reports",
         database_url=f"sqlite:///{tmp_path / 'users.sqlite'}",
         secret_key="test-secret",
-        api_token="test-api-token-0123456789-abcdef",
         environment="testing",
     )
     app = create_app(settings)
@@ -76,6 +75,9 @@ def test_login_and_logout_are_csrf_protected(tmp_path):
 
 
 def test_passwords_are_not_stored_in_plaintext(tmp_path):
+    pytest.importorskip("flask_login")
+    from fraudlens.security import create_local_user
+
     sessions = init_database(f"sqlite:///{tmp_path / 'users.sqlite'}")
     create_local_user(
         sessions,
@@ -90,12 +92,37 @@ def test_passwords_are_not_stored_in_plaintext(tmp_path):
         assert user.password_hash.startswith("scrypt:")
 
 
+def test_production_rejects_sqlite_database(tmp_path):
+    with pytest.raises(RuntimeError, match="PostgreSQL"):
+        Settings(
+            environment="production",
+            secret_key="s" * 48,
+            database_url="sqlite:///not-production.sqlite",
+            feature_provider="trusted_features:build_provider",
+            rate_limit_storage_uri="rediss://redis.example:6379/0?ssl_cert_reqs=required",
+            model_public_key_file=tmp_path / "public.pem",
+        ).validate_production()
+
+
 def test_production_rejects_plaintext_redis_rate_limit_storage(tmp_path):
     with pytest.raises(RuntimeError, match="TLS Redis"):
         Settings(
             environment="production",
             secret_key="s" * 48,
-            api_token="t" * 48,
+            database_url="postgresql+psycopg://user:password@localhost/fraudlens?sslmode=verify-full",
+            feature_provider="trusted_features:build_provider",
             rate_limit_storage_uri="redis://localhost:6379/0",
+            model_public_key_file=tmp_path / "public.pem",
+        ).validate_production()
+
+
+def test_production_rejects_unverified_postgresql_tls(tmp_path):
+    with pytest.raises(RuntimeError, match="sslmode=verify-full"):
+        Settings(
+            environment="production",
+            secret_key="s" * 48,
+            database_url="postgresql+psycopg://user:password@localhost/fraudlens",
+            feature_provider="trusted_features:build_provider",
+            rate_limit_storage_uri="rediss://redis.example:6379/0?ssl_cert_reqs=required",
             model_public_key_file=tmp_path / "public.pem",
         ).validate_production()
