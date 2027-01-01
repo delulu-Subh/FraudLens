@@ -407,3 +407,387 @@ def evaluate_delayed_label_performance(
                 "comparison": "Same matured, latest-revision labelled events for champion and challenger.",
             },
         }
+
+
+MAX_DRIFT_EVENTS = MAX_COHORT_EVENTS
+DEFAULT_DRIFT_COHORT_COUNT = 8
+DEFAULT_DRIFT_COHORT_DAYS = 7
+DEFAULT_DRIFT_BASELINE_COHORTS = 3
+DEFAULT_DRIFT_MINIMUM_LABELS = 100
+DEFAULT_DRIFT_MINIMUM_CLASS_COUNT = 10
+DRIFT_MINIMUM_LABEL_COVERAGE = 0.80
+DRIFT_AP_DROP_THRESHOLD = 0.05
+DRIFT_BRIER_INCREASE_THRESHOLD = 0.02
+DRIFT_PREVALENCE_RATIO_BOUNDS = (0.5, 2.0)
+
+
+def _monitoring_utc(value: datetime) -> datetime:
+    """Normalize database timestamps, including SQLite's naive UTC values."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def evaluate_matured_label_drift(
+    session_factory,
+    *,
+    tenant_id: int,
+    environment: str,
+    cohort_count: int = DEFAULT_DRIFT_COHORT_COUNT,
+    cohort_days: int = DEFAULT_DRIFT_COHORT_DAYS,
+    baseline_cohorts: int = DEFAULT_DRIFT_BASELINE_COHORTS,
+    maturation_hours: int = 24,
+    minimum_labeled_events: int = DEFAULT_DRIFT_MINIMUM_LABELS,
+    minimum_class_count: int = DEFAULT_DRIFT_MINIMUM_CLASS_COUNT,
+    evaluated_at: datetime | None = None,
+) -> dict:
+    """Compare the active champion across non-overlapping, fully matured UTC cohorts.
+
+    The most recent complete cohort is compared with the immediately preceding
+    baseline cohorts. Only the latest adjudication revision is used. Alerts are
+    advisory monitoring signals and never change cases, thresholds or deployments.
+    """
+    if not isinstance(tenant_id, int) or isinstance(tenant_id, bool) or tenant_id < 1:
+        raise ValueError("A valid tenant ID is required.")
+    if environment not in {"development", "testing", "production"}:
+        raise ValueError("Unsupported evaluation environment.")
+    if not isinstance(cohort_count, int) or not 4 <= cohort_count <= 16:
+        raise ValueError("cohort_count must be between 4 and 16.")
+    if not isinstance(cohort_days, int) or not 1 <= cohort_days <= 31:
+        raise ValueError("cohort_days must be between 1 and 31.")
+    if (
+        not isinstance(baseline_cohorts, int)
+        or not 1 <= baseline_cohorts < cohort_count
+    ):
+        raise ValueError("baseline_cohorts must be between 1 and cohort_count - 1.")
+    if not isinstance(maturation_hours, int) or not 0 <= maturation_hours <= 720:
+        raise ValueError("maturation_hours must be between 0 and 720.")
+    if (
+        not isinstance(minimum_labeled_events, int)
+        or not 1 <= minimum_labeled_events <= 100_000
+    ):
+        raise ValueError("minimum_labeled_events must be between 1 and 100000.")
+    if not isinstance(minimum_class_count, int) or not 1 <= minimum_class_count <= 10_000:
+        raise ValueError("minimum_class_count must be between 1 and 10000.")
+
+    evaluated = _monitoring_utc(evaluated_at or datetime.now(UTC))
+    matured_through = evaluated - timedelta(hours=maturation_hours)
+    # Compare only complete UTC-day-aligned windows. This prevents the latest
+    # partially elapsed cohort from looking artificially better or worse.
+    latest_cohort_end = matured_through.replace(hour=0, minute=0, second=0, microsecond=0)
+    cohort_width = timedelta(days=cohort_days)
+    window_start = latest_cohort_end - cohort_width * cohort_count
+
+    def median_metric(rows: list[dict], key: str) -> float | None:
+        values = [
+            float(row["metrics"][key])
+            for row in rows
+            if row["metrics"].get(key) is not None
+        ]
+        return float(np.median(np.asarray(values, dtype=float))) if values else None
+
+    with tenant_session(session_factory, tenant_id) as session:
+        deployment = session.get(ModelDeployment, environment)
+        champion_version = deployment.active_model_version_id if deployment else None
+        if not champion_version:
+            return {
+                "status": "NO_ACTIVE_CHAMPION",
+                "tenant_id": tenant_id,
+                "environment": environment,
+                "evaluated_at": evaluated.isoformat(),
+                "matured_through": matured_through.isoformat(),
+                "cohorts": [],
+                "baseline": None,
+                "latest_cohort": None,
+                "alerts": [],
+                "automatic_actions": False,
+            }
+
+        events = session.scalars(
+            select(TransactionEvent)
+            .where(
+                TransactionEvent.tenant_id == tenant_id,
+                TransactionEvent.model_version_id == champion_version,
+                TransactionEvent.created_at >= window_start,
+                TransactionEvent.created_at < latest_cohort_end,
+            )
+            .order_by(TransactionEvent.created_at.desc(), TransactionEvent.id.desc())
+            .limit(MAX_DRIFT_EVENTS + 1)
+        ).all()
+        truncated = len(events) > MAX_DRIFT_EVENTS
+        # The descending query preserves the newest cohorts if the safety cap is hit.
+        events = events[:MAX_DRIFT_EVENTS]
+        event_buckets: list[list[TransactionEvent]] = [
+            [] for _ in range(cohort_count)
+        ]
+        event_ids: list[int] = []
+        for event in events:
+            created_at = _monitoring_utc(event.created_at)
+            bucket_index = int((created_at - window_start).total_seconds() // cohort_width.total_seconds())
+            if 0 <= bucket_index < cohort_count:
+                event_buckets[bucket_index].append(event)
+                event_ids.append(event.id)
+
+        latest_labels: dict[int, TransactionLabelEvent] = {}
+        if event_ids:
+            label_rows = session.scalars(
+                select(TransactionLabelEvent)
+                .where(
+                    TransactionLabelEvent.tenant_id == tenant_id,
+                    TransactionLabelEvent.transaction_event_id.in_(event_ids),
+                )
+                .order_by(
+                    TransactionLabelEvent.transaction_event_id.asc(),
+                    TransactionLabelEvent.revision.desc(),
+                )
+            ).all()
+            for label in label_rows:
+                latest_labels.setdefault(label.transaction_event_id, label)
+
+        cohort_reports: list[dict] = []
+        for index, bucket_events in enumerate(event_buckets):
+            period_start = window_start + cohort_width * index
+            period_end = period_start + cohort_width
+            records = []
+            labeled_event_count = 0
+            invalid_score_count = 0
+            cohort_label_refs = []
+
+            for event in bucket_events:
+                label = latest_labels.get(event.id)
+                if label is None:
+                    continue
+                labeled_event_count += 1
+                cohort_label_refs.append((event.id, label.id))
+                try:
+                    score = float(event.model_score)
+                except (TypeError, ValueError):
+                    invalid_score_count += 1
+                    continue
+                if not np.isfinite(score):
+                    invalid_score_count += 1
+                    continue
+                label_delay = max(
+                    0.0,
+                    (
+                        _monitoring_utc(label.created_at)
+                        - _monitoring_utc(event.created_at)
+                    ).total_seconds()
+                    / 3600.0,
+                )
+                records.append({
+                    "label": bool(label.label),
+                    "score": score,
+                    "score_kind": event.score_kind,
+                    "threshold": event.decision_threshold,
+                    "label_delay_hours": label_delay,
+                })
+
+            metrics = _metrics(records)
+            event_count = len(bucket_events)
+            label_coverage = labeled_event_count / event_count if event_count else None
+            scored_label_coverage = (
+                len(records) / labeled_event_count if labeled_event_count else None
+            )
+            sufficient = (
+                metrics["labeled_count"] >= minimum_labeled_events
+                and metrics["positive_count"] >= minimum_class_count
+                and metrics["negative_count"] >= minimum_class_count
+                and metrics["average_precision"] is not None
+            )
+            cohort_digest = hashlib.sha256(
+                json.dumps(
+                    {
+                        "tenant_id": tenant_id,
+                        "environment": environment,
+                        "model_version": champion_version,
+                        "period_start": period_start.isoformat(),
+                        "period_end": period_end.isoformat(),
+                        "label_revisions": sorted(cohort_label_refs),
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+            cohort_reports.append({
+                "period_start": period_start.isoformat(),
+                "period_end": period_end.isoformat(),
+                "event_count": event_count,
+                "labeled_event_count": labeled_event_count,
+                "scored_labeled_event_count": metrics["labeled_count"],
+                "label_coverage": label_coverage,
+                "scored_label_coverage": scored_label_coverage,
+                "invalid_score_count": invalid_score_count,
+                "sufficient_evidence": sufficient,
+                "metrics": metrics,
+                "cohort_sha256": cohort_digest,
+            })
+
+        latest = cohort_reports[-1]
+        baseline_rows = cohort_reports[-(baseline_cohorts + 1):-1]
+        baseline_ready = (
+            len(baseline_rows) == baseline_cohorts
+            and all(row["sufficient_evidence"] for row in baseline_rows)
+        )
+        latest_ready = latest["sufficient_evidence"]
+        baseline = None
+        alerts = []
+        warnings = []
+
+        if truncated:
+            warnings.append(
+                "The event safety cap was reached; partial cohorts are not used for alert comparisons."
+            )
+        else:
+            if (
+                latest["event_count"] >= minimum_labeled_events
+                and latest["label_coverage"] is not None
+                and latest["label_coverage"] < DRIFT_MINIMUM_LABEL_COVERAGE
+            ):
+                alerts.append({
+                    "code": "LABEL_COVERAGE_LOW",
+                    "severity": "warning",
+                    "observed": latest["label_coverage"],
+                    "threshold": DRIFT_MINIMUM_LABEL_COVERAGE,
+                    "message": "Too few events in the latest matured cohort have an adjudicated label.",
+                })
+            if (
+                latest["labeled_event_count"] >= minimum_labeled_events
+                and latest["scored_label_coverage"] is not None
+                and latest["scored_label_coverage"] < 0.99
+            ):
+                alerts.append({
+                    "code": "SCORED_LABEL_COVERAGE_LOW",
+                    "severity": "warning",
+                    "observed": latest["scored_label_coverage"],
+                    "threshold": 0.99,
+                    "message": "Some adjudicated events do not have a valid finite champion score.",
+                })
+
+            if baseline_ready:
+                baseline_ap = median_metric(baseline_rows, "average_precision")
+                baseline_brier = median_metric(baseline_rows, "brier_score")
+                baseline_prevalence = float(np.median([
+                    row["metrics"]["positive_count"] / row["metrics"]["labeled_count"]
+                    for row in baseline_rows
+                ]))
+                baseline_coverage = float(np.median([
+                    row["label_coverage"] for row in baseline_rows
+                    if row["label_coverage"] is not None
+                ]))
+                baseline = {
+                    "cohort_count": len(baseline_rows),
+                    "period_start": baseline_rows[0]["period_start"],
+                    "period_end": baseline_rows[-1]["period_end"],
+                    "median_average_precision": baseline_ap,
+                    "median_brier_score": baseline_brier,
+                    "median_fraud_prevalence": baseline_prevalence,
+                    "median_label_coverage": baseline_coverage,
+                    "calibration_available": all(
+                        row["metrics"]["calibration_metrics_available"]
+                        for row in baseline_rows
+                    ),
+                    "cohort_sha256": hashlib.sha256(
+                        "".join(row["cohort_sha256"] for row in baseline_rows).encode("ascii")
+                    ).hexdigest(),
+                }
+
+                if latest_ready:
+                    current_ap = latest["metrics"]["average_precision"]
+                    if (
+                        baseline_ap is not None
+                        and current_ap is not None
+                        and current_ap <= baseline_ap - DRIFT_AP_DROP_THRESHOLD
+                    ):
+                        alerts.append({
+                            "code": "AVERAGE_PRECISION_DEGRADATION",
+                            "severity": "warning",
+                            "observed": current_ap,
+                            "baseline": baseline_ap,
+                            "delta": current_ap - baseline_ap,
+                            "threshold": -DRIFT_AP_DROP_THRESHOLD,
+                            "message": "Latest-cohort average precision is materially below the prior-cohort baseline.",
+                        })
+
+                    calibrated_baseline = all(
+                        row["metrics"]["calibration_metrics_available"]
+                        for row in baseline_rows
+                    )
+                    current_brier = latest["metrics"]["brier_score"]
+                    if (
+                        calibrated_baseline
+                        and current_brier is not None
+                        and baseline_brier is not None
+                        and current_brier >= baseline_brier + DRIFT_BRIER_INCREASE_THRESHOLD
+                    ):
+                        alerts.append({
+                            "code": "BRIER_SCORE_DEGRADATION",
+                            "severity": "warning",
+                            "observed": current_brier,
+                            "baseline": baseline_brier,
+                            "delta": current_brier - baseline_brier,
+                            "threshold": DRIFT_BRIER_INCREASE_THRESHOLD,
+                            "message": "Latest-cohort Brier score is materially worse than the calibrated baseline.",
+                        })
+
+                    current_prevalence = (
+                        latest["metrics"]["positive_count"]
+                        / latest["metrics"]["labeled_count"]
+                    )
+                    prevalence_ratio = (
+                        current_prevalence / baseline_prevalence
+                        if baseline_prevalence > 0
+                        else None
+                    )
+                    lower_ratio, upper_ratio = DRIFT_PREVALENCE_RATIO_BOUNDS
+                    if prevalence_ratio is not None and (
+                        prevalence_ratio < lower_ratio or prevalence_ratio > upper_ratio
+                    ):
+                        alerts.append({
+                            "code": "LABEL_PREVALENCE_SHIFT",
+                            "severity": "info",
+                            "observed": current_prevalence,
+                            "baseline": baseline_prevalence,
+                            "ratio": prevalence_ratio,
+                            "threshold_ratio": [lower_ratio, upper_ratio],
+                            "message": "The matured-label fraud prevalence differs materially from the recent baseline; review cohort and source mix.",
+                        })
+
+        if truncated:
+            status = "COHORT_TRUNCATED"
+        elif not baseline_ready:
+            status = "INSUFFICIENT_BASELINE_COHORTS"
+        elif not latest_ready:
+            status = "INSUFFICIENT_LATEST_COHORT"
+        else:
+            status = "ALERTS_PRESENT" if alerts else "OK"
+
+        return {
+            "status": status,
+            "tenant_id": tenant_id,
+            "environment": environment,
+            "champion_model_version": champion_version,
+            "evaluated_at": evaluated.isoformat(),
+            "matured_through": matured_through.isoformat(),
+            "window_start": window_start.isoformat(),
+            "cohort_count": cohort_count,
+            "cohort_days": cohort_days,
+            "maturation_hours": maturation_hours,
+            "baseline_cohort_count": baseline_cohorts,
+            "minimum_labeled_events": minimum_labeled_events,
+            "minimum_class_count": minimum_class_count,
+            "cohort_truncated": truncated,
+            "cohorts": cohort_reports,
+            "baseline": baseline,
+            "latest_cohort": latest,
+            "alerts": alerts,
+            "warnings": warnings,
+            "policy": {
+                "average_precision_drop_threshold": DRIFT_AP_DROP_THRESHOLD,
+                "brier_score_increase_threshold": DRIFT_BRIER_INCREASE_THRESHOLD,
+                "prevalence_ratio_bounds": list(DRIFT_PREVALENCE_RATIO_BOUNDS),
+                "minimum_label_coverage": DRIFT_MINIMUM_LABEL_COVERAGE,
+                "automatic_actions": False,
+                "scope": "One active champion version; tenant-scoped, non-overlapping, fully matured UTC cohorts.",
+            },
+        }
