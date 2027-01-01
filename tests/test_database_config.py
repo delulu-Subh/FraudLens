@@ -47,7 +47,7 @@ def test_production_migration_connection_requires_verified_tls_on_both_urls():
         ),
         migration_database_url="postgresql+psycopg://fraudlens_migrator:secret@db.example:5432/fraudlens",
     )
-    with pytest.raises(RuntimeError, match="both production PostgreSQL connections"):
+    with pytest.raises(RuntimeError, match="Both production PostgreSQL connections"):
         settings.validate_migration_target()
 
 
