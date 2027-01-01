@@ -20,7 +20,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import urlencode, urlparse
 from uuid import uuid4
 
@@ -159,7 +160,7 @@ class ClientCredentialsTokenProvider:
         connection_type = HTTPSConnection if parsed.scheme == "https" else HTTPConnection
         connection = None
         credential = base64.b64encode(
-            f"{self.client_id}:{self.client_secret}".encode("utf-8")
+            f"{self.client_id}:{self.client_secret}".encode()
         ).decode("ascii")
         body = urlencode(
             {
