@@ -226,10 +226,12 @@ def register_signed_model_bundle(
             raise ModelRegistryConflictError("This model artifact is already present in the registry.")
         try:
             os.replace(staging, target_dir)
-        except OSError:
+        except OSError as exc:
             if not target_dir.exists():
                 raise
-            raise ModelRegistryConflictError("A concurrent registration of this model artifact was detected.")
+            raise ModelRegistryConflictError(
+                "A concurrent registration of this model artifact was detected."
+            ) from exc
 
         training = bundle["training_manifest"]
         metrics = _model_metrics(bundle)

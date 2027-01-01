@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from fraudlens.artifact_security import sign_model_artifact
@@ -102,7 +103,6 @@ def database(tmp_path: Path):
         role="security_admin",
     )
     with sessions() as session:
-        from sqlalchemy import select
         from fraudlens.storage import User
 
         engineer = session.scalar(select(User).where(User.username == "registry-engineer"))
@@ -283,7 +283,6 @@ def _login(client, username, password):
 def test_registry_api_requires_independent_admin_approval_and_serves_promoted_bundle(tmp_path):
     private_key, public_key = keypair(tmp_path)
     app = make_web_app(tmp_path, public_key)
-    sessions = app.extensions["fraudlens_session_factory"]
     work = tmp_path / "web-bundle"
     work.mkdir()
     bundle, manifest = signed_bundle(work, private_key, offset=0.02)
