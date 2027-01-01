@@ -329,7 +329,11 @@ def upgrade() -> None:
                    OR NEW.run_id IS DISTINCT FROM OLD.run_id
                    OR NEW.payload IS DISTINCT FROM OLD.payload
                    OR NEW.created_at IS DISTINCT FROM OLD.created_at
-                   OR NEW.status NOT IN ('PENDING', 'PROCESSING', 'SENT', 'DEAD') THEN
+                   OR NEW.attempts < OLD.attempts
+                   OR NEW.status NOT IN ('PENDING', 'PROCESSING', 'SENT', 'DEAD')
+                   OR (OLD.status = 'PENDING' AND NEW.status NOT IN ('PENDING', 'PROCESSING'))
+                   OR (OLD.status = 'PROCESSING' AND NEW.status NOT IN ('PROCESSING', 'PENDING', 'SENT', 'DEAD'))
+                   OR (OLD.status IN ('SENT', 'DEAD') AND NEW.status IS DISTINCT FROM OLD.status) THEN
                     RAISE EXCEPTION 'monitoring notification identity is immutable';
                 END IF;
                 RETURN NEW;
@@ -460,8 +464,12 @@ def upgrade() -> None:
             WHEN NEW.id IS NOT OLD.id OR NEW.tenant_id IS NOT OLD.tenant_id
              OR NEW.alert_id IS NOT OLD.alert_id OR NEW.run_id IS NOT OLD.run_id
              OR NEW.payload IS NOT OLD.payload OR NEW.created_at IS NOT OLD.created_at
+             OR NEW.attempts < OLD.attempts
              OR NEW.status NOT IN ('PENDING', 'PROCESSING', 'SENT', 'DEAD')
-            BEGIN SELECT RAISE(ABORT, 'monitoring notification identity is immutable'); END
+             OR (OLD.status = 'PENDING' AND NEW.status NOT IN ('PENDING', 'PROCESSING'))
+             OR (OLD.status = 'PROCESSING' AND NEW.status NOT IN ('PROCESSING', 'PENDING', 'SENT', 'DEAD'))
+             OR (OLD.status IN ('SENT', 'DEAD') AND NEW.status IS NOT OLD.status)
+            BEGIN SELECT RAISE(ABORT, 'monitoring notification identity or delivery state is invalid'); END
         """))
         connection.execute(text("""
             CREATE TRIGGER IF NOT EXISTS fraudlens_monitoring_notifications_no_delete
