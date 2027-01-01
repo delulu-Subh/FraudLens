@@ -10,8 +10,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, select
 
 from fraudlens.artifact_security import read_verified_model_artifact
 from fraudlens.scoring import load_bundle
@@ -99,7 +98,9 @@ def _append_event(
         head = ModelGovernanceChainHead(id=1, event_hash=ZERO_HASH)
         session.add(head)
         session.flush()
+    next_id = (session.scalar(select(func.max(ModelGovernanceEvent.id))) or 0) + 1
     event = ModelGovernanceEvent(
+        id=next_id,
         action=action,
         model_version_id=model_version_id,
         actor_user_id=actor_user_id,
@@ -111,10 +112,10 @@ def _append_event(
         previous_hash=head.event_hash,
         event_hash="",
     )
-    session.add(event)
-    session.flush()
     event.event_hash = _event_digest(event)
+    session.add(event)
     head.event_hash = event.event_hash
+    session.flush()
     return event
 
 

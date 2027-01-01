@@ -147,6 +147,10 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             "outbox_events",
             "producer_access_tokens",
             "consumed_event_receipts",
+            "model_versions",
+            "model_deployments",
+            "model_governance_events",
+            "model_governance_chain_head",
         }.issubset(tables)
         with engine.connect() as connection:
             revision = connection.execute(

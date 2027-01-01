@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import secrets
@@ -402,6 +403,10 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             require_signature = cfg.environment == "production"
         if not model_path.is_file():
             raise FileNotFoundError("Model bundle is unavailable.")
+        if active is not None:
+            digest = hashlib.sha256(model_path.read_bytes()).hexdigest()
+            if digest != active["artifact_sha256"] or digest != active["model_version"]:
+                raise ValueError("The active model artifact does not match its registered content hash.")
         artifact_stat = model_path.stat()
         manifest_path = Path(f"{model_path}.manifest.json")
         manifest_stat = manifest_path.stat() if require_signature and manifest_path.is_file() else None

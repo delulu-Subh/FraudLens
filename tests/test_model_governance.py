@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-import json
 from pathlib import Path
 
 import joblib
@@ -152,7 +151,10 @@ def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path
     candidate_b = register_candidate(
         tmp_path, sessions, engineer_id, public_key, private_key, offset=0.01
     )
-    assert candidate_a["status"] == candidate_b["status"] == "CANDIDATE"
+    candidate_c = register_candidate(
+        tmp_path, sessions, engineer_id, public_key, private_key, offset=0.02
+    )
+    assert candidate_a["status"] == candidate_b["status"] == candidate_c["status"] == "CANDIDATE"
     assert len(candidate_a["model_version"]) == 64
     assert candidate_a["artifact_relative_path"].startswith("registry/")
 
@@ -176,6 +178,12 @@ def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path
         actor_user_id=admin_id,
         rationale="Independent review approved the second candidate after reproducibility checks.",
     )
+    approve_model_version(
+        sessions,
+        candidate_c["model_version"],
+        actor_user_id=admin_id,
+        rationale="Independent review approved a rollback negative-control candidate.",
+    )
     deploy_approved_model(
         sessions,
         candidate_a["model_version"],
@@ -193,10 +201,10 @@ def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path
     with pytest.raises(ModelRegistryConflictError, match="Rollback target"):
         deploy_approved_model(
             sessions,
-            "b" * 64,
+            candidate_c["model_version"],
             environment="testing",
             actor_user_id=admin_id,
-            rationale="A version with no deployment history must not be used as rollback target.",
+            rationale="An approved version with no deployment history must not be used as rollback target.",
             action="ROLLBACK",
         )
     deploy_approved_model(
@@ -215,7 +223,7 @@ def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path
     assert path.with_name(path.name + ".manifest.json").is_file()
     integrity = verify_model_governance_chain(sessions)
     assert integrity["valid"] is True
-    assert integrity["events_verified"] == 7
+    assert integrity["events_verified"] == 9
 
 
 def test_model_governance_event_history_is_append_only(tmp_path):
