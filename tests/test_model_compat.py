@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+
 from fraudlens.models import compat
 from fraudlens.models.calibration import fit_score_calibrator
 from fraudlens.models.factory import build_supervised_models
