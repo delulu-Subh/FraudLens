@@ -39,7 +39,7 @@ MAX_TIMESTAMP_TOLERANCE_SECONDS = 600
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"fraudlens-monitoring-notification-([1-9][0-9]{0,18})")
 SIGNATURE_PATTERN = re.compile(r"v1=([a-fA-F0-9]{64})")
 DIGEST_PATTERN = re.compile(r"[a-fA-F0-9]{64}")
-ALLOWED_SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"}
+ALLOWED_SEVERITIES = {"critical", "warning", "info"}
 ALLOWED_ALERT_STATUSES = {"OPEN", "ACKNOWLEDGED", "RESOLVED"}
 
 class MonitoringReceiverConfigurationError(ValueError):
