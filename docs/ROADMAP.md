@@ -14,7 +14,8 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Stratified row-bootstrap percentile intervals for AP, operating precision/recall, estimated cost and top-1% capture (with temporal/entity dependence caveats).
 - [x] Training manifest with source/canonical hashes, class counts, feature/schema contract, split boundaries, model parameters, package versions, seed, costs and bootstrap settings.
 - [x] Per-model sigmoid-calibrated fraud probabilities fitted on a dedicated partition; validation-only threshold selection and held-out Brier/log-loss/reliability diagnostics.
-- [ ] Time-block and entity-aware uncertainty estimates plus longer-period independent holdouts.
+- [x] Optional final-test entity-cluster percentile bootstrap, stratified by observed entity label composition and recorded in the training manifest; explicitly does not enforce entity-disjoint partitions or time dependence.
+- [ ] Time-block uncertainty estimates, entity-disjoint train/calibration/validation/test holdouts and longer-period independent holdouts.
 
 ## Milestone 2 — Near-real-time local simulation
 
