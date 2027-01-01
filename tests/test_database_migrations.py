@@ -83,10 +83,11 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
     engine = create_engine(database_url)
     try:
         assert "consumed_event_receipts" in set(inspect(engine).get_table_names())
-        receipt_indexes = {
-            item["name"] for item in inspect(engine).get_indexes("consumed_event_receipts")
+        receipt_constraints = {
+            item["name"]
+            for item in inspect(engine).get_unique_constraints("consumed_event_receipts")
         }
-        assert "uq_consumed_event_receipt" in receipt_indexes
+        assert "uq_consumed_event_receipt" in receipt_constraints
     finally:
         engine.dispose()
 
