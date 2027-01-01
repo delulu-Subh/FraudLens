@@ -819,9 +819,9 @@ def _install_audit_guards(engine) -> None:
                   AND environment = NEW.environment
                   AND actor_user_id = NEW.updated_by_user_id
                   AND previous_model_version_id IS OLD.active_model_version_id
-                  AND action IN ('PROMOTE', 'ROLLBACK')
+                  AND action IN ('PROMOTE', 'ROLLBACK', 'BOOTSTRAP')
              )
-            BEGIN SELECT RAISE(ABORT, 'model deployment changes require an exact matching promotion or rollback event'); END
+            BEGIN SELECT RAISE(ABORT, 'model deployment changes require an exact matching governance event'); END
             """,
         ])
         with engine.begin() as connection:
