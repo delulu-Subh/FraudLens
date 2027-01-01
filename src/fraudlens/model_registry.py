@@ -18,6 +18,7 @@ from fraudlens.storage import (
     ModelDeployment,
     ModelGovernanceChainHead,
     ModelGovernanceEvent,
+    ModelShadowAssignment,
     ModelVersion,
     User,
 )
@@ -377,6 +378,23 @@ def deploy_approved_model(
             if previously_deployed is None:
                 raise ModelRegistryConflictError("Rollback target has no prior deployment history.")
 
+        shadow_assignment = session.get(
+            ModelShadowAssignment,
+            (environment, model_version),
+            with_for_update=True,
+        )
+        if shadow_assignment is not None and shadow_assignment.active:
+            _append_event(
+                session,
+                action="SHADOW_STOP",
+                model_version_id=model_version,
+                actor_user_id=actor.id,
+                rationale="Shadow assignment ended because this model is becoming the active champion.",
+                environment=environment,
+            )
+            shadow_assignment.active = False
+            shadow_assignment.updated_by_user_id = actor.id
+            shadow_assignment.updated_at = datetime.now(UTC)
         if deployment is None:
             deployment = ModelDeployment(environment=environment)
             session.add(deployment)
@@ -509,3 +527,143 @@ def list_governance_events(session_factory, *, limit: int = 100) -> list[dict]:
             }
             for event in events
         ]
+
+
+def list_active_model_shadows(
+    session_factory,
+    environment: str,
+    *,
+    limit: int = 3,
+) -> list[dict]:
+    if environment not in ALLOWED_ENVIRONMENTS or not 1 <= limit <= 5:
+        raise ModelRegistryError("Invalid shadow deployment query.")
+    with session_factory() as session:
+        active_id = session.scalar(
+            select(ModelDeployment.active_model_version_id).where(
+                ModelDeployment.environment == environment
+            )
+        )
+        rows = session.execute(
+            select(ModelShadowAssignment, ModelVersion)
+            .join(ModelVersion, ModelVersion.model_version == ModelShadowAssignment.model_version_id)
+            .where(
+                ModelShadowAssignment.environment == environment,
+                ModelShadowAssignment.active.is_(True),
+                ModelVersion.status == "APPROVED",
+                ModelShadowAssignment.model_version_id != (active_id or ""),
+            )
+            .order_by(ModelShadowAssignment.updated_at.asc())
+            .limit(limit)
+        ).all()
+        return [
+            {
+                "environment": assignment.environment,
+                "model_version": version.model_version,
+                "artifact_relative_path": version.artifact_relative_path,
+                "artifact_sha256": version.artifact_sha256,
+                "manifest_sha256": version.manifest_sha256,
+                "feature_schema_version": version.feature_schema_version,
+                "champion_model": version.champion_model,
+            }
+            for assignment, version in rows
+        ]
+
+
+def start_model_shadow(
+    session_factory,
+    model_version: str,
+    *,
+    environment: str,
+    actor_user_id: int,
+    rationale: str,
+    max_active: int = 3,
+) -> dict:
+    clean_reason = _reason(rationale)
+    if environment not in ALLOWED_ENVIRONMENTS:
+        raise ModelRegistryError("Unsupported deployment environment.")
+    if not 1 <= max_active <= 5:
+        raise ModelRegistryError("The active shadow model limit must be between 1 and 5.")
+    with session_factory() as session:
+        actor = _actor(session, actor_user_id, {"platform_security_admin"})
+        version = session.get(ModelVersion, model_version)
+        if version is None:
+            raise ModelRegistryNotFoundError("Model version was not found.")
+        if version.status != "APPROVED":
+            raise ModelRegistryConflictError("Only approved model versions can be shadow evaluated.")
+        deployment = session.get(ModelDeployment, environment)
+        if deployment is not None and deployment.active_model_version_id == model_version:
+            raise ModelRegistryConflictError("The active champion cannot also be a shadow model.")
+        assignment = session.get(ModelShadowAssignment, (environment, model_version))
+        if assignment is not None and assignment.active:
+            raise ModelRegistryConflictError("This model version is already shadow assigned.")
+        active_count = session.scalar(
+            select(func.count(ModelShadowAssignment.model_version_id)).where(
+                ModelShadowAssignment.environment == environment,
+                ModelShadowAssignment.active.is_(True),
+            )
+        ) or 0
+        if active_count >= max_active:
+            raise ModelRegistryConflictError("The active shadow model limit has been reached.")
+        if not verify_model_governance_chain(session_factory)["valid"]:
+            raise ModelRegistryConflictError("The model governance event chain is invalid; shadowing is blocked.")
+        _append_event(
+            session,
+            action="SHADOW_START",
+            model_version_id=model_version,
+            actor_user_id=actor.id,
+            rationale=clean_reason,
+            environment=environment,
+        )
+        if assignment is None:
+            assignment = ModelShadowAssignment(
+                environment=environment,
+                model_version_id=model_version,
+                active=True,
+                updated_by_user_id=actor.id,
+                updated_at=datetime.now(UTC),
+            )
+            session.add(assignment)
+        else:
+            assignment.active = True
+            assignment.updated_by_user_id = actor.id
+            assignment.updated_at = datetime.now(UTC)
+        session.commit()
+    return {"environment": environment, "model_version": model_version, "active": True}
+
+
+def stop_model_shadow(
+    session_factory,
+    model_version: str,
+    *,
+    environment: str,
+    actor_user_id: int,
+    rationale: str,
+) -> dict:
+    clean_reason = _reason(rationale)
+    if environment not in ALLOWED_ENVIRONMENTS:
+        raise ModelRegistryError("Unsupported deployment environment.")
+    with session_factory() as session:
+        actor = _actor(session, actor_user_id, {"platform_security_admin"})
+        assignment = session.get(
+            ModelShadowAssignment,
+            (environment, model_version),
+            with_for_update=True,
+        )
+        if assignment is None or not assignment.active:
+            raise ModelRegistryNotFoundError("An active shadow assignment was not found.")
+        if not verify_model_governance_chain(session_factory)["valid"]:
+            raise ModelRegistryConflictError("The model governance event chain is invalid; shadowing is blocked.")
+        _append_event(
+            session,
+            action="SHADOW_STOP",
+            model_version_id=model_version,
+            actor_user_id=actor.id,
+            rationale=clean_reason,
+            environment=environment,
+        )
+        assignment.active = False
+        assignment.updated_by_user_id = actor.id
+        assignment.updated_at = datetime.now(UTC)
+        session.commit()
+    return {"environment": environment, "model_version": model_version, "active": False}
+
