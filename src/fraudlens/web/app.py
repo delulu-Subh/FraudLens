@@ -1009,17 +1009,26 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             return jsonify({"error": "Internal server error.", "code": "INTERNAL_ERROR"}), 500
         return render_template("error.html", code=500, message="The request could not be completed."), 500
 
-    # Flask-Limiter adds rate-limit headers after endpoint handlers and can
-    # overwrite Retry-After on 503 responses. Keep retry hints deterministic for
-    # queue backpressure and queue-state outages.
-    def preserve_backpressure_retry_after(response):
-        if response.status_code == 503 and request.path == "/api/transactions":
-            payload = response.get_json(silent=True) or {}
-            if payload.get("code") in {"BACKPRESSURE", "QUEUE_STATE_UNAVAILABLE"}:
-                response.headers["Retry-After"] = "5"
-        return response
+    # Apply the final retry hint at the WSGI boundary, after Flask-Limiter and
+    # all Flask after_request hooks have completed. This is deliberately scoped
+    # to transaction ingestion responses, not other rate-limited API endpoints.
+    original_wsgi_app = app.wsgi_app
 
-    # Flask executes after_request callbacks in reverse registration order;
-    # insert first so this policy runs after Flask-Limiter's generic header hook.
-    app.after_request_funcs.setdefault(None, []).insert(0, preserve_backpressure_retry_after)
+    def enforce_ingestion_retry_after(environ, start_response):
+        if environ.get("PATH_INFO") != "/api/transactions" or environ.get("REQUEST_METHOD") != "POST":
+            return original_wsgi_app(environ, start_response)
+
+        def start_response_with_retry(status, headers, exc_info=None):
+            if status.startswith("503 "):
+                headers = [
+                    (name, value)
+                    for name, value in headers
+                    if name.lower() != "retry-after"
+                ]
+                headers.append(("Retry-After", "5"))
+            return start_response(status, headers, exc_info)
+
+        return original_wsgi_app(environ, start_response_with_retry)
+
+    app.wsgi_app = enforce_ingestion_retry_after
     return app
