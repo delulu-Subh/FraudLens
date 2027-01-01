@@ -83,7 +83,7 @@ A consumer handler executes inside the same PostgreSQL transaction as its receip
 
 The CI workflow for this branch runs the pytest suite under Python 3.11, 3.12 and 3.13, Ruff, Bandit and pip-audit. A PostgreSQL 16 service job applies migrations as a separate migration identity, tests RLS and privilege boundaries under a restricted runtime identity, performs a custom-format backup/restore and repeats tenant-isolation checks against the restored database.
 
-Latest verified workflow: https://github.com/delulu-Subh/FraudLens/actions/runs/53176951001
+Latest verified workflow: https://github.com/delulu-Subh/FraudLens/actions/runs/53181608287
 
 CI evidence is not equivalent to a production penetration test, issuer security review, performance certification, failover exercise or compliance assessment.
 
