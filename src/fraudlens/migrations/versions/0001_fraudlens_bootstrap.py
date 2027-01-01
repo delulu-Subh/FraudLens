@@ -231,7 +231,15 @@ def upgrade() -> None:
     # to their own numbered revisions and must not appear ahead of alembic_version.
     baseline_metadata = MetaData()
     for source_table in Base.metadata.sorted_tables:
-        if source_table.name in {"outbox_events", "producer_access_tokens", "consumed_event_receipts"}:
+        if source_table.name in {
+            "outbox_events",
+            "producer_access_tokens",
+            "consumed_event_receipts",
+            "model_versions",
+            "model_deployments",
+            "model_governance_events",
+            "model_governance_chain_head",
+        }:
             continue
         table = source_table.to_metadata(baseline_metadata)
         if table.name == "users":

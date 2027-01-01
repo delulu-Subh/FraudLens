@@ -36,7 +36,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0007_outbox_backpressure_index"
+CURRENT_SCHEMA_REVISION = "0008_model_governance_registry"
 
 
 class Base(DeclarativeBase):
@@ -257,6 +257,86 @@ class OutboxEvent(Base):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+
+class ModelVersion(Base):
+    """Immutable, content-addressed signed model bundle registered for review."""
+
+    __tablename__ = "model_versions"
+
+    model_version: Mapped[str] = mapped_column(String(64), primary_key=True)
+    artifact_sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    artifact_relative_path: Mapped[str] = mapped_column(String(512), unique=True)
+    artifact_size_bytes: Mapped[int] = mapped_column(Integer)
+    training_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    dataset_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    feature_schema_version: Mapped[str] = mapped_column(String(32))
+    champion_model: Mapped[str] = mapped_column(String(80))
+    test_metrics: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="CANDIDATE", index=True)
+    registered_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    registration_reason: Mapped[str] = mapped_column(String(500))
+    approved_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True, index=True
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True
+    )
+
+
+class ModelDeployment(Base):
+    """The single active model pointer for one serving environment."""
+
+    __tablename__ = "model_deployments"
+
+    environment: Mapped[str] = mapped_column(String(20), primary_key=True)
+    active_model_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("model_versions.model_version"), nullable=True
+    )
+    updated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+
+class ModelGovernanceEvent(Base):
+    """Append-only, hash-chained model registration, approval and deployment event."""
+
+    __tablename__ = "model_governance_events"
+    __table_args__ = (Index("ix_model_governance_created", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    action: Mapped[str] = mapped_column(String(24), index=True)
+    model_version_id: Mapped[str] = mapped_column(
+        ForeignKey("model_versions.model_version"), index=True
+    )
+    actor_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    environment: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    previous_model_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("model_versions.model_version"), nullable=True
+    )
+    new_model_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("model_versions.model_version"), nullable=True
+    )
+    rationale: Mapped[str] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    previous_hash: Mapped[str] = mapped_column(String(64))
+    event_hash: Mapped[str] = mapped_column(String(64))
+
+
+class ModelGovernanceChainHead(Base):
+    """Singleton head for the append-only model governance event hash chain."""
+
+    __tablename__ = "model_governance_chain_head"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    event_hash: Mapped[str] = mapped_column(String(64), default="0" * 64)
+
+
+def _json_safe(value: Any) -> Any:
 def _json_safe(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(key): _json_safe(item) for key, item in value.items()}
@@ -365,6 +445,10 @@ def _install_audit_guards(engine) -> None:
             "BEGIN SELECT RAISE(ABORT, 'transaction_events are append-only'); END",
             "CREATE TRIGGER IF NOT EXISTS fraudlens_events_no_delete BEFORE DELETE ON transaction_events "
             "BEGIN SELECT RAISE(ABORT, 'transaction_events are append-only'); END",
+            "CREATE TRIGGER IF NOT EXISTS fraudlens_model_governance_no_update BEFORE UPDATE ON model_governance_events "
+            "BEGIN SELECT RAISE(ABORT, 'model_governance_events are append-only'); END",
+            "CREATE TRIGGER IF NOT EXISTS fraudlens_model_governance_no_delete BEFORE DELETE ON model_governance_events "
+            "BEGIN SELECT RAISE(ABORT, 'model_governance_events are append-only'); END",
         ]
         with engine.begin() as connection:
             for statement in statements:

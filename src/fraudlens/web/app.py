@@ -40,6 +40,22 @@ from fraudlens.feature_provider import (
     load_feature_provider,
     validate_provider_result,
 )
+from fraudlens.model_registry import (
+    ModelRegistryConflictError,
+    ModelRegistryError,
+    ModelRegistryNotFoundError,
+    ModelRegistryPermissionError,
+    approve_model_version,
+    deploy_approved_model,
+    get_active_model_artifact,
+    get_active_model_deployment,
+    list_governance_events,
+    list_model_versions,
+    register_signed_model_bundle,
+    reject_model_version,
+    resolve_model_artifact_path,
+    verify_model_governance_chain,
+)
 from fraudlens.realtime import (
     TransactionValidationError,
     scoped_transaction_reference,
@@ -336,7 +352,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
     if cfg.environment == "production" and isinstance(active_feature_provider, DevelopmentFeatureVectorProvider):
         raise RuntimeError("Development feature-vector ingestion is prohibited in production.")
     app.extensions["fraudlens_feature_provider"] = active_feature_provider
-    bundle_cache: dict = {"mtime_ns": None, "value": None}
+    bundle_cache: dict = {"cache_key": None, "value": None}
 
     login_manager = LoginManager()
     login_manager.login_view = "login"
@@ -374,16 +390,36 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
         return redirect(url_for("login", next=request.url))
 
     def get_bundle_cached():
-        if not cfg.model_bundle.exists():
-            raise FileNotFoundError("Model bundle is unavailable.")
-        modified = cfg.model_bundle.stat().st_mtime_ns
-        if bundle_cache["value"] is None or bundle_cache["mtime_ns"] != modified:
-            bundle_cache["value"] = load_bundle(
-                cfg.model_bundle,
-                public_key_file=cfg.model_public_key_file,
-                require_signature=cfg.environment == "production",
+        active = get_active_model_artifact(session_factory, cfg.environment)
+        if active is not None:
+            model_path = resolve_model_artifact_path(
+                cfg.artifact_dir,
+                active["artifact_relative_path"],
             )
-            bundle_cache["mtime_ns"] = modified
+            require_signature = True
+        else:
+            model_path = cfg.model_bundle
+            require_signature = cfg.environment == "production"
+        if not model_path.is_file():
+            raise FileNotFoundError("Model bundle is unavailable.")
+        artifact_stat = model_path.stat()
+        manifest_path = Path(f"{model_path}.manifest.json")
+        manifest_stat = manifest_path.stat() if require_signature and manifest_path.is_file() else None
+        cache_key = (
+            active["model_version"] if active else None,
+            str(model_path.resolve()),
+            artifact_stat.st_mtime_ns,
+            artifact_stat.st_size,
+            manifest_stat.st_mtime_ns if manifest_stat else None,
+            manifest_stat.st_size if manifest_stat else None,
+        )
+        if bundle_cache["value"] is None or bundle_cache["cache_key"] != cache_key:
+            bundle_cache["value"] = load_bundle(
+                model_path,
+                public_key_file=cfg.model_public_key_file,
+                require_signature=require_signature,
+            )
+            bundle_cache["cache_key"] = cache_key
         return bundle_cache["value"]
 
     app.extensions["fraudlens_get_bundle"] = get_bundle_cached
@@ -556,6 +592,150 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             app.logger.exception("Readiness model verification failed")
         ready = database_ready and model_ready
         return jsonify({"status": "ready" if ready else "not_ready"}), 200 if ready else 503
+
+
+    @app.get("/api/models")
+    @login_required
+    @require_roles("ml_engineer", "security_admin", "auditor")
+    def model_registry_list():
+        versions = list_model_versions(session_factory)
+        deployment = get_active_model_deployment(session_factory, cfg.environment)
+        events = list_governance_events(session_factory, limit=50)
+        integrity = verify_model_governance_chain(session_factory)
+        return jsonify({
+            "versions": versions,
+            "deployment": deployment,
+            "recent_events": events,
+            "governance_chain": integrity,
+        })
+
+    @app.post("/api/models/register")
+    @login_required
+    @require_roles("ml_engineer")
+    @limiter.limit("10 per hour")
+    def model_registry_register():
+        if cfg.model_public_key_file is None or not cfg.model_public_key_file.is_file():
+            return jsonify({"error": "Model artifact verification is not configured."}), 503
+        bundle_file = request.files.get("bundle")
+        manifest_file = request.files.get("manifest")
+        if (
+            bundle_file is None
+            or manifest_file is None
+            or bundle_file.filename != "model_bundle.joblib"
+            or manifest_file.filename != "model_bundle.joblib.manifest.json"
+        ):
+            return jsonify({"error": "Upload the signed model bundle and its detached manifest."}), 400
+        bundle_bytes = bundle_file.stream.read(25 * 1024 * 1024 + 1)
+        manifest_bytes = manifest_file.stream.read(16 * 1024 + 1)
+        try:
+            result = register_signed_model_bundle(
+                session_factory,
+                cfg.artifact_dir,
+                bundle_bytes=bundle_bytes,
+                manifest_bytes=manifest_bytes,
+                public_key_file=cfg.model_public_key_file,
+                actor_user_id=current_user.id,
+                rationale=request.form.get("rationale", ""),
+            )
+        except ModelRegistryPermissionError as exc:
+            return jsonify({"error": str(exc)}), 403
+        except ModelRegistryConflictError as exc:
+            return jsonify({"error": str(exc)}), 409
+        except (ModelRegistryError, ValueError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        except OSError:
+            app.logger.exception("Model artifact registration storage failed")
+            return jsonify({"error": "Model artifact registration could not be completed."}), 500
+        return jsonify(result), 201
+
+    @app.post("/api/models/<model_version>/approve")
+    @login_required
+    @require_roles("security_admin")
+    def model_registry_approve(model_version: str):
+        try:
+            result = approve_model_version(
+                session_factory,
+                model_version,
+                actor_user_id=current_user.id,
+                rationale=(request.get_json(silent=True) or {}).get("rationale", ""),
+            )
+        except ModelRegistryPermissionError as exc:
+            return jsonify({"error": str(exc)}), 403
+        except ModelRegistryNotFoundError as exc:
+            return jsonify({"error": str(exc)}), 404
+        except ModelRegistryConflictError as exc:
+            return jsonify({"error": str(exc)}), 409
+        except ModelRegistryError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(result)
+
+    @app.post("/api/models/<model_version>/reject")
+    @login_required
+    @require_roles("security_admin")
+    def model_registry_reject(model_version: str):
+        try:
+            result = reject_model_version(
+                session_factory,
+                model_version,
+                actor_user_id=current_user.id,
+                rationale=(request.get_json(silent=True) or {}).get("rationale", ""),
+            )
+        except ModelRegistryPermissionError as exc:
+            return jsonify({"error": str(exc)}), 403
+        except ModelRegistryNotFoundError as exc:
+            return jsonify({"error": str(exc)}), 404
+        except ModelRegistryConflictError as exc:
+            return jsonify({"error": str(exc)}), 409
+        except ModelRegistryError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(result)
+
+    @app.post("/api/models/<model_version>/promote")
+    @login_required
+    @require_roles("security_admin")
+    def model_registry_promote(model_version: str):
+        try:
+            result = deploy_approved_model(
+                session_factory,
+                model_version,
+                environment=cfg.environment,
+                actor_user_id=current_user.id,
+                rationale=(request.get_json(silent=True) or {}).get("rationale", ""),
+                action="PROMOTE",
+            )
+        except ModelRegistryPermissionError as exc:
+            return jsonify({"error": str(exc)}), 403
+        except ModelRegistryNotFoundError as exc:
+            return jsonify({"error": str(exc)}), 404
+        except ModelRegistryConflictError as exc:
+            return jsonify({"error": str(exc)}), 409
+        except ModelRegistryError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(result)
+
+    @app.post("/api/models/rollback")
+    @login_required
+    @require_roles("security_admin")
+    def model_registry_rollback():
+        body = request.get_json(silent=True) or {}
+        try:
+            result = deploy_approved_model(
+                session_factory,
+                body.get("model_version", ""),
+                environment=cfg.environment,
+                actor_user_id=current_user.id,
+                rationale=body.get("rationale", ""),
+                action="ROLLBACK",
+            )
+        except ModelRegistryPermissionError as exc:
+            return jsonify({"error": str(exc)}), 403
+        except ModelRegistryNotFoundError as exc:
+            return jsonify({"error": str(exc)}), 404
+        except ModelRegistryConflictError as exc:
+            return jsonify({"error": str(exc)}), 409
+        except ModelRegistryError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(result)
 
     @app.get("/api/ops/summary")
     @login_required

@@ -1,0 +1,327 @@
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from sqlalchemy.exc import IntegrityError
+
+from fraudlens.artifact_security import sign_model_artifact
+from fraudlens.config import Settings
+from fraudlens.model_registry import (
+    ModelRegistryConflictError,
+    ModelRegistryError,
+    approve_model_version,
+    deploy_approved_model,
+    get_active_model_artifact,
+    register_signed_model_bundle,
+    resolve_model_artifact_path,
+    verify_model_governance_chain,
+)
+from fraudlens.security import create_local_user
+from fraudlens.storage import ModelGovernanceEvent, init_database
+
+
+class RegistryProbabilityModel:
+    def __init__(self, offset: float = 0.0):
+        self.offset = offset
+
+    def predict_proba(self, frame):
+        probability = np.clip(frame["Amount"].to_numpy(dtype=float) / 100.0 + self.offset, 0, 1)
+        return np.column_stack([1 - probability, probability])
+
+
+def keypair(directory: Path):
+    private = Ed25519PrivateKey.generate()
+    private_path = directory / "model-signing-private.pem"
+    public_path = directory / "model-signing-public.pem"
+    private_path.write_bytes(
+        private.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    public_path.write_bytes(
+        private.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+    )
+    return private_path, public_path
+
+
+def signed_bundle(directory: Path, private_key: Path, *, offset: float = 0.0):
+    path = directory / "model_bundle.joblib"
+    bundle = {
+        "format_version": 1,
+        "champion": "baseline",
+        "models": {"baseline": RegistryProbabilityModel(offset)},
+        "feature_columns": ["Amount"],
+        "feature_schema_version": "tx-v1",
+        "target_column": "Class",
+        "thresholds": {"baseline": 0.5},
+        "validation_scores": {"baseline": np.array([0.1, 0.3, 0.6, 0.8])},
+        "validation_quantiles": {"baseline": [0.3, 0.6, 0.8]},
+        "calibrators": {},
+        "training_manifest": {
+            "training_run_id": f"run-{offset}",
+            "canonical_dataset_sha256": "a" * 64,
+        },
+        "test_metrics": {
+            "baseline": {
+                "average_precision": 0.42,
+                "roc_auc": 0.91,
+                "brier_score": 0.08,
+                "log_loss": 0.31,
+                "threshold": 0.5,
+            }
+        },
+    }
+    joblib.dump(bundle, path)
+    manifest = sign_model_artifact(path, private_key)
+    return path.read_bytes(), manifest.read_bytes()
+
+
+def database(tmp_path: Path):
+    sessions = init_database(f"sqlite:///{tmp_path / 'registry.sqlite'}")
+    create_local_user(
+        sessions,
+        username="registry-engineer",
+        password="registry-engineer-strong-password",
+        role="ml_engineer",
+    )
+    create_local_user(
+        sessions,
+        username="registry-admin",
+        password="registry-admin-strong-password",
+        role="security_admin",
+    )
+    with sessions() as session:
+        from sqlalchemy import select
+        from fraudlens.storage import User
+
+        engineer = session.scalar(select(User).where(User.username == "registry-engineer"))
+        admin = session.scalar(select(User).where(User.username == "registry-admin"))
+        return sessions, engineer.id, admin.id
+
+
+def register_candidate(tmp_path, sessions, engineer_id, public_key, private_key, offset=0.0):
+    work = tmp_path / f"bundle-{offset}"
+    work.mkdir()
+    bundle, manifest = signed_bundle(work, private_key, offset=offset)
+    return register_signed_model_bundle(
+        sessions,
+        tmp_path / "artifacts",
+        bundle_bytes=bundle,
+        manifest_bytes=manifest,
+        public_key_file=public_key,
+        actor_user_id=engineer_id,
+        rationale="Register a reproducible signed candidate for independent review.",
+    )
+
+
+def test_registry_requires_signature_and_reproducible_training_manifest(tmp_path):
+    sessions, engineer_id, _admin_id = database(tmp_path)
+    private_key, public_key = keypair(tmp_path)
+    bundle, manifest = signed_bundle(tmp_path, private_key)
+    tampered = bundle + b"tampered"
+    with pytest.raises(ValueError, match="signature verification failed"):
+        register_signed_model_bundle(
+            sessions,
+            tmp_path / "artifacts",
+            bundle_bytes=tampered,
+            manifest_bytes=manifest,
+            public_key_file=public_key,
+            actor_user_id=engineer_id,
+            rationale="Tampering must never be accepted as a valid registered artifact.",
+        )
+
+
+def test_model_registration_approval_promotion_and_rollback_are_audited(tmp_path):
+    sessions, engineer_id, admin_id = database(tmp_path)
+    private_key, public_key = keypair(tmp_path)
+    candidate_a = register_candidate(
+        tmp_path, sessions, engineer_id, public_key, private_key, offset=0.0
+    )
+    candidate_b = register_candidate(
+        tmp_path, sessions, engineer_id, public_key, private_key, offset=0.01
+    )
+    assert candidate_a["status"] == candidate_b["status"] == "CANDIDATE"
+    assert len(candidate_a["model_version"]) == 64
+    assert candidate_a["artifact_relative_path"].startswith("registry/")
+
+    with pytest.raises(PermissionError, match="cannot approve their own"):
+        approve_model_version(
+            sessions,
+            candidate_a["model_version"],
+            actor_user_id=engineer_id,
+            rationale="Self-approval must be rejected by the governance service.",
+        )
+
+    approve_model_version(
+        sessions,
+        candidate_a["model_version"],
+        actor_user_id=admin_id,
+        rationale="Independent review approved this version against its evaluation report.",
+    )
+    approve_model_version(
+        sessions,
+        candidate_b["model_version"],
+        actor_user_id=admin_id,
+        rationale="Independent review approved the second candidate after reproducibility checks.",
+    )
+    deploy_approved_model(
+        sessions,
+        candidate_a["model_version"],
+        environment="testing",
+        actor_user_id=admin_id,
+        rationale="Promote the first independently approved model to the testing environment.",
+    )
+    deploy_approved_model(
+        sessions,
+        candidate_b["model_version"],
+        environment="testing",
+        actor_user_id=admin_id,
+        rationale="Promote the second approved model after successful integration validation.",
+    )
+    with pytest.raises(ModelRegistryConflictError, match="Rollback target"):
+        deploy_approved_model(
+            sessions,
+            "b" * 64,
+            environment="testing",
+            actor_user_id=admin_id,
+            rationale="A version with no deployment history must not be used as rollback target.",
+            action="ROLLBACK",
+        )
+    deploy_approved_model(
+        sessions,
+        candidate_a["model_version"],
+        environment="testing",
+        actor_user_id=admin_id,
+        rationale="Rollback to the previously deployed approved version after regression detection.",
+        action="ROLLBACK",
+    )
+
+    active = get_active_model_artifact(sessions, "testing")
+    assert active["model_version"] == candidate_a["model_version"]
+    path = resolve_model_artifact_path(tmp_path / "artifacts", active["artifact_relative_path"])
+    assert path.is_file()
+    assert path.with_name(path.name + ".manifest.json").is_file()
+    integrity = verify_model_governance_chain(sessions)
+    assert integrity["valid"] is True
+    assert integrity["events_verified"] == 7
+
+
+def test_model_governance_event_history_is_append_only(tmp_path):
+    sessions, engineer_id, _admin_id = database(tmp_path)
+    private_key, public_key = keypair(tmp_path)
+    candidate = register_candidate(tmp_path, sessions, engineer_id, public_key, private_key)
+    with sessions() as session:
+        event = session.query(ModelGovernanceEvent).first()
+        event.rationale = "tampered"
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+    assert candidate["status"] == "CANDIDATE"
+    assert verify_model_governance_chain(sessions)["valid"] is True
+
+
+def test_model_registry_rejects_paths_outside_artifact_root(tmp_path):
+    with pytest.raises(ModelRegistryError, match="invalid|escapes"):
+        resolve_model_artifact_path(tmp_path / "artifacts", "../outside/model_bundle.joblib")
+
+
+def make_web_app(tmp_path: Path, public_key: Path):
+    from fraudlens.web.app import create_app
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        artifact_dir=tmp_path / "artifacts",
+        report_dir=tmp_path / "reports",
+        model_bundle=tmp_path / "not-yet-installed.joblib",
+        model_public_key_file=public_key,
+        database_url=f"sqlite:///{tmp_path / 'web-registry.sqlite'}",
+        secret_key="registry-testing-secret-only",
+        environment="testing",
+    )
+    app = create_app(settings)
+    app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
+    create_local_user(
+        app.extensions["fraudlens_session_factory"],
+        username="web-registry-engineer",
+        password="web-registry-engineer-password",
+        role="ml_engineer",
+    )
+    create_local_user(
+        app.extensions["fraudlens_session_factory"],
+        username="web-registry-admin",
+        password="web-registry-admin-password",
+        role="security_admin",
+    )
+    return app
+
+
+def _login(client, username, password):
+    response = client.post("/login", data={"username": username, "password": password})
+    assert response.status_code == 302
+
+
+def test_registry_api_requires_independent_admin_approval_and_serves_promoted_bundle(tmp_path):
+    private_key, public_key = keypair(tmp_path)
+    app = make_web_app(tmp_path, public_key)
+    sessions = app.extensions["fraudlens_session_factory"]
+    work = tmp_path / "web-bundle"
+    work.mkdir()
+    bundle, manifest = signed_bundle(work, private_key, offset=0.02)
+    client = app.test_client()
+
+    _login(client, "web-registry-engineer", "web-registry-engineer-password")
+    denied_list = client.get("/api/models")
+    assert denied_list.status_code == 403
+    registered = client.post(
+        "/api/models/register",
+        data={
+            "rationale": "Register this signed model bundle for independent security approval.",
+            "bundle": (io.BytesIO(bundle), "model_bundle.joblib"),
+            "manifest": (io.BytesIO(manifest), "model_bundle.joblib.manifest.json"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert registered.status_code == 201
+    model_version = registered.get_json()["model_version"]
+    self_approval = client.post(
+        f"/api/models/{model_version}/approve",
+        json={"rationale": "The registering engineer cannot approve this model version."},
+    )
+    assert self_approval.status_code == 403
+
+    admin = app.test_client()
+    _login(admin, "web-registry-admin", "web-registry-admin-password")
+    approval = admin.post(
+        f"/api/models/{model_version}/approve",
+        json={"rationale": "Independent administrator review approved this signed model."},
+    )
+    assert approval.status_code == 200
+    promotion = admin.post(
+        f"/api/models/{model_version}/promote",
+        json={"rationale": "Deploy the approved model after test environment verification."},
+    )
+    assert promotion.status_code == 200
+    served = app.extensions["fraudlens_get_bundle"]()
+    assert served["champion"] == "baseline"
+    assert served["training_manifest"]["training_run_id"] == "run-0.02"
+
+    listing = admin.get("/api/models")
+    assert listing.status_code == 200
+    payload = listing.get_json()
+    assert payload["deployment"]["model_version"] == model_version
+    assert payload["governance_chain"]["valid"] is True
+    assert [item["action"] for item in payload["recent_events"]] == [
+        "PROMOTE", "APPROVE", "REGISTER"
+    ]

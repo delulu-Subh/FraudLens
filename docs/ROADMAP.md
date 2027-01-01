@@ -75,7 +75,8 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Documented operator-controlled single-record replay for publisher and consumer DLQs, including validation and duplicate-delivery caveats.
 - [ ] Circuit breakers for upstream dependencies and graceful degradation under broker/provider outages.
 - [ ] Online/offline feature store, trusted entity history and cold-start policies.
-- [ ] Production model registry, approvals, rollback and champion/challenger deployment.
+- [x] Signed content-addressed model registry, independent registration/approval separation, approved-only promotion, prior-version rollback and hash-chained governance history.
+- [ ] Champion/challenger shadow evaluation, automated promotion gates and tenant-specific model routing.
 - [ ] Delayed-label reconciliation, feedback governance and concept-drift performance monitoring.
 - [ ] External immutable audit replication, production backup retention and disaster-recovery verification.
 - [ ] p50/p95/p99 latency, concurrency, sustained load and failure-recovery evidence.

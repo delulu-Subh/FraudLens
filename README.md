@@ -134,7 +134,17 @@ Choose a specific model with `--model logistic_regression`, `--model random_fore
 
 For new training bundles, `model_score` and `fraud_probability` are sigmoid-calibrated fraud-risk estimates fitted on the dedicated calibration partition; `raw_model_score` preserves the estimator's original score for audit. Legacy bundles without a calibrator retain their uncalibrated `model_score` and are labelled `uncalibrated_model_score`. `risk_percentile` is the score's empirical percentile against calibrated validation scores. HIGH is at or above the validation-optimized operating threshold; MEDIUM is at/above the 90th validation-score percentile but below the decision threshold; LOW is below that. These bands are for queue ordering, not fraud certainty.
 
-## 7. Investigator workspace, producer credentials and tenants
+## 7. Signed model governance
+
+The model registry is global to the serving environment because the application currently serves one configured model across all tenants. It stores content-addressed, immutable copies of signed model bundles under `artifacts/registry/<sha256>/`. Registration verifies the detached Ed25519 manifest before deserializing the bundle and requires a reproducible training manifest.
+
+The governance API enforces separation between the ML engineer who registers a candidate and the security administrator who approves or rejects it. Only approved candidates can be promoted. A rollback can target only an approved version that was previously deployed. Promotion updates the active model pointer in PostgreSQL; web workers resolve that pointer and reload the new signed artifact when the pointer or artifact changes. Each registration, approval, rejection, promotion and rollback is written to an append-only hash-chained governance history.
+
+The deployment tables are global rather than tenant-scoped because the current serving architecture uses one shared champion bundle. The artifact directory must be durable and shared by every web worker. Do not use ephemeral container-local storage for a production registry. The governance APIs are `GET /api/models`, `POST /api/models/register`, `POST /api/models/{version}/approve`, `POST /api/models/{version}/reject`, `POST /api/models/{version}/promote` and `POST /api/models/rollback`. Registration requires the signed bundle and detached manifest as multipart fields named `bundle` and `manifest`; the rationale is mandatory.
+
+The event hash chain is tamper-evident, not externally immutable. Production still needs independent audit replication, key-rotation procedures, storage backup/restore evidence and formal model-risk approval.
+
+## 8. Investigator workspace, producer credentials and tenants
 
 The investigator UI requires a local account. Existing records are assigned to the default tenant when the database is upgraded. Create an administrator in that workspace:
 
