@@ -153,7 +153,7 @@ def test_consumer_rejects_event_id_reuse_with_different_payload():
         process_stream_event(
             sessions,
             consumer_name="consumer-test",
-            message_id=message_id,
+            message_id=_same_id,
             fields=tampered,
             handler=handler,
         )
