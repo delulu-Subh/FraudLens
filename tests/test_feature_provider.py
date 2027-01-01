@@ -32,9 +32,6 @@ class FakeResponse:
     def status_code(self):
         return 200
 
-    def close(self):
-        return None
-
     def iter_content(self, chunk_size):
         yield self.content
 
