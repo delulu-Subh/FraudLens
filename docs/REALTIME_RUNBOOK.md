@@ -154,10 +154,10 @@ The issuer contract is application-defined. A bank/processor must explicitly imp
 
 The read-only evaluation endpoint calculates the current champion's performance over complete, non-overlapping UTC cohorts:
 
-\`\`\`text
+```text
 GET /api/models/monitoring/delayed-label-drift
 GET /api/models/monitoring/delayed-label-drift?cohort_count=8&cohort_days=7&maturation_hours=24
-\`\`\`
+```
 
 The default report compares the latest fully matured seven-day cohort with the preceding three cohorts. It uses the latest append-only adjudication revision and requires at least 100 scored labelled events, 10 positives and 10 negatives per cohort. Alerts are advisory heuristics, not validated production control limits.
 
@@ -167,33 +167,33 @@ Scheduled runs are persisted as immutable tenant-scoped report snapshots with a 
 
 Platform ML engineers and platform security administrators can inspect history:
 
-\`\`\`text
+```text
 GET /api/models/monitoring/runs?limit=20
 GET /api/models/monitoring/alerts?status=OPEN&limit=100
 GET /api/models/monitoring/alerts/{alert_id}/events
-\`\`\`
+```
 
-The lifecycle is \`OPEN\` -> \`ACKNOWLEDGED\` -> \`RESOLVED\`. Acknowledgement and resolution require separate operator actions and a 20–500 character rationale. Repeated signals do not erase an acknowledgement. The database requires a matching immutable operator event for each status transition. This workflow is not a fraud decision and does not change scoring thresholds or model deployments.
+The lifecycle is `OPEN` -> `ACKNOWLEDGED` -> `RESOLVED`. Acknowledgement and resolution require separate operator actions and a 20–500 character rationale. Repeated signals do not erase an acknowledgement. The database requires a matching immutable operator event for each status transition. This workflow is not a fraud decision and does not change scoring thresholds or model deployments.
 
 ### Scheduled runner
 
 Run from a dedicated scheduled process using the restricted application database identity. Run all active tenants in one invocation:
 
-\`\`\`powershell
+```powershell
 fraudlens monitor-label-drift --all-active-tenants --cohort-count 8 --cohort-days 7 --maturation-hours 24 --output reports/matured_label_drift.json
-\`\`\`
+```
 
-For a controlled subset, repeat \`--tenant-id\`:
+For a controlled subset, repeat `--tenant-id`:
 
-\`\`\`powershell
+```powershell
 fraudlens monitor-label-drift --tenant-id 12 --tenant-id 18 --output reports/matured_label_drift.json
-\`\`\`
+```
 
-The all-tenant command writes one JSON file per tenant using a \`.tenant-{id}\` suffix. Reports are stored in the database before webhook delivery is attempted. The scheduler should prevent overlapping invocations and should alert on non-zero exits or a missing run record. A daily schedule is a reasonable initial operating cadence; tune it to label maturity and the deployment's monitoring policy. Example Linux cron entry (the process environment must already contain the secret values):
+The all-tenant command writes one JSON file per tenant using a `.tenant-{id}` suffix. Reports are stored in the database before webhook delivery is attempted. The scheduler should prevent overlapping invocations and should alert on non-zero exits or a missing run record. A daily schedule is a reasonable initial operating cadence; tune it to label maturity and the deployment's monitoring policy. Example Linux cron entry (the process environment must already contain the secret values):
 
-\`\`\`cron
+```cron
 15 2 * * * cd /opt/fraudlens && /opt/fraudlens/.venv/bin/fraudlens monitor-label-drift --all-active-tenants --output /var/lib/fraudlens/reports/matured_label_drift.json >> /var/log/fraudlens-monitoring.log 2>&1
-\`\`\`
+```
 
 Configure the same command as a dedicated Cron Job on the hosting platform when using managed application services. Do not expose the database to a public runner merely to enable scheduling; run inside the private network or use a private connector.
 
@@ -201,21 +201,21 @@ Configure the same command as a dedicated Cron Job on the hosting platform when 
 
 External notification is disabled when the following variables are absent. Configure both in the scheduled job's secret store, not in the repository or application request environment:
 
-\`\`\`text
+```text
 FRAUDLENS_MONITORING_WEBHOOK_URL=https://risk-ops.example/fraudlens/monitoring
 FRAUDLENS_MONITORING_WEBHOOK_SECRET=<at-least-32-random-characters>
 FRAUDLENS_MONITORING_WEBHOOK_TIMEOUT_SECONDS=5
-\`\`\`
+```
 
-The URL must be HTTPS on the default port, without embedded credentials, query parameters or fragments. The sender verifies TLS, refuses redirects, and signs the exact request body with HMAC-SHA256 over \`timestamp + "." + raw_body\`. Headers are \`X-FraudLens-Timestamp\`, \`X-FraudLens-Signature: v1=<hex>\` and \`Idempotency-Key\`. Only aggregate monitoring metadata is sent; transaction records, customer identifiers and feature payloads are not included.
+The URL must be HTTPS on the default port, without embedded credentials, query parameters or fragments. The sender verifies TLS, refuses redirects, and signs the exact request body with HMAC-SHA256 over `timestamp + "." + raw_body`. Headers are `X-FraudLens-Timestamp`, `X-FraudLens-Signature: v1=<hex>` and `Idempotency-Key`. Only aggregate monitoring metadata is sent; transaction records, customer identifiers and feature payloads are not included.
 
 The receiver must:
 1. Reject timestamps outside its short freshness window (five minutes is recommended).
 2. Recompute the HMAC and compare it in constant time.
-3. Durably store the \`Idempotency-Key\` before applying the notification side effect.
+3. Durably store the `Idempotency-Key` before applying the notification side effect.
 4. Return 2xx only after durable acceptance. Repeated delivery with the same key must not repeat the side effect.
 
-Notifications use a tenant-scoped outbox. Delivery claims have leases; failures use bounded exponential backoff (starting at 30 seconds, capped at one hour), and the default maximum is eight attempts before \`DEAD\`. A later scheduled invocation dispatches due retries. The outbox retains delivery status and a bounded error code, not request secrets or remote response bodies. Delivery is at-least-once: the receiver's idempotency implementation is mandatory. Configure network egress controls so the scheduled process can reach only the approved notification receiver.
+Notifications use a tenant-scoped outbox. Delivery claims have leases; failures use bounded exponential backoff (starting at 30 seconds, capped at one hour), and the default maximum is eight attempts before `DEAD`. A later scheduled invocation dispatches due retries. The outbox retains delivery status and a bounded error code, not request secrets or remote response bodies. Delivery is at-least-once: the receiver's idempotency implementation is mandatory. Configure network egress controls so the scheduled process can reach only the approved notification receiver.
 
 The webhook adapter does not provision an external receiver, create an on-call rotation, or guarantee that a human responds. Those deployment and operational controls require explicit setup and verification. Alert thresholds remain initial heuristics and require model-risk validation before they are used as operational control limits.
 
