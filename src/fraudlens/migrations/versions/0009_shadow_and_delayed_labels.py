@@ -5,7 +5,6 @@ from __future__ import annotations
 from alembic import op
 from sqlalchemy import text
 
-
 revision = "0009_shadow_and_delayed_labels"
 down_revision = "0008_model_governance_registry"
 branch_labels = None
