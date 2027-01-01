@@ -71,7 +71,8 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Remove automatic Redis Stream/DLQ trimming so unacknowledged records are not discarded by MAXLEN policies.
 - [x] Bounded consumer-group pending-age sampling (messages idle for at least five minutes) and security-admin alert codes for outbox saturation, dead rows, broker failure, DLQ growth and stalled consumers.
 - [x] Guarded single-record replay from publisher and consumer DLQs, with envelope and persisted-outbox validation.
-- [ ] Broker failover, external alert routing/on-call integration and production retention automation.
+- [ ] Broker failover and production retention automation.
+- [ ] Provision the production monitoring schedule, webhook receiver and on-call routing; validate delivery, deduplication and response procedures.
 - [x] Documented operator-controlled single-record replay for publisher and consumer DLQs, including validation and duplicate-delivery caveats.
 - [ ] Circuit breakers for upstream dependencies and graceful degradation under broker/provider outages.
 - [ ] Online/offline feature store, trusted entity history and cold-start policies.
@@ -82,7 +83,9 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [ ] Tenant-specific model routing.
 - [x] Append-only adjudicated label revisions and delayed-label cohort evaluation.
 - [x] Read-only matured-label drift monitoring across eight non-overlapping UTC cohorts, with a three-cohort baseline, latest-label revisions, sample sufficiency checks, advisory AP/Brier/prevalence/coverage alerts, and tenant-scoped API/CLI access.
-- [ ] Schedule recurring monitoring per tenant and integrate alerts with an external notification/on-call service.
+- [x] Durable SHA-256 monitoring-run snapshots, deduplicated alert incidents, append-only lifecycle events, and four-eyes-independent operator acknowledgement/resolution records.
+- [x] Scheduled all-active-tenant monitoring runner and opt-in HMAC-signed HTTPS webhook outbox with lease claims, bounded retries and dead-letter state.
+- [ ] Configure and exercise the production cron service, external receiver, idempotency store and on-call response.
 - [ ] Broader feedback governance and governed retraining from adjudicated outcomes.
 - [ ] External immutable audit replication, production backup retention and disaster-recovery verification.
 - [ ] p50/p95/p99 latency, concurrency, sustained load and failure-recovery evidence.
