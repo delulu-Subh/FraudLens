@@ -120,7 +120,7 @@ def _decode_stream_event(message_id: str, fields: dict[str, Any]) -> dict[str, A
 def process_stream_event(
     session_factory,
     *,
-    consumer_name: str,
+    consumer_group: str,
     message_id: str,
     fields: dict[str, Any],
     handler: StreamEventHandler,
@@ -131,13 +131,13 @@ def process_stream_event(
     receipt. If the handler fails, no receipt is committed and the Redis message stays
     pending for retry.
     """
-    if not consumer_name or len(consumer_name) > 80:
-        raise ValueError("Consumer name must be 1-80 characters.")
+    if not consumer_group or len(consumer_group) > 80:
+        raise ValueError("Consumer group name must be 1-80 characters.")
     event = _decode_stream_event(message_id, fields)
     tenant_id = event["tenant_id"]
     receipt_query = select(ConsumedEventReceipt).where(
         ConsumedEventReceipt.tenant_id == tenant_id,
-        ConsumedEventReceipt.consumer_name == consumer_name,
+        ConsumedEventReceipt.consumer_group == consumer_group,
         ConsumedEventReceipt.event_id == event["event_id"],
     )
 
@@ -160,7 +160,7 @@ def process_stream_event(
             session.add(
                 ConsumedEventReceipt(
                     tenant_id=tenant_id,
-                    consumer_name=consumer_name,
+                    consumer_group=consumer_group,
                     event_id=event["event_id"],
                     event_type=event["event_type"],
                     payload_hash=event["payload_hash"],
@@ -259,7 +259,7 @@ def consume_once(
         try:
             disposition = process_stream_event(
                 session_factory,
-                consumer_name=consumer_name,
+                consumer_group=group_name,
                 message_id=message_id,
                 fields=fields,
                 handler=handler,
@@ -332,7 +332,7 @@ def _dead_letter(
     dead_letter_stream: str,
     source_stream: str,
     group_name: str,
-    consumer_name: str,
+    consumer_group: str,
     message_id: str,
     fields: dict[str, Any],
     error_type: str,
