@@ -3,7 +3,10 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from fraudlens.model_monitoring import evaluate_delayed_label_performance
 from fraudlens.model_registry import (
@@ -365,3 +368,40 @@ def test_realtime_persists_champion_and_shadow_scores_in_one_commit(tmp_path):
         assert shadow is not None
         assert shadow.prediction_status == "SCORED"
         assert shadow.model_score == 0.62
+
+
+def test_shadow_predictions_and_label_events_are_append_only(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    event_id, _case_id = _insert_realtime_case(
+        sessions,
+        ids=ids,
+        champion=champion,
+        challenger=challenger,
+        index=21,
+        label_code="CONFIRMED_FRAUD",
+        created_at=datetime.now(UTC) - timedelta(days=2),
+        shadow_score=0.91,
+    )
+
+    with sessions() as session:
+        prediction = session.scalar(
+            select(ModelShadowPrediction).where(
+                ModelShadowPrediction.transaction_event_id == event_id,
+                ModelShadowPrediction.model_version_id == challenger,
+            )
+        )
+        prediction.model_score = 0.01
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+    with sessions() as session:
+        label = session.scalar(
+            select(TransactionLabelEvent).where(
+                TransactionLabelEvent.transaction_event_id == event_id
+            )
+        )
+        label.label_code = "FALSE_POSITIVE"
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
