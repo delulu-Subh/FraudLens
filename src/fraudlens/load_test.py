@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ipaddress
 import json
 import math
 import os
@@ -22,6 +23,33 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode, urlparse
 from uuid import uuid4
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _validate_base_url(base_url: str):
+    parsed = urlparse(base_url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(
+            "Base URL must be an absolute HTTP(S) URL without credentials, query or fragment."
+        )
+    if parsed.scheme == "http" and not _is_loopback_host(parsed.hostname):
+        raise ValueError("HTTP load testing is permitted only for loopback hosts; use HTTPS otherwise.")
+    return parsed
 
 
 def load_payload_template(path: Path) -> dict[str, Any]:
@@ -255,6 +283,9 @@ def run_load_test(
 ) -> dict[str, Any]:
     if requests < 1 or concurrency < 1:
         raise ValueError("requests and concurrency must be positive integers.")
+    _validate_base_url(base_url)
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be positive.")
     if not token and token_provider is None:
         raise ValueError("A static producer access token or OAuth token provider is required.")
     endpoint = f"{base_url.rstrip('/')}/api/transactions"
@@ -339,16 +370,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
-    parsed = urlparse(args.base_url)
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise SystemExit("--base-url must be an absolute HTTP(S) URL without credentials, query or fragment.")
+    try:
+        _validate_base_url(args.base_url)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     if args.timeout <= 0:
         raise SystemExit("--timeout must be positive.")
     client_id = os.getenv("FRAUDLENS_PRODUCER_CLIENT_ID")
