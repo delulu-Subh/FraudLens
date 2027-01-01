@@ -8,14 +8,14 @@ import json
 import math
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
 
 import requests
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
@@ -246,9 +246,7 @@ class SignedIssuerRestFeatureProvider:
         self.request_get = request_get or requests.get
 
     @classmethod
-    def from_env(cls) -> "SignedIssuerRestFeatureProvider":
-        import json
-
+    def from_env(cls) -> SignedIssuerRestFeatureProvider:
         mapping_raw = os.getenv("FRAUDLENS_ISSUER_FEATURE_MAP_JSON", "")
         try:
             feature_map = json.loads(mapping_raw)
