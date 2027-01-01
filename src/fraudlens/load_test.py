@@ -15,9 +15,9 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
 from typing import Any
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from urllib.parse import urlparse
 from uuid import uuid4
 
