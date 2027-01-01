@@ -10,7 +10,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from alembic import op
-from sqlalchemy import inspect, text
+from sqlalchemy import MetaData, UniqueConstraint, inspect, text
 
 revision = "0001_fraudlens_bootstrap"
 down_revision = None
@@ -227,7 +227,24 @@ def upgrade() -> None:
     # existing tables. Explicit additive changes/backfills follow below.
     from fraudlens.storage import Base
 
-    Base.metadata.create_all(bind=connection, checkfirst=True)
+    # Freeze the baseline schema at revision 0001. Later model additions belong
+    # to their own numbered revisions and must not appear ahead of alembic_version.
+    baseline_metadata = MetaData()
+    for source_table in Base.metadata.sorted_tables:
+        if source_table.name == "outbox_events":
+            continue
+        table = source_table.to_metadata(baseline_metadata)
+        if table.name == "users":
+            oidc_columns = {"oidc_issuer", "oidc_subject"}
+            for constraint in tuple(table.constraints):
+                if isinstance(constraint, UniqueConstraint) and {
+                    column.name for column in constraint.columns
+                } & oidc_columns:
+                    table.constraints.remove(constraint)
+            for column_name in oidc_columns:
+                if column_name in table.c:
+                    table._columns.remove(table.c[column_name])
+    baseline_metadata.create_all(bind=connection, checkfirst=True)
     _add_legacy_columns(connection)
     _backfill_tenant_and_event_contract(connection)
     _seal_existing_audit_events(connection)
