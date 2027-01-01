@@ -363,16 +363,18 @@ fraudlens/
 ├── reports/                   # generated scoring and drift reports (ignored by Git)
 ├── src/fraudlens/
 │   ├── data/                  # input schema, loading, splitting
-│   ├── models/                # model factory and training
-│   ├── web/                   # Flask dashboard, REST API, SSE stream
-│   ├── cli.py                 # demo-data / train / score / drift / serve / simulate
+│   ├── models/                # model factory, training and walk-forward backtesting
+│   ├── web/                   # Flask dashboard, REST API and local SSE / production polling
+│   ├── cli.py                 # demo-data / train / backtest / score / drift / serve / simulate / workers
 │   ├── realtime.py            # event validation and single-transaction scoring
 │   ├── simulator.py           # synthetic event producer
 │   ├── drift.py               # PSI
 │   ├── explain.py             # optional SHAP integration
-│   ├── metrics.py             # PR metrics and cost threshold selection
+│   ├── metrics.py             # rare-event metrics, bootstrap intervals and cost thresholds
+│   ├── outbox.py               # tenant-scoped transactional outbox publisher
+│   ├── stream_consumer.py      # Redis consumer groups, idempotency and DLQ handling
 │   ├── scoring.py             # batch risk scoring and ranking
-│   └── storage.py             # transaction event, case and audit persistence
+│   └── storage.py             # tenant, event, case, audit and queue persistence
 └── tests/
 ```
 
