@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from sqlalchemy.engine import make_url
@@ -24,6 +25,10 @@ class Settings:
     secret_key: str | None = None
     producer_token: str | None = None
     feature_provider: str | None = None
+    oidc_issuer: str | None = None
+    oidc_client_id: str | None = None
+    oidc_client_secret: str | None = None
+    oidc_redirect_uri: str | None = None
     environment: str = "development"
     rate_limit_storage_uri: str = "memory://"
     model_public_key_file: Path | None = None
@@ -51,6 +56,10 @@ class Settings:
             secret_key=os.getenv("FRAUDLENS_SECRET_KEY"),
             producer_token=os.getenv("FRAUDLENS_PRODUCER_TOKEN"),
             feature_provider=os.getenv("FRAUDLENS_FEATURE_PROVIDER"),
+            oidc_issuer=os.getenv("FRAUDLENS_OIDC_ISSUER"),
+            oidc_client_id=os.getenv("FRAUDLENS_OIDC_CLIENT_ID"),
+            oidc_client_secret=os.getenv("FRAUDLENS_OIDC_CLIENT_SECRET"),
+            oidc_redirect_uri=os.getenv("FRAUDLENS_OIDC_REDIRECT_URI"),
             environment=os.getenv("FRAUDLENS_ENV", "development").strip().lower(),
             rate_limit_storage_uri=os.getenv("FRAUDLENS_RATE_LIMIT_STORAGE_URI", "memory://"),
             model_public_key_file=Path(public_key) if public_key else None,
@@ -64,6 +73,18 @@ class Settings:
             return
         if not self.secret_key or len(self.secret_key) < 32:
             raise RuntimeError("FRAUDLENS_SECRET_KEY must contain at least 32 characters in production.")
+        if not all((self.oidc_issuer, self.oidc_client_id, self.oidc_client_secret, self.oidc_redirect_uri)):
+            raise RuntimeError(
+                "Production investigator authentication requires FRAUDLENS_OIDC_ISSUER, "
+                "FRAUDLENS_OIDC_CLIENT_ID, FRAUDLENS_OIDC_CLIENT_SECRET and "
+                "FRAUDLENS_OIDC_REDIRECT_URI."
+            )
+        issuer_url = urlsplit(self.oidc_issuer or "")
+        redirect_url = urlsplit(self.oidc_redirect_uri or "")
+        if issuer_url.scheme != "https" or not issuer_url.netloc:
+            raise RuntimeError("FRAUDLENS_OIDC_ISSUER must be an HTTPS issuer URL.")
+        if redirect_url.scheme != "https" or not redirect_url.netloc:
+            raise RuntimeError("FRAUDLENS_OIDC_REDIRECT_URI must be an absolute HTTPS URL.")
         if not self.database_url.startswith(("postgresql://", "postgresql+")):
             raise RuntimeError("Production requires PostgreSQL; SQLite is restricted to local development and tests.")
         if "sslmode=verify-full" not in self.database_url:
