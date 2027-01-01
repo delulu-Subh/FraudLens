@@ -57,13 +57,24 @@ def _outbox_event(session_factory):
         row.status = "dead"
         row.last_error = "ConnectionError"
         session.commit()
-        return row.id, row.tenant_id, row.event_type, row.payload, event.id
+        stored_created_at = row.created_at
+        if stored_created_at.tzinfo is None:
+            stored_created_at = stored_created_at.replace(tzinfo=UTC)
+        else:
+            stored_created_at = stored_created_at.astimezone(UTC)
+        return (
+            row.id,
+            row.tenant_id,
+            row.event_type,
+            row.payload,
+            event.id,
+            stored_created_at.isoformat(),
+        )
 
 
 def test_publisher_dlq_replay_requeues_event_and_marks_outbox_published():
     sessions = init_database("sqlite:///:memory:")
-    outbox_id, tenant_id, event_type, payload, _event_id = _outbox_event(sessions)
-    created_at = datetime.now(UTC).isoformat()
+    outbox_id, tenant_id, event_type, payload, _event_id, created_at = _outbox_event(sessions)
     dead_message_id = "1800000000000-0"
     dead_fields = {
         "event_id": outbox_id,
@@ -160,7 +171,7 @@ def test_replay_rejects_invalid_or_missing_dlq_payload_without_publishing():
                                 "tenant_id": "1",
                                 "event_type": "transaction.scored",
                                 "payload": "{}",
-                                "created_at": datetime.now(UTC).isoformat(),
+                                "created_at": created_at,
                             }
                         ),
                     },
@@ -178,9 +189,39 @@ def test_replay_rejects_invalid_or_missing_dlq_payload_without_publishing():
     assert redis.published == []
 
 
+def test_publisher_dlq_replay_rejects_tampered_created_at():
+    sessions = init_database("sqlite:///:memory:")
+    outbox_id, tenant_id, event_type, payload, _event_id, _created_at = _outbox_event(sessions)
+    dead_message_id = "1800000000004-0"
+    redis = FakeRedisReplay(
+        {
+            PUBLISHER_DLQ: [
+                (
+                    dead_message_id,
+                    {
+                        "event_id": outbox_id,
+                        "tenant_id": str(tenant_id),
+                        "event_type": event_type,
+                        "payload": json.dumps(payload, sort_keys=True, separators=(",", ":")),
+                        "created_at": datetime.now(UTC).isoformat(),
+                    },
+                )
+            ]
+        }
+    )
+    with pytest.raises(DeadLetterReplayError, match="payload or timestamp"):
+        replay_dead_letter(
+            sessions,
+            redis,
+            source_stream=PUBLISHER_DLQ,
+            message_id=dead_message_id,
+        )
+    assert redis.published == []
+
+
 def test_publisher_replay_requires_matching_dead_outbox_row():
     sessions = init_database("sqlite:///:memory:")
-    outbox_id, tenant_id, event_type, payload, _event_id = _outbox_event(sessions)
+    outbox_id, tenant_id, event_type, payload, _event_id, created_at = _outbox_event(sessions)
     with sessions() as session:
         row = session.get(OutboxEvent, outbox_id)
         row.status = "published"
