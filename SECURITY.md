@@ -22,6 +22,10 @@ FraudLens is a prototype/research platform. It is not approved for production pa
 - Transaction scoring now writes a tenant-scoped transactional outbox record atomically with the event/case. A separate publisher worker uses bounded leases, retry backoff and a publisher dead-letter stream. A separate Redis Streams consumer-group worker reclaims stale pending entries, runs a configured handler in the same SQL transaction as a tenant-scoped receipt keyed by logical consumer group + stable outbox UUID, ACKs only after commit and dead-letters poison or repeatedly failing entries. The Redis stream-entry ID remains separate for ACK/reclaim. Delivery is at-least-once, not exactly-once; any external handler side effect must use the stable event ID as its own idempotency key. Replay/backpressure, production broker failover, a concrete domain handler and operational alerting remain deployment responsibilities. Browser SSE still polls the database.
 - No independent penetration test, live issuer-data validation, performance test, regulatory assessment, SBOM promotion gate or container image scan has been completed.
 
+## Threat model and deployment gates
+
+See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the trust boundaries, STRIDE-style threat scenarios, implemented controls, residual risks and pre-production security checklist. The threat model is engineering documentation, not an independent penetration-test report.
+
 ## Safe-use rules
 
 Do not submit PAN, CVV/CVC, PIN, magnetic-stripe data, authentication secrets or unnecessary personal information. The field-name denylist is not a substitute for data classification or DLP. Use anonymized and appropriately licensed data only. Do not expose the application to public payment traffic until the remaining controls and independent testing are complete.
