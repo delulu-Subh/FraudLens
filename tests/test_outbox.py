@@ -17,11 +17,13 @@ class FakeRedisStreams:
     def __init__(self, fail_stream: str | None = None):
         self.fail_stream = fail_stream
         self.records: list[tuple[str, dict]] = []
+        self.options: list[dict] = []
 
     def xadd(self, stream: str, fields: dict, **kwargs):
         if stream == self.fail_stream:
             raise ConnectionError("synthetic broker failure")
         self.records.append((stream, fields))
+        self.options.append(kwargs)
         return f"{len(self.records)}-0"
 
 
@@ -83,6 +85,7 @@ def test_dispatch_publishes_and_marks_outbox_event_as_published():
     assert fields["event_type"] == "transaction.scored"
     assert fields["tenant_id"] == "1"
     assert fields["payload"]
+    assert broker.options == [{}], "Durable streams must not trim unconsumed messages."
     with sessions() as session:
         row = session.scalar(select(OutboxEvent))
         assert row.status == "published"
@@ -121,6 +124,7 @@ def test_failed_publish_is_retried_then_sent_to_dead_letter_stream():
     )
     assert second["dead_lettered"] == 1
     assert any(stream == "fraudlens:events:dead" for stream, _ in broker.records)
+    assert broker.options == [{}, {}], "Dead-letter records must use operator-controlled retention."
     with sessions() as session:
         row = session.scalar(select(OutboxEvent))
         assert row.status == "dead"
