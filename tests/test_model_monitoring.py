@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from fraudlens.model_monitoring import (
     evaluate_delayed_label_performance,
     evaluate_matured_label_drift,
+    get_matured_label_monitoring_run,
     list_matured_label_monitoring_alert_events,
     list_matured_label_monitoring_alerts,
     persist_matured_label_drift_run,
@@ -721,6 +722,20 @@ def test_monitoring_runs_incidents_and_operator_lifecycle_are_durable(tmp_path):
 
     assert first["run_id"] != second["run_id"]
     assert first["report_sha256"] != second["report_sha256"]
+    stored_run = get_matured_label_monitoring_run(
+        sessions,
+        tenant_id=ids["tenant"],
+        run_id=first["run_id"],
+    )
+    assert stored_run["integrity_valid"] is True
+    assert stored_run["calculated_sha256"] == first["report_sha256"]
+    assert stored_run["report"]["status"] == "ALERTS_PRESENT"
+    with pytest.raises(ValueError, match="not found"):
+        get_matured_label_monitoring_run(
+            sessions,
+            tenant_id=ids["tenant"] + 999,
+            run_id=first["run_id"],
+        )
     assert first["alert_ids"] == second["alert_ids"]
     assert first["notifications_queued"] == second["notifications_queued"] == 1
 
