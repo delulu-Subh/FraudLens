@@ -72,7 +72,10 @@ fraudlens train `
   --target-column Class `
   --output artifacts/model_bundle.joblib `
   --false-positive-cost 5 `
-  --false-negative-cost 500
+  --false-negative-cost 500 `
+  --feature-schema-version legacy-pca-v1 `
+  --random-seed 42 `
+  --bootstrap-replicates 200
 ```
 
 Optional review-capacity constraint (maximum number of alerts allowed in the validation partition):
