@@ -142,27 +142,83 @@ The issuer contract is application-defined. A bank/processor must explicitly imp
 - GET /api/realtime/events?after=0&limit=50 — signed-in user's tenant event feed.
 - GET /api/stream — signed-in user's tenant SSE stream in development/testing; production returns `503 STREAM_TRANSPORT_DISABLED` and the dashboard polls the tenant event feed every five seconds.
 - GET /api/models/monitoring/delayed-label-drift — platform-model-governance-only, tenant-scoped matured-label monitoring over complete, non-overlapping UTC cohorts; accepts bounded cohort_count, cohort_days and maturation_hours query parameters.
+- GET /api/models/monitoring/runs?limit=20 — recent tenant-scoped immutable monitoring snapshots and report digests.
+- GET /api/models/monitoring/alerts?status=OPEN&limit=100 — tenant-scoped active or historical incidents.
+- GET /api/models/monitoring/alerts/{id}/events — append-only lifecycle history for one tenant alert.
+- POST /api/models/monitoring/alerts/{id}/acknowledge — platform model-governance operator acknowledgement with a 20–500 character rationale.
+- POST /api/models/monitoring/alerts/{id}/resolve — resolve an acknowledged incident with a 20–500 character rationale.
 - GET /api/ops/summary — security-admin-only tenant outbox health plus shared-broker health. It reports pending/processing/dead outbox rows, oldest unpublished age, backlog limit, tenant consumer-receipt count, Redis stream/DLQ lengths, consumer-group pending counts, and a bounded sample of messages pending for at least five minutes. The `alerts` array can include `OUTBOX_BACKPRESSURE`, `OUTBOX_DEAD_LETTERS_PRESENT`, `BROKER_UNAVAILABLE`, `PUBLISHER_DLQ_NOT_EMPTY`, `CONSUMER_DLQ_NOT_EMPTY`, `CONSUMER_PENDING_AGE_UNAVAILABLE`, and `CONSUMER_MESSAGES_STALLED`. Pending-age sampling is capped at 100 entries per consumer group. Broker metrics are explicitly global to the shared Redis instance; they are not tenant-attributed.
 
 
 ## Matured-label monitoring
 
-Review the current champion's delayed-label trend with the platform model-governance API:
+The read-only evaluation endpoint calculates the current champion's performance over complete, non-overlapping UTC cohorts:
 
 \`\`\`text
 GET /api/models/monitoring/delayed-label-drift
 GET /api/models/monitoring/delayed-label-drift?cohort_count=8&cohort_days=7&maturation_hours=24
 \`\`\`
 
-The report uses eight complete, non-overlapping seven-day UTC cohorts by default. The newest cohort must be fully beyond the 24-hour maturation period and is compared with the previous three cohorts. It uses the latest adjudication revision and requires at least 100 scored labelled events, 10 positives and 10 negatives per cohort. It emits advisory AP-degradation, calibrated Brier-degradation, prevalence-shift, label-coverage and score-coverage signals. The report returns insufficient-evidence status when the baseline or newest cohort is too small; it suppresses metric comparisons when the 20,000-event safety cap is reached.
+The default report compares the latest fully matured seven-day cohort with the preceding three cohorts. It uses the latest append-only adjudication revision and requires at least 100 scored labelled events, 10 positives and 10 negatives per cohort. Alerts are advisory heuristics, not validated production control limits.
 
-A trusted scheduled job can write an aggregate JSON report:
+### Durable runs and incident workflow
 
-\`\`\`powershell
-fraudlens monitor-label-drift --tenant-id 1 --cohort-count 8 --cohort-days 7 --maturation-hours 24 --output reports/matured_label_drift.json
+Scheduled runs are persisted as immutable tenant-scoped report snapshots with a SHA-256 digest. Matching signals for the same tenant, environment, champion version and alert code update one active incident's last-seen time and occurrence count rather than opening a new incident every day. Each opening, recurrence, acknowledgement and resolution creates an append-only lifecycle event. Resolving an incident closes that incident; a later recurrence opens a new incident ID.
+
+Platform ML engineers and platform security administrators can inspect history:
+
+\`\`\`text
+GET /api/models/monitoring/runs?limit=20
+GET /api/models/monitoring/alerts?status=OPEN&limit=100
+GET /api/models/monitoring/alerts/{alert_id}/events
 \`\`\`
 
-Run this command only from a trusted operator environment using the restricted application database identity. Supply a fixed tenant ID from deployment configuration; do not accept it from an untrusted caller. Schedule recurring execution and route alert codes through the deployment's monitoring/on-call system. FraudLens does not currently send external notifications. The report is advisory: it cannot change cases, labels, thresholds, model assignments or deployments. Alert thresholds are initial heuristics and require model-risk validation before operational use.
+The lifecycle is \`OPEN\` -> \`ACKNOWLEDGED\` -> \`RESOLVED\`. Acknowledgement and resolution require separate operator actions and a 20–500 character rationale. Repeated signals do not erase an acknowledgement. The database requires a matching immutable operator event for each status transition. This workflow is not a fraud decision and does not change scoring thresholds or model deployments.
+
+### Scheduled runner
+
+Run from a dedicated scheduled process using the restricted application database identity. Run all active tenants in one invocation:
+
+\`\`\`powershell
+fraudlens monitor-label-drift --all-active-tenants --cohort-count 8 --cohort-days 7 --maturation-hours 24 --output reports/matured_label_drift.json
+\`\`\`
+
+For a controlled subset, repeat \`--tenant-id\`:
+
+\`\`\`powershell
+fraudlens monitor-label-drift --tenant-id 12 --tenant-id 18 --output reports/matured_label_drift.json
+\`\`\`
+
+The all-tenant command writes one JSON file per tenant using a \`.tenant-{id}\` suffix. Reports are stored in the database before webhook delivery is attempted. The scheduler should prevent overlapping invocations and should alert on non-zero exits or a missing run record. A daily schedule is a reasonable initial operating cadence; tune it to label maturity and the deployment's monitoring policy. Example Linux cron entry (the process environment must already contain the secret values):
+
+\`\`\`cron
+15 2 * * * cd /opt/fraudlens && /opt/fraudlens/.venv/bin/fraudlens monitor-label-drift --all-active-tenants --output /var/lib/fraudlens/reports/matured_label_drift.json >> /var/log/fraudlens-monitoring.log 2>&1
+\`\`\`
+
+Configure the same command as a dedicated Cron Job on the hosting platform when using managed application services. Do not expose the database to a public runner merely to enable scheduling; run inside the private network or use a private connector.
+
+### Optional signed webhook delivery
+
+External notification is disabled when the following variables are absent. Configure both in the scheduled job's secret store, not in the repository or application request environment:
+
+\`\`\`text
+FRAUDLENS_MONITORING_WEBHOOK_URL=https://risk-ops.example/fraudlens/monitoring
+FRAUDLENS_MONITORING_WEBHOOK_SECRET=<at-least-32-random-characters>
+FRAUDLENS_MONITORING_WEBHOOK_TIMEOUT_SECONDS=5
+\`\`\`
+
+The URL must be HTTPS on the default port, without embedded credentials, query parameters or fragments. The sender verifies TLS, refuses redirects, and signs the exact request body with HMAC-SHA256 over \`timestamp + "." + raw_body\`. Headers are \`X-FraudLens-Timestamp\`, \`X-FraudLens-Signature: v1=<hex>\` and \`Idempotency-Key\`. Only aggregate monitoring metadata is sent; transaction records, customer identifiers and feature payloads are not included.
+
+The receiver must:
+1. Reject timestamps outside its short freshness window (five minutes is recommended).
+2. Recompute the HMAC and compare it in constant time.
+3. Durably store the \`Idempotency-Key\` before applying the notification side effect.
+4. Return 2xx only after durable acceptance. Repeated delivery with the same key must not repeat the side effect.
+
+Notifications use a tenant-scoped outbox. Delivery claims have leases; failures use bounded exponential backoff (starting at 30 seconds, capped at one hour), and the default maximum is eight attempts before \`DEAD\`. A later scheduled invocation dispatches due retries. The outbox retains delivery status and a bounded error code, not request secrets or remote response bodies. Delivery is at-least-once: the receiver's idempotency implementation is mandatory. Configure network egress controls so the scheduled process can reach only the approved notification receiver.
+
+The webhook adapter does not provision an external receiver, create an on-call rotation, or guarantee that a human responds. Those deployment and operational controls require explicit setup and verification. Alert thresholds remain initial heuristics and require model-risk validation before they are used as operational control limits.
+
 
 Each producer has an independent OAuth client credential. The public ID and one-time client secret are stored/issued separately; only the SHA-256 secret digest is persisted. The request cannot choose its tenant. Transaction references are namespaced by tenant and producer. A repeated event ID from the same producer returns HTTP 409; the same external ID from another producer is a separate event. Producer rate limits use the authenticated producer ID.
 
