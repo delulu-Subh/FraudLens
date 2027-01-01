@@ -36,7 +36,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0007_outbox_backpressure_index"
+CURRENT_SCHEMA_REVISION = "0007_outbox_tenant_status_index"
 
 
 class Base(DeclarativeBase):
