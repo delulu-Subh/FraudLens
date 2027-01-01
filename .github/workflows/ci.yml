@@ -1,0 +1,115 @@
+name: CI and security gates
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-scan:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install project
+        run: python -m pip install --upgrade pip "setuptools>=84.1.0" && pip install -e ".[dev,web]"
+      - name: Run tests
+        run: pytest
+      - name: Lint
+        run: ruff check src tests scripts
+      - name: Static security analysis
+        run: bandit -q -r src
+      - name: Dependency vulnerability audit
+        run: pip-audit --skip-editable
+
+  postgres-migrations-rls-backup:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install project and PostgreSQL 16 client
+        run: |
+          python -m pip install --upgrade pip "setuptools>=84.1.0"
+          pip install -e ".[dev,web]"
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/pg_dump --version
+          /usr/lib/postgresql/16/bin/pg_restore --version
+      - name: Create distinct migration and runtime identities
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE fraudlens_migrator LOGIN PASSWORD 'migrator_test' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE fraudlens_app LOGIN PASSWORD 'runtime_test' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE fraudlens_test OWNER fraudlens_migrator"
+      - name: Apply Alembic migrations as the migration role
+        env:
+          FRAUDLENS_ENV: testing
+          FRAUDLENS_DATABASE_URL: postgresql+psycopg://fraudlens_app:runtime_test@127.0.0.1:5432/fraudlens_test
+          FRAUDLENS_MIGRATION_DATABASE_URL: postgresql+psycopg://fraudlens_migrator:migrator_test@127.0.0.1:5432/fraudlens_test
+        run: fraudlens db-upgrade
+      - name: Grant runtime DML without schema ownership
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d fraudlens_test -v ON_ERROR_STOP=1 <<'SQL'
+          GRANT CONNECT ON DATABASE fraudlens_test TO fraudlens_app;
+          GRANT USAGE ON SCHEMA public TO fraudlens_app;
+          GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO fraudlens_app;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO fraudlens_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE fraudlens_migrator IN SCHEMA public
+            GRANT SELECT, INSERT, UPDATE ON TABLES TO fraudlens_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE fraudlens_migrator IN SCHEMA public
+            GRANT USAGE, SELECT ON SEQUENCES TO fraudlens_app;
+          SQL
+      - name: Verify restricted-role PostgreSQL RLS and schema privileges
+        env:
+          FRAUDLENS_TEST_POSTGRES_URL: postgresql+psycopg://fraudlens_app:runtime_test@127.0.0.1:5432/fraudlens_test
+        run: pytest -q tests/test_postgres_tenant_rls.py
+      - name: Back up and restore the migrated database
+        env:
+          PGPASSWORD: postgres
+        run: |
+          pg_dump -Fc -h 127.0.0.1 -U postgres -d fraudlens_test -f "$RUNNER_TEMP/fraudlens.dump"
+          createdb -h 127.0.0.1 -U postgres -O postgres fraudlens_restore_test
+          pg_restore --no-owner -h 127.0.0.1 -U postgres -d fraudlens_restore_test "$RUNNER_TEMP/fraudlens.dump"
+      - name: Verify tenant isolation after restore
+        env:
+          FRAUDLENS_TEST_POSTGRES_URL: postgresql+psycopg://fraudlens_app:runtime_test@127.0.0.1:5432/fraudlens_restore_test
+        run: pytest -q tests/test_postgres_tenant_rls.py
+      - name: Lint
+        run: ruff check src tests scripts

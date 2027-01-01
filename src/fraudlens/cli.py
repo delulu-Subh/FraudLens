@@ -1,0 +1,436 @@
+"""Command-line interface for FraudLens."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from getpass import getpass
+from pathlib import Path
+
+import pandas as pd
+
+from fraudlens.config import Settings, ensure_project_dirs
+from fraudlens.data.loader import read_transactions
+from fraudlens.demo_data import write_demo_transactions
+from fraudlens.drift import compare_drift
+from fraudlens.models.backtest import run_walk_forward_backtest
+from fraudlens.models.train import train_and_evaluate
+from fraudlens.scoring import load_bundle, score_dataframe
+from fraudlens.simulator import run_simulator
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="fraudlens", description="Fraud scoring and investigation platform")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    demo = sub.add_parser("demo-data", help="Generate synthetic smoke-test data")
+    demo.add_argument("--output", default="data/raw/demo_transactions.csv")
+    demo.add_argument("--rows", type=int, default=12000)
+    demo.add_argument("--fraud-rate", type=float, default=0.015)
+
+    train = sub.add_parser("train", help="Train supervised and anomaly-detection baselines")
+    train.add_argument("--data", required=True)
+    train.add_argument("--target-column", default=None)
+    train.add_argument("--exclude-columns", default="", help="Comma-separated leakage/ID columns to exclude")
+    train.add_argument("--output", default="artifacts/model_bundle.joblib")
+    train.add_argument("--false-positive-cost", type=float, default=5.0)
+    train.add_argument("--false-negative-cost", type=float, default=500.0)
+    train.add_argument("--review-capacity", type=int, default=None)
+    train.add_argument("--skip-autoencoder", action="store_true")
+    train.add_argument("--feature-schema-version", default="legacy-pca-v1")
+    train.add_argument("--random-seed", type=int, default=42, help="Seed for splitting and model training")
+    train.add_argument("--bootstrap-replicates", type=int, default=200, help="Test-set bootstrap replicates; use 0 to disable")
+
+    backtest = sub.add_parser("backtest", help="Run expanding-window chronological backtesting")
+    backtest.add_argument("--data", required=True)
+    backtest.add_argument("--target-column", default=None)
+    backtest.add_argument("--exclude-columns", default="", help="Comma-separated leakage/ID columns to exclude")
+    backtest.add_argument("--time-column", default="Time")
+    backtest.add_argument("--folds", type=int, default=3)
+    backtest.add_argument("--min-train-fraction", type=float, default=0.50)
+    backtest.add_argument("--models", default="logistic_regression,random_forest", help="Comma-separated model names")
+    backtest.add_argument("--include-isolation-forest", action="store_true")
+    backtest.add_argument("--false-positive-cost", type=float, default=5.0)
+    backtest.add_argument("--false-negative-cost", type=float, default=500.0)
+    backtest.add_argument("--review-capacity", type=int, default=None)
+    backtest.add_argument("--random-seed", type=int, default=42)
+    backtest.add_argument("--output", default="reports/walk_forward_backtest.json")
+
+    score = sub.add_parser("score", help="Score a CSV and rank transactions for investigation")
+    score.add_argument("--data", required=True)
+    score.add_argument("--bundle", default="artifacts/model_bundle.joblib")
+    score.add_argument("--model", default=None)
+    score.add_argument("--output", default="reports/scored_transactions.csv")
+
+    drift = sub.add_parser("drift", help="Compare current feature distributions with a reference CSV")
+    drift.add_argument("--reference", required=True)
+    drift.add_argument("--current", required=True)
+    drift.add_argument("--bundle", default="artifacts/model_bundle.joblib")
+    drift.add_argument("--output", default="reports/drift_report.csv")
+
+    plot = sub.add_parser("plot", help="Create PR-curve and champion confusion-matrix plots")
+    plot.add_argument("--bundle", default="artifacts/model_bundle.joblib")
+    plot.add_argument("--output-dir", default="reports")
+
+    serve = sub.add_parser("serve", help="Start the local development server")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=5000)
+    serve.add_argument("--debug", action="store_true")
+
+    simulate = sub.add_parser("simulate", help="Send synthetic events to the authenticated scoring API")
+    simulate.add_argument("--bundle", default="artifacts/model_bundle.joblib")
+    simulate.add_argument("--api-url", default="http://127.0.0.1:5000")
+    simulate.add_argument("--count", type=int, default=100)
+    simulate.add_argument("--interval", type=float, default=1.0)
+    simulate.add_argument("--anomaly-rate", type=float, default=0.05)
+    simulate.add_argument("--seed", type=int, default=42)
+
+    user = sub.add_parser("create-user", help="Create a local investigator account")
+    user.add_argument("--username", required=True)
+    user.add_argument("--role", required=True, choices=[
+        "fraud_analyst", "senior_investigator", "ml_engineer", "security_admin", "auditor"
+    ])
+    user.add_argument("--tenant", default="default")
+
+    tenant = sub.add_parser("create-tenant", help="Create a workspace/tenant")
+    tenant.add_argument("--slug", required=True)
+    tenant.add_argument("--name", required=True)
+
+    oidc = sub.add_parser("link-oidc-user", help="Link an existing investigator to an OIDC issuer/subject")
+    oidc.add_argument("--username", required=True)
+    oidc.add_argument("--issuer", required=True)
+    oidc.add_argument("--subject", required=True)
+
+    producer = sub.add_parser("create-producer", help="Issue a one-time producer credential")
+    producer.add_argument("--tenant", required=True)
+    producer.add_argument("--name", required=True)
+
+    revoke = sub.add_parser("revoke-producer", help="Revoke a producer credential immediately")
+    revoke.add_argument("--public-id", required=True)
+
+    worker = sub.add_parser("outbox-worker", help="Publish transactional outbox events to Redis Streams")
+    worker.add_argument("--once", action="store_true", help="Process one pass and exit")
+    worker.add_argument("--poll-interval", type=float, default=1.0)
+    worker.add_argument("--batch-size", type=int, default=100)
+    worker.add_argument("--max-attempts", type=int, default=8)
+
+    replay = sub.add_parser("replay-dlq", help="Replay one validated publisher or consumer dead-letter event")
+    replay.add_argument(
+        "--source-stream",
+        required=True,
+        choices=["fraudlens:events:dead", "fraudlens:events:consumer-dead"],
+    )
+    replay.add_argument("--message-id", required=True, help="Redis Stream ID of the DLQ entry")
+
+    consumer = sub.add_parser("outbox-consumer", help="Consume Redis Stream events with an idempotent handler")
+    consumer.add_argument("--group", default="fraudlens-workers")
+    consumer.add_argument("--consumer-name", default=None, help="Unique process identity; generated if omitted")
+    consumer.add_argument("--stream", default="fraudlens:events")
+    consumer.add_argument("--once", action="store_true", help="Process one batch and exit")
+    consumer.add_argument("--batch-size", type=int, default=100)
+    consumer.add_argument("--block-ms", type=int, default=1000)
+    consumer.add_argument("--claim-idle-ms", type=int, default=60000)
+    consumer.add_argument("--max-delivery-attempts", type=int, default=8)
+
+    database = sub.add_parser("db-upgrade", help="Apply versioned database migrations")
+    database.add_argument("--revision", default="head", help="Alembic revision target (default: head)")
+
+    sign = sub.add_parser("sign-model", help="Sign a trained model bundle with an offline Ed25519 key")
+    sign.add_argument("--bundle", required=True)
+    sign.add_argument("--private-key", required=True, help="Path to an Ed25519 PEM private key")
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    settings = Settings.from_env()
+    ensure_project_dirs(settings)
+
+    if args.command == "db-upgrade":
+        if settings.migration_database_url:
+            target_database_url = settings.validate_migration_target()
+        elif settings.environment == "production":
+            raise SystemExit("FRAUDLENS_MIGRATION_DATABASE_URL is required in production.")
+        else:
+            target_database_url = settings.database_url
+        from alembic import command
+        from alembic.config import Config as AlembicConfig
+
+        alembic_config = AlembicConfig()
+        alembic_config.set_main_option(
+            "script_location",
+            str(Path(__file__).resolve().parent / "migrations"),
+        )
+        # ConfigParser treats '%' as interpolation syntax; preserve URL-escaped credentials.
+        alembic_config.set_main_option("sqlalchemy.url", target_database_url.replace("%", "%%"))
+        command.upgrade(alembic_config, args.revision)
+        print(f"Database migration completed: {args.revision}")
+        return
+
+    if args.command == "replay-dlq":
+        if settings.environment == "production":
+            settings.validate_production()
+        if not settings.broker_url:
+            raise SystemExit("Set FRAUDLENS_BROKER_URL to a Redis Streams endpoint.")
+        try:
+            from redis import Redis
+        except ImportError as exc:
+            raise SystemExit("Install Redis support with pip install -e '.[web]'.") from exc
+        from fraudlens.storage import init_database
+        from fraudlens.stream_replay import replay_dead_letter
+
+        broker = Redis.from_url(settings.broker_url, decode_responses=True)
+        try:
+            broker.ping()
+            result = replay_dead_letter(
+                init_database(settings.database_url),
+                broker,
+                source_stream=args.source_stream,
+                message_id=args.message_id,
+            )
+            print(json.dumps(result, sort_keys=True))
+        finally:
+            broker.close()
+        return
+
+    if args.command == "outbox-consumer":
+        if settings.environment == "production":
+            settings.validate_production()
+            if not settings.event_handler:
+                raise SystemExit(
+                    "Production consumers require FRAUDLENS_EVENT_HANDLER=module:factory."
+                )
+        if not settings.broker_url:
+            raise SystemExit("Set FRAUDLENS_BROKER_URL to a Redis Streams endpoint.")
+        if args.batch_size < 1 or args.batch_size > 1000:
+            raise SystemExit("Consumer batch size must be between 1 and 1000.")
+        if not 0 <= args.block_ms <= 30000 or args.claim_idle_ms < 1000:
+            raise SystemExit("Consumer block/claim time settings are outside supported bounds.")
+        if args.max_delivery_attempts < 1:
+            raise SystemExit("Consumer max delivery attempts must be positive.")
+        try:
+            from redis import Redis
+        except ImportError as exc:
+            raise SystemExit("Install Redis support with pip install -e '.[web]'.") from exc
+        from uuid import uuid4
+
+        from fraudlens.storage import init_database
+        from fraudlens.stream_consumer import (
+            ConsoleEventHandler,
+            load_event_handler,
+            run_consumer,
+        )
+
+        handler = (
+            load_event_handler(settings.event_handler)
+            if settings.event_handler
+            else ConsoleEventHandler()
+        )
+        consumer_name = args.consumer_name or f"consumer-{uuid4().hex[:12]}"
+        broker = Redis.from_url(settings.broker_url, decode_responses=True)
+        try:
+            broker.ping()
+            run_consumer(
+                init_database(settings.database_url),
+                broker,
+                handler,
+                consumer_name=consumer_name,
+                group_name=args.group,
+                stream_name=args.stream,
+                batch_size=args.batch_size,
+                block_ms=args.block_ms,
+                claim_idle_ms=args.claim_idle_ms,
+                max_delivery_attempts=args.max_delivery_attempts,
+                once=args.once,
+            )
+        finally:
+            broker.close()
+        return
+
+    if args.command == "outbox-worker":
+        if settings.environment == "production":
+            settings.validate_production()
+        if not settings.broker_url:
+            raise SystemExit("Set FRAUDLENS_BROKER_URL to a Redis Streams endpoint.")
+        if args.batch_size < 1 or args.max_attempts < 1 or args.poll_interval <= 0:
+            raise SystemExit("Worker batch size, max attempts and poll interval must be positive.")
+        try:
+            from redis import Redis
+        except ImportError as exc:
+            raise SystemExit("Install Redis support with pip install -e '.[web]'.") from exc
+        from fraudlens.outbox import run_worker
+        from fraudlens.storage import init_database
+
+        broker = Redis.from_url(settings.broker_url, decode_responses=True)
+        try:
+            broker.ping()
+            run_worker(
+                init_database(settings.database_url),
+                broker,
+                poll_interval_seconds=args.poll_interval,
+                batch_size=args.batch_size,
+                max_attempts=args.max_attempts,
+                once=args.once,
+            )
+        finally:
+            broker.close()
+        return
+
+    if args.command == "demo-data":
+        print(f"Synthetic demo data written to {write_demo_transactions(args.output, args.rows, args.fraud_rate)}")
+        return
+    if args.command == "train":
+        frame = read_transactions(args.data)
+        report = train_and_evaluate(
+            frame,
+            args.output,
+            target_column=args.target_column,
+            false_positive_cost=args.false_positive_cost,
+            false_negative_cost=args.false_negative_cost,
+            review_capacity=args.review_capacity,
+            include_autoencoder=not args.skip_autoencoder,
+            exclude_columns=[name.strip() for name in args.exclude_columns.split(",") if name.strip()],
+            feature_schema_version=args.feature_schema_version,
+            random_state=args.random_seed,
+            bootstrap_replicates=args.bootstrap_replicates,
+            source_path=args.data,
+        )
+        print(json.dumps(report, indent=2, default=list))
+        return
+    if args.command == "backtest":
+        frame = read_transactions(args.data)
+        models = [name.strip() for name in args.models.split(",") if name.strip()]
+        report = run_walk_forward_backtest(
+            frame,
+            target_column=args.target_column,
+            exclude_columns=[name.strip() for name in args.exclude_columns.split(",") if name.strip()],
+            time_column=args.time_column,
+            n_splits=args.folds,
+            min_train_fraction=args.min_train_fraction,
+            model_names=models,
+            include_isolation_forest=args.include_isolation_forest,
+            false_positive_cost=args.false_positive_cost,
+            false_negative_cost=args.false_negative_cost,
+            review_capacity=args.review_capacity,
+            random_state=args.random_seed,
+        )
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, indent=2, default=list), encoding="utf-8")
+        summary_path = output.with_name(f"{output.stem}_summary.csv")
+        pd.DataFrame(report["model_summary"]).to_csv(summary_path, index=False)
+        print(f"Walk-forward report written to {output}")
+        print(f"Model summary written to {summary_path}")
+        print(pd.DataFrame(report["model_summary"]).to_string(index=False))
+        return
+    if args.command == "score":
+        result = score_dataframe(read_transactions(args.data), load_bundle(args.bundle), args.model)
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result.to_csv(output, index=False)
+        print(f"Scored {len(result)} transactions. Output: {output}")
+        print(result[["rank", "model_score", "risk_percentile", "risk_tier"]].head(10).to_string(index=False))
+        return
+    if args.command == "drift":
+        bundle = load_bundle(args.bundle)
+        features = bundle["feature_columns"]
+        result = compare_drift(read_transactions(args.reference)[features], read_transactions(args.current)[features], features)
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result.to_csv(output, index=False)
+        print(result.to_string(index=False))
+        return
+    if args.command == "plot":
+        from fraudlens.plotting import create_evaluation_plots
+        for path in create_evaluation_plots(args.bundle, args.output_dir):
+            print(f"Plot written to {path}")
+        return
+    if args.command == "simulate":
+        run_simulator(
+            load_bundle(args.bundle),
+            api_url=args.api_url,
+            producer_token=settings.producer_token or "",
+            count=args.count,
+            interval=args.interval,
+            anomaly_rate=args.anomaly_rate,
+            seed=args.seed,
+        )
+        return
+    if args.command == "create-user":
+        from fraudlens.security import create_local_user
+        from fraudlens.storage import init_database
+        password = getpass("New account password (minimum 14 characters): ")
+        confirmation = getpass("Confirm password: ")
+        if password != confirmation:
+            raise SystemExit("Passwords do not match.")
+        create_local_user(
+            init_database(settings.database_url),
+            username=args.username,
+            password=password,
+            role=args.role,
+            tenant_slug=args.tenant,
+        )
+        print(f"Created {args.role} account {args.username.strip().lower()} in tenant {args.tenant}.")
+        return
+
+    if args.command == "create-tenant":
+        from fraudlens.storage import create_tenant, init_database
+        tenant_id = create_tenant(
+            init_database(settings.database_url),
+            slug=args.slug,
+            name=args.name,
+        )
+        print(f"Tenant {args.slug} is ready (id={tenant_id}).")
+        return
+
+    if args.command == "link-oidc-user":
+        if settings.oidc_issuer and args.issuer != settings.oidc_issuer:
+            raise SystemExit("The issuer must exactly match FRAUDLENS_OIDC_ISSUER.")
+        from fraudlens.security import bind_oidc_identity
+        from fraudlens.storage import init_database
+
+        bind_oidc_identity(
+            init_database(settings.database_url),
+            username=args.username,
+            issuer=args.issuer,
+            subject=args.subject,
+        )
+        print(f"Linked OIDC identity to existing investigator {args.username.strip().lower()}.")
+        return
+
+    if args.command == "create-producer":
+        from fraudlens.storage import create_producer_credential, init_database
+        public_id, token = create_producer_credential(
+            init_database(settings.database_url),
+            tenant_slug=args.tenant,
+            name=args.name,
+        )
+        print(f"Producer credential created. Public ID: {public_id}")
+        print("Copy this token now; it will not be shown again:")
+        print(token)
+        return
+
+    if args.command == "revoke-producer":
+        from fraudlens.storage import init_database, revoke_producer_credential
+        revoke_producer_credential(init_database(settings.database_url), args.public_id)
+        print(f"Producer credential {args.public_id} revoked.")
+        return
+    if args.command == "sign-model":
+        from fraudlens.artifact_security import sign_model_artifact
+        manifest = sign_model_artifact(args.bundle, args.private_key)
+        print(f"Signed model manifest written to {manifest}")
+        return
+    if args.command == "serve":
+        if settings.environment == "production":
+            raise SystemExit("The Flask development server is disabled in production. Start with Gunicorn.")
+        if args.debug and settings.environment != "development":
+            raise SystemExit("Debug mode is available only in development.")
+        try:
+            from fraudlens.web.app import create_app
+        except ImportError as exc:
+            raise SystemExit("Install the web dependencies with pip install -e '.[web]'.") from exc
+        create_app(settings).run(host=args.host, port=args.port, debug=args.debug)
+
+
+if __name__ == "__main__":
+    main()

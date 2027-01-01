@@ -1,0 +1,115 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from fraudlens.data.split import rolling_origin_splits
+from fraudlens.models import backtest as backtest_module
+
+
+class TinyProbabilityModel:
+    def fit(self, X, y):
+        return self
+
+    def predict_proba(self, X):
+        signal = X["signal"].to_numpy(dtype=float)
+        scores = np.clip(0.05 + 0.85 * signal, 0.0, 1.0)
+        return np.column_stack([1.0 - scores, scores])
+
+
+def make_temporal_frame():
+    rng = np.random.default_rng(101)
+    time = np.repeat(np.arange(120), 20)
+    labels = rng.binomial(1, 0.12, size=len(time))
+    signal = np.clip(labels + rng.normal(0.0, 0.45, size=len(time)), 0.0, 1.0)
+    return pd.DataFrame(
+        {
+            "Time": time,
+            "signal": signal,
+            "amount": rng.lognormal(mean=3.0, sigma=0.7, size=len(time)),
+            "Class": labels,
+        }
+    )
+
+
+def test_rolling_origin_keeps_timestamp_groups_and_expands_training_window():
+    frame = make_temporal_frame()
+    folds = rolling_origin_splits(
+        frame,
+        ["signal", "amount", "Time"],
+        "Class",
+        n_splits=3,
+        min_train_fraction=0.50,
+    )
+    assert len(folds) == 3
+    previous_train_size = 0
+    previous_test_max = -1
+    for fold in folds:
+        assert fold.X_train["Time"].max() < fold.X_valid["Time"].min()
+        assert fold.X_valid["Time"].max() < fold.X_test["Time"].min()
+        assert len(fold.X_train) > previous_train_size
+        assert fold.X_test["Time"].min() > previous_test_max
+        assert fold.y_train.nunique() == 2
+        assert fold.y_valid.nunique() == 2
+        assert fold.y_test.nunique() == 2
+        previous_train_size = len(fold.X_train)
+        previous_test_max = fold.X_test["Time"].max()
+
+
+def test_rolling_origin_rejects_missing_time_and_invalid_fold_count():
+    frame = make_temporal_frame()
+    with pytest.raises(ValueError, match="requires a chronological column"):
+        rolling_origin_splits(frame.drop(columns=["Time"]), ["signal"], "Class")
+    with pytest.raises(ValueError, match="at least 2"):
+        rolling_origin_splits(frame, ["signal", "Time"], "Class", n_splits=1)
+
+
+def test_walk_forward_backtest_reports_fold_metrics_and_stability(monkeypatch):
+    monkeypatch.setattr(
+        backtest_module,
+        "build_supervised_models",
+        lambda y, random_state=42: {"logistic_regression": TinyProbabilityModel()},
+    )
+    frame = make_temporal_frame()
+    report = backtest_module.run_walk_forward_backtest(
+        frame,
+        target_column="Class",
+        model_names=["logistic_regression"],
+        n_splits=3,
+        min_train_fraction=0.50,
+        random_state=29,
+    )
+
+    assert report["configuration"]["method"] == "expanding_window_walk_forward"
+    assert report["configuration"]["probability_calibration"] == "platt_sigmoid_on_separate_calibration_block"
+    assert report["configuration"]["random_state"] == 29
+    assert len(report["fold_results"]) == 3
+    assert len(report["model_summary"]) == 1
+
+    summary = report["model_summary"][0]
+    assert summary["model"] == "logistic_regression"
+    assert summary["folds"] == 3
+    assert summary["average_precision_mean"] > 0
+    assert summary["average_precision_std"] >= 0
+    assert summary["test_rows_total"] == sum(
+        row["test_rows"] for row in report["fold_results"]
+    )
+    for fold in report["fold_results"]:
+        assert fold["threshold_selected_on_validation"] == fold["threshold"]
+        assert fold["calibration_period"]["time_max"] < fold["validation_period"]["time_min"]
+        assert fold["test_period"]["time_min"] > fold["validation_period"]["time_max"]
+        assert fold["calibration_class_counts"]["1"] > 0
+        assert 0.0 <= fold["brier_score"] <= 1.0
+
+
+def test_backtest_rejects_unavailable_model(monkeypatch):
+    monkeypatch.setattr(
+        backtest_module,
+        "build_supervised_models",
+        lambda y, random_state=42: {"logistic_regression": TinyProbabilityModel()},
+    )
+    with pytest.raises(ValueError, match="Unsupported supervised model names"):
+        backtest_module.run_walk_forward_backtest(
+            make_temporal_frame(),
+            target_column="Class",
+            model_names=["made_up_model"],
+        )

@@ -1,0 +1,1 @@
+"""Flask investigator interface."""

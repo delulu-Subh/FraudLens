@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}FraudLens · Live fraud operations{% endblock %}
+{% block content %}
+  <section class="page-heading">
+    <div>
+      <p class="eyebrow">FRAUD OPERATIONS / LOCAL SIMULATION</p>
+      <h1>Live transaction monitoring</h1>
+      <p class="muted">Stream transactions into the scoring API, prioritize risk, and route flagged events for human investigation.</p>
+      <div class="connection-line"><span id="stream-dot" class="connection-dot {% if model_ready %}online{% else %}offline{% endif %}"></span><span id="stream-status">{% if model_ready %}Waiting for live events{% else %}Model bundle required or not verified{% endif %}</span><span class="pill">{% if stream_transport == "sse" %}Local SSE updates{% else %}5-second polling{% endif %}</span></div>
+    </div>
+    {% if batch_upload_enabled and current_user.role in ['fraud_analyst', 'senior_investigator', 'ml_engineer', 'security_admin'] %}
+    <form class="upload-form" action="{{ url_for('score_upload') }}" method="post" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="file">Batch scoring (CSV)</label>
+      <div class="upload-row"><input id="file" type="file" name="file" accept=".csv" required><button type="submit">Score batch</button></div>
+    </form>
+    {% endif %}
+  </section>
+
+  {% if not model_ready %}
+    <div class="flash error">No valid model bundle found. Train a model first; production deployments must also sign it with the configured Ed25519 key.</div>
+  {% endif %}
+
+  <section class="metrics-grid metrics-grid-four">
+    <article class="metric"><span>Transactions scored</span><strong id="metric-total">{{ summary.total_transactions }}</strong><small>All authenticated API events</small></article>
+    <article class="metric"><span>Events / last minute</span><strong id="metric-rate">{{ summary.transactions_last_minute }}</strong><small>Recent ingestion activity</small></article>
+    <article class="metric"><span>Flagged transactions</span><strong id="metric-flagged">{{ summary.flagged_transactions }}</strong><small>HIGH + MEDIUM model risk</small></article>
+    <article class="metric"><span>Open investigations</span><strong id="metric-open">{{ summary.open_cases }}</strong><small>NEW, IN REVIEW or ESCALATED</small></article>
+  </section>
+
+  <section class="panel live-panel">
+    <div class="panel-heading"><div><h2>Incoming transaction stream</h2><p class="muted">Every event is scored independently by the selected champion model.</p></div><span id="live-indicator" class="pill live-pill">{% if stream_transport == "sse" %}LIVE FEED{% else %}POLLING FEED{% endif %}</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Transaction</th><th>Received</th><th>Risk</th><th>Raw score</th><th>Percentile</th><th>Source / scenario</th><th>Investigation</th></tr></thead>
+      <tbody id="live-events-body">
+        {% for event in recent_events %}
+          <tr data-event-id="{{ event.id }}"><td class="mono">{{ event.transaction_id }}</td><td>{{ event.created_at }}</td><td><span class="risk risk-{{ event.risk_tier|lower }}">{{ event.risk_tier }}</span></td><td class="mono">{{ '%.6f'|format(event.model_score) }}</td><td>{{ '%.1f'|format(event.risk_percentile) }}%</td><td>{{ event.source }}{% if event.scenario %}<span class="muted"> · {{ event.scenario }}</span>{% endif %}</td><td>{% if event.case_id %}<a class="table-link" href="{{ url_for('case_detail', case_id=event.case_id) }}">Review case →</a>{% else %}<span class="muted">Not queued</span>{% endif %}</td></tr>
+        {% else %}
+          <tr id="live-empty"><td colspan="7" class="empty-row">No streamed transactions yet. Start the simulator from a second terminal.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading"><div><h2>Investigation queue</h2><p class="muted">Flagged transactions ordered by descending model score. Human review is required.</p></div><span class="pill">{{ cases|length }} shown</span></div>
+    {% if cases %}
+    <div class="table-wrap"><table>
+      <thead><tr><th>Transaction</th><th>Risk</th><th>Score</th><th>Percentile</th><th>Amount</th><th>Status</th><th>Analyst</th><th></th></tr></thead>
+      <tbody>{% for case in cases %}
+        <tr><td class="mono">{{ case.transaction_ref }}</td><td><span class="risk risk-{{ case.risk_tier|lower }}">{{ case.risk_tier }}</span></td><td class="mono">{{ '%.6f'|format(case.model_score) }}</td><td>{{ '%.1f'|format(case.risk_percentile) }}%</td><td>{% if case.amount is not none %}{{ '%.2f'|format(case.amount) }}{% else %}—{% endif %}</td><td>{{ case.status.replace('_', ' ') }}</td><td>{{ case.analyst or '—' }}</td><td><a class="table-link" href="{{ url_for('case_detail', case_id=case.id) }}">Review →</a></td></tr>
+      {% endfor %}</tbody>
+      </table></div>
+    {% else %}<div class="empty-state"><strong>No investigation cases yet</strong><p>MEDIUM and HIGH risk events are automatically routed here.</p></div>{% endif %}
+  </section>
+
+  <script>
+    (() => {
+      const streamStatus = document.getElementById("stream-status");
+      const streamDot = document.getElementById("stream-dot");
+      const body = document.getElementById("live-events-body");
+      const empty = document.getElementById("live-empty");
+      const number = (id, value) => { document.getElementById(id).textContent = Number(value || 0).toLocaleString(); };
+      const setConnected = (ok, message) => {
+        streamDot.classList.toggle("online", ok);
+        streamDot.classList.toggle("offline", !ok);
+        streamStatus.textContent = message;
+      };
+      const addEvent = (event) => {
+        if (empty) empty.remove();
+        if (body.querySelector('[data-event-id="' + event.id + '"]')) return;
+        const row = document.createElement("tr");
+        row.dataset.eventId = event.id;
+        const values = [event.transaction_id, new Date(event.created_at).toLocaleTimeString(), event.risk_tier,
+          Number(event.model_score).toFixed(6), Number(event.risk_percentile).toFixed(1) + "%",
+          event.source + (event.scenario ? " · " + event.scenario : "")];
+        values.forEach((value, index) => {
+          const cell = document.createElement("td");
+          cell.textContent = value ?? "—";
+          if (index === 0 || index === 3) cell.classList.add("mono");
+          if (index === 2) {
+            const badge = document.createElement("span");
+            badge.className = "risk risk-" + String(value).toLowerCase();
+            badge.textContent = value;
+            cell.textContent = "";
+            cell.appendChild(badge);
+          }
+          row.appendChild(cell);
+        });
+        const action = document.createElement("td");
+        if (event.case_id) {
+          const link = document.createElement("a");
+          link.className = "table-link";
+          link.href = "/cases/" + encodeURIComponent(event.case_id);
+          link.textContent = "Review case →";
+          action.appendChild(link);
+        } else { action.textContent = "Not queued"; action.className = "muted"; }
+        row.appendChild(action);
+        body.prepend(row);
+        while (body.querySelectorAll("tr[data-event-id]").length > 30) body.lastElementChild.remove();
+      };
+      const applySummary = (summary) => {
+        number("metric-total", summary.total_transactions);
+        number("metric-rate", summary.transactions_last_minute);
+        number("metric-flagged", summary.flagged_transactions);
+        number("metric-open", summary.open_cases);
+      };
+      {% if stream_transport == "sse" %}
+      const stream = new EventSource("{{ url_for('event_stream', after=latest_event_id) }}");
+      stream.addEventListener("open", () => setConnected(true, "Local event stream connected"));
+      stream.addEventListener("error", () => setConnected(false, "Reconnecting to local event stream…"));
+      stream.addEventListener("transaction", (message) => addEvent(JSON.parse(message.data)));
+      stream.addEventListener("summary", (message) => applySummary(JSON.parse(message.data)));
+      {% else %}
+      let cursor = {{ latest_event_id|int }};
+      let refreshInFlight = false;
+      const refresh = async () => {
+        if (refreshInFlight) return;
+        refreshInFlight = true;
+        try {
+          const eventsResponse = await fetch("/api/realtime/events?after=" + encodeURIComponent(cursor) + "&limit=100", {
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: { "Accept": "application/json" }
+          });
+          if (!eventsResponse.ok) throw new Error("event feed unavailable");
+          const eventPayload = await eventsResponse.json();
+          for (const event of eventPayload.events || []) {
+            addEvent(event);
+            cursor = Math.max(cursor, Number(event.id) || 0);
+          }
+          const summaryResponse = await fetch("/api/realtime/summary", {
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: { "Accept": "application/json" }
+          });
+          if (!summaryResponse.ok) throw new Error("summary unavailable");
+          applySummary(await summaryResponse.json());
+          setConnected(true, "Production polling feed connected");
+        } catch (_error) {
+          setConnected(false, "Polling feed temporarily unavailable");
+        } finally {
+          refreshInFlight = false;
+        }
+      };
+      refresh();
+      window.setInterval(refresh, 5000);
+      {% endif %}
+    })();
+  </script>
+{% endblock %}

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}FraudLens · Case {{ case.id }}{% endblock %}
+{% block content %}
+  <a class="back-link" href="{{ url_for('dashboard') }}">← Back to queue</a>
+  <section class="page-heading compact"><div><p class="eyebrow">CASE #{{ case.id }}</p><h1>{{ case.transaction_ref }}</h1><p class="muted">Review model evidence and record the investigation outcome.</p></div><span class="risk risk-{{ case.risk_tier|lower }} large">{{ case.risk_tier }} RISK</span></section>
+  <section class="detail-grid">
+    <article class="panel"><h2>Scoring evidence</h2><dl class="detail-list">
+      <div><dt>Model</dt><dd>{{ case.model_name }}</dd></div><div><dt>Raw model score</dt><dd class="mono">{{ '%.7f'|format(case.model_score) }}</dd></div>
+      <div><dt>Risk percentile</dt><dd>{{ '%.2f'|format(case.risk_percentile) }}%</dd></div><div><dt>Amount</dt><dd>{% if case.amount is not none %}{{ '%.2f'|format(case.amount) }}{% else %}Not supplied{% endif %}</dd></div>
+      <div><dt>Current status</dt><dd>{{ case.status.replace('_', ' ') }}</dd></div><div><dt>Created</dt><dd>{{ case.created_at }}</dd></div>
+    </dl><h3>Available transaction fields</h3><div class="payload-grid">{% for key, value in case.payload.items() %}<div><span>{{ key }}</span><b>{{ value }}</b></div>{% endfor %}</div></article>
+    {% if current_user.role in ['fraud_analyst', 'senior_investigator', 'security_admin'] %}
+    <article class="panel"><h2>Investigator decision</h2><form action="{{ url_for('review_case', case_id=case.id) }}" method="post" class="review-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="status">Outcome / status</label><select id="status" name="status">{% for status in statuses %}<option value="{{ status }}" {% if status == case.status %}selected{% endif %}>{{ status.replace('_', ' ') }}</option>{% endfor %}</select>
+      <label for="notes">Investigation notes</label><textarea id="notes" name="notes" rows="8" maxlength="5000" placeholder="Record evidence, actions taken, and rationale.">{{ case.notes or '' }}</textarea>
+      <p class="muted">Reviewing identity is recorded from the signed-in account: {{ current_user.username }}.</p>
+      <button type="submit">Save review decision</button>
+    </form></article>
+    {% endif %}
+  </section>
+  <section class="panel"><h2>Why the model flagged it</h2><p class="muted">Top SHAP feature attributions for this model score. Positive contributions increase the model score; negative contributions reduce it. These are model attributions, not causal evidence.</p>
+    {% if explanations %}<div class="explanation-list">{% for item in explanations %}<div class="explanation-row"><span class="explanation-feature">{{ item.feature }}</span><span class="explanation-direction {{ 'up' if item.shap_value > 0 else 'down' }}">{{ '↑' if item.shap_value > 0 else '↓' }}</span><span class="mono">{{ '%+.6f'|format(item.shap_value) }}</span><span class="muted">{{ item.direction.replace('_', ' ') }}</span></div>{% endfor %}</div>
+    {% elif explanation_error %}<p class="explanation-error">{{ explanation_error }}</p>{% else %}<p class="muted">No feature attribution is available for this case.</p>{% endif %}
+  </section>
+  <section class="panel"><h2>Audit trail</h2>{% if events %}<div class="timeline">{% for event in events|reverse %}<div class="event"><span class="event-dot"></span><div><strong>{{ event.action.replace('_', ' ') }}</strong><p>{{ event.details }}</p><small>{{ event.actor }} · {{ event.created_at }}</small></div></div>{% endfor %}</div>{% else %}<p class="muted">No audit events recorded.</p>{% endif %}</section>
+{% endblock %}
