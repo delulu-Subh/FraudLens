@@ -32,6 +32,7 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             "audit_events",
             "audit_integrity",
             "audit_chain_head",
+            "outbox_events",
         }.issubset(tables)
         with engine.connect() as connection:
             revision = connection.execute(
