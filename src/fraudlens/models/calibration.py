@@ -7,6 +7,8 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+from fraudlens.models.compat import logistic_regularization_kwargs
+
 
 def _validated_scores(y_true, scores) -> tuple[np.ndarray, np.ndarray]:
     labels = np.asarray(y_true, dtype=int)
@@ -35,7 +37,7 @@ def fit_score_calibrator(y_true, raw_scores, *, random_state: int = 42):
     calibrator = make_pipeline(
         StandardScaler(),
         LogisticRegression(
-            C=1_000_000.0,
+            **logistic_regularization_kwargs(1_000_000.0),
             solver="lbfgs",
             max_iter=2_000,
             random_state=random_state,
