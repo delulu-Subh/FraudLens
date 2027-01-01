@@ -47,7 +47,7 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
     finally:
         engine.dispose()
 
-    command.upgrade(config, "0004_producer_oauth_access_tokens")
+    command.upgrade(config, "0004_producer_oauth")
     engine = create_engine(database_url)
     try:
         assert "producer_access_tokens" in set(inspect(engine).get_table_names())
