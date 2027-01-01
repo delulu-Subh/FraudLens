@@ -102,6 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
     consumer.add_argument("--batch-size", type=int, default=100)
     consumer.add_argument("--block-ms", type=int, default=1000)
     consumer.add_argument("--claim-idle-ms", type=int, default=60000)
+    consumer.add_argument("--max-delivery-attempts", type=int, default=8)
 
     database = sub.add_parser("db-upgrade", help="Apply versioned database migrations")
     database.add_argument("--revision", default="head", help="Alembic revision target (default: head)")
@@ -151,6 +152,8 @@ def main() -> None:
             raise SystemExit("Consumer batch size must be between 1 and 1000.")
         if not 0 <= args.block_ms <= 30000 or args.claim_idle_ms < 1000:
             raise SystemExit("Consumer block/claim time settings are outside supported bounds.")
+        if args.max_delivery_attempts < 1:
+            raise SystemExit("Consumer max delivery attempts must be positive.")
         try:
             from redis import Redis
         except ImportError as exc:
@@ -183,6 +186,7 @@ def main() -> None:
                 batch_size=args.batch_size,
                 block_ms=args.block_ms,
                 claim_idle_ms=args.claim_idle_ms,
+                max_delivery_attempts=args.max_delivery_attempts,
                 once=args.once,
             )
         finally:
