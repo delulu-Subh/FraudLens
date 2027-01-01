@@ -100,7 +100,7 @@ def bind_oidc_identity(
     username = username.strip().lower()
     issuer = issuer.strip()
     subject = subject.strip()
-    if not re.fullmatch(r"https://[^\\s]{1,247}", issuer):
+    if not re.fullmatch(r"https://[^\s]{1,247}", issuer):
         raise ValueError("OIDC issuer must be an HTTPS issuer URL.")
     if not subject or len(subject) > 255:
         raise ValueError("OIDC subject must be 1-255 characters.")
