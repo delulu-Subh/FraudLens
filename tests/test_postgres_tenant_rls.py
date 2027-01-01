@@ -46,10 +46,20 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
 
     with sessions() as session:
         flags = session.execute(
-            text("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            text(
+                "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, "
+                "has_schema_privilege(current_user, 'public', 'CREATE'), "
+                "EXISTS ("
+                "SELECT 1 FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'public' "
+                "AND c.relname IN ('cases', 'transaction_events', 'audit_events') "
+                "AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)"
+                ") "
+                "FROM pg_roles WHERE rolname = current_user"
+            )
         ).one()
-        assert flags[0] is False
-        assert flags[1] is False
+        assert flags == (False, False, False, False, False, False)
 
     suffix = uuid4().hex[:8]
     tenant_a_id = create_tenant(
