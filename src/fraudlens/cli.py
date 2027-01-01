@@ -94,6 +94,15 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("--batch-size", type=int, default=100)
     worker.add_argument("--max-attempts", type=int, default=8)
 
+    consumer = sub.add_parser("outbox-consumer", help="Consume Redis Stream events with an idempotent handler")
+    consumer.add_argument("--group", default="fraudlens-workers")
+    consumer.add_argument("--consumer-name", default=None, help="Unique process identity; generated if omitted")
+    consumer.add_argument("--stream", default="fraudlens:events")
+    consumer.add_argument("--once", action="store_true", help="Process one batch and exit")
+    consumer.add_argument("--batch-size", type=int, default=100)
+    consumer.add_argument("--block-ms", type=int, default=1000)
+    consumer.add_argument("--claim-idle-ms", type=int, default=60000)
+
     database = sub.add_parser("db-upgrade", help="Apply versioned database migrations")
     database.add_argument("--revision", default="head", help="Alembic revision target (default: head)")
 
@@ -127,6 +136,57 @@ def main() -> None:
         alembic_config.set_main_option("sqlalchemy.url", target_database_url.replace("%", "%%"))
         command.upgrade(alembic_config, args.revision)
         print(f"Database migration completed: {args.revision}")
+        return
+
+    if args.command == "outbox-consumer":
+        if settings.environment == "production":
+            settings.validate_production()
+            if not settings.event_handler:
+                raise SystemExit(
+                    "Production consumers require FRAUDLENS_EVENT_HANDLER=module:factory."
+                )
+        if not settings.broker_url:
+            raise SystemExit("Set FRAUDLENS_BROKER_URL to a Redis Streams endpoint.")
+        if args.batch_size < 1 or args.batch_size > 1000:
+            raise SystemExit("Consumer batch size must be between 1 and 1000.")
+        if not 0 <= args.block_ms <= 30000 or args.claim_idle_ms < 1000:
+            raise SystemExit("Consumer block/claim time settings are outside supported bounds.")
+        try:
+            from redis import Redis
+        except ImportError as exc:
+            raise SystemExit("Install Redis support with pip install -e '.[web]'.") from exc
+        from uuid import uuid4
+
+        from fraudlens.storage import init_database
+        from fraudlens.stream_consumer import (
+            ConsoleEventHandler,
+            load_event_handler,
+            run_consumer,
+        )
+
+        handler = (
+            load_event_handler(settings.event_handler)
+            if settings.event_handler
+            else ConsoleEventHandler()
+        )
+        consumer_name = args.consumer_name or f"consumer-{uuid4().hex[:12]}"
+        broker = Redis.from_url(settings.broker_url, decode_responses=True)
+        try:
+            broker.ping()
+            run_consumer(
+                init_database(settings.database_url),
+                broker,
+                handler,
+                consumer_name=consumer_name,
+                group_name=args.group,
+                stream_name=args.stream,
+                batch_size=args.batch_size,
+                block_ms=args.block_ms,
+                claim_idle_ms=args.claim_idle_ms,
+                once=args.once,
+            )
+        finally:
+            broker.close()
         return
 
     if args.command == "outbox-worker":
