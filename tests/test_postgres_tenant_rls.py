@@ -217,3 +217,124 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         assert {item.id for item in cases} == {case_b.id}
         assert {item.id for item in events} == {event_b.id}
         assert {item.case_id for item in audits} == {case_b.id}
+
+
+def test_postgres_model_registry_guards_direct_sql_state_changes():
+    from datetime import UTC, datetime
+
+    from sqlalchemy.exc import IntegrityError
+
+    from fraudlens.model_registry import approve_model_version, deploy_approved_model
+    from fraudlens.security import create_local_user
+    from fraudlens.storage import ModelDeployment, ModelVersion, User
+
+    sessions = init_database(POSTGRES_URL)
+    suffix = uuid4().hex[:10]
+    engineer_name = f"pg-model-engineer-{suffix}"
+    admin_name = f"pg-model-admin-{suffix}"
+    create_local_user(
+        sessions,
+        username=engineer_name,
+        password="postgres-model-engineer-strong-password",
+        role="platform_ml_engineer",
+    )
+    create_local_user(
+        sessions,
+        username=admin_name,
+        password="postgres-model-admin-strong-password",
+        role="platform_security_admin",
+    )
+    with sessions() as session:
+        engineer = session.scalar(select(User).where(User.username == engineer_name))
+        admin = session.scalar(select(User).where(User.username == admin_name))
+        engineer_id = engineer.id
+        admin_id = admin.id
+
+    candidate_a = f"{uuid4().hex}{uuid4().hex}"
+    candidate_b = f"{uuid4().hex}{uuid4().hex}"
+    with sessions() as session:
+        session.add_all(
+            [
+                ModelVersion(
+                    model_version=candidate_a,
+                    artifact_sha256=candidate_a,
+                    manifest_sha256="a" * 64,
+                    artifact_relative_path=f"registry/{candidate_a}/model_bundle.joblib",
+                    artifact_size_bytes=1024,
+                    training_run_id=f"run-{suffix}",
+                    dataset_sha256="b" * 64,
+                    feature_schema_version="postgres-test-v1",
+                    champion_model="test_model",
+                    test_metrics={"average_precision": 0.5},
+                    status="CANDIDATE",
+                    registered_by_user_id=engineer_id,
+                    registration_reason="PostgreSQL integration test candidate A.",
+                ),
+                ModelVersion(
+                    model_version=candidate_b,
+                    artifact_sha256=candidate_b,
+                    manifest_sha256="c" * 64,
+                    artifact_relative_path=f"registry/{candidate_b}/model_bundle.joblib",
+                    artifact_size_bytes=1024,
+                    training_run_id=f"run-{suffix}-b",
+                    dataset_sha256="d" * 64,
+                    feature_schema_version="postgres-test-v1",
+                    champion_model="test_model",
+                    test_metrics={"average_precision": 0.6},
+                    status="CANDIDATE",
+                    registered_by_user_id=engineer_id,
+                    registration_reason="PostgreSQL integration test candidate B.",
+                ),
+            ]
+        )
+        session.commit()
+
+    with sessions() as session:
+        unreviewed = session.get(ModelVersion, candidate_a)
+        unreviewed.status = "APPROVED"
+        unreviewed.approved_by_user_id = admin_id
+        unreviewed.approved_at = datetime.now(UTC)
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+    with sessions() as session:
+        immutable = session.get(ModelVersion, candidate_a)
+        immutable.artifact_sha256 = "e" * 64
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+    approve_model_version(
+        sessions,
+        candidate_a,
+        actor_user_id=admin_id,
+        rationale="PostgreSQL integration approval uses the audited governance service.",
+    )
+
+    with sessions() as session:
+        session.add(
+            ModelDeployment(
+                environment=f"unapproved-{suffix}",
+                active_model_version_id=candidate_a,
+                updated_by_user_id=admin_id,
+            )
+        )
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
+    deploy_approved_model(
+        sessions,
+        candidate_a,
+        environment=f"pg-test-{suffix}",
+        actor_user_id=admin_id,
+        rationale="Deploy the approved model through the audited PostgreSQL service path.",
+    )
+
+    with sessions() as session:
+        deployment = session.get(ModelDeployment, f"pg-test-{suffix}")
+        deployment.active_model_version_id = candidate_b
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
