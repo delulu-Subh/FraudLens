@@ -81,6 +81,14 @@ A consumer handler executes inside the same PostgreSQL transaction as its receip
 
 The bundled `fraudlens.webhook_handler:create_webhook_event_handler` adapter signs a compact event envelope with HMAC-SHA256 over HTTPS, sends the stable event UUID as `Idempotency-Key`, disables redirects and applies bounded timeouts. The receiver must verify the HMAC, durably deduplicate the key and make its own side effect idempotent; this generic sink does not replace issuer-specific or case-management business logic.
 
+## Container image security
+
+The production Dockerfile is built in CI, a CycloneDX SBOM is generated with Syft, and the image is scanned with Trivy at HIGH and CRITICAL severities. The scanner does not suppress findings without fixed versions, and the raw SBOM and Trivy JSON are retained as workflow artifacts.
+
+The current scan of the Debian 13.8-based image reported 17 distinct HIGH CVEs (54 package-level records), zero CRITICAL CVEs, and no fixed version for those 17 findings in the scanned package set. The build and SBOM generation succeeded; the strict Trivy step failed intentionally. See [docs/CONTAINER_SECURITY.md](CONTAINER_SECURITY.md) for the exact inventory, artifact reference and release disposition.
+
+The Trivy severity must be assessed against vendor package status and the deployed attack surface. This finding set has not been accepted as safe and blocks production image approval. Do not add blanket ignore rules or treat `--ignore-unfixed` as a clean result.
+
 ## Verification evidence
 
 The CI workflow for this branch runs the pytest suite under Python 3.11, 3.12 and 3.13, Ruff, Bandit and pip-audit. A PostgreSQL 16 service job applies migrations as a separate migration identity, tests RLS and privilege boundaries under a restricted runtime identity, performs a custom-format backup/restore and repeats tenant-isolation checks against the restored database.
@@ -99,5 +107,6 @@ CI evidence is not equivalent to a production penetration test, issuer security 
 - [x] Expose security-admin alert codes for outbox backpressure/dead rows, broker unavailability, publisher/consumer DLQ growth and sampled consumer messages idle for at least five minutes.
 - [ ] Route those alerts, plus auth failures, cross-tenant denials and issuer-provider failures, to an external monitoring/on-call system.
 - [ ] Define Redis persistence/retention, outbox and receipt cleanup, DLQ retention/replay, database backup retention, PITR and restore RPO/RTO.
+- [ ] Resolve or formally accept the currently reported HIGH container CVEs; validate the final base-image digest with a clean/approved Trivy report.
 - [ ] Run staging concurrency, tail-latency, chaos/failure-recovery and independent penetration tests.
 - [ ] Obtain model-risk, privacy, data-retention and regulatory reviews before any regulated production deployment.
