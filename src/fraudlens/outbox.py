@@ -178,7 +178,8 @@ def _record_failure(
     dead_letter_stream: str,
     stream_maxlen: int,
 ) -> None:
-    # Never persist arbitrary connector exception text; it can contain endpoints or credentials.\n    message = type(error).__name__[:1000]
+    # Never persist arbitrary connector exception text; it can contain endpoints or credentials.
+    message = type(error).__name__[:1000]
     should_dead_letter = item["attempts"] >= max_attempts
     dead_letter_published = False
 
