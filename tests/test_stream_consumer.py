@@ -132,6 +132,62 @@ def test_consumer_receipt_deduplicates_repeated_delivery():
         assert receipts[0].payload_hash
 
 
+def test_workers_in_same_group_share_idempotency_namespace():
+    sessions = init_database("sqlite:///:memory:")
+    handler = RecordingHandler()
+    first_message = _message("1700000000010-0")
+    second_message = ("1700000000011-0", first_message[1])
+    redis = FakeRedisConsumer([first_message])
+
+    first = consume_once(
+        sessions,
+        redis,
+        handler,
+        consumer_name="consumer-process-a",
+        group_name="fraudlens-workers",
+        block_ms=0,
+    )
+    redis.messages.append(second_message)
+    second = consume_once(
+        sessions,
+        redis,
+        handler,
+        consumer_name="consumer-process-b",
+        group_name="fraudlens-workers",
+        block_ms=0,
+    )
+
+    assert first["processed"] == 1
+    assert second["duplicates"] == 1
+    assert second["processed"] == 0
+    assert handler.calls == [first_message[1]["event_id"]]
+    assert redis.acks == ["1700000000010-0", "1700000000011-0"]
+
+
+def test_different_consumer_groups_can_independently_process_the_same_event():
+    sessions = init_database("sqlite:///:memory:")
+    handler = RecordingHandler()
+    message_id, fields = _message()
+    first = process_stream_event(
+        sessions,
+        consumer_group="fraudlens-alerts",
+        message_id=message_id,
+        fields=fields,
+        handler=handler,
+    )
+    second = process_stream_event(
+        sessions,
+        consumer_group="fraudlens-audit",
+        message_id="1700000000012-0",
+        fields=fields,
+        handler=handler,
+    )
+
+    assert first == "processed"
+    assert second == "processed"
+    assert handler.calls == [fields["event_id"], fields["event_id"]]
+
+
 def test_consumer_rejects_event_id_reuse_with_different_payload():
     sessions = init_database("sqlite:///:memory:")
     handler = RecordingHandler()
