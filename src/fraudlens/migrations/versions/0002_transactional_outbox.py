@@ -27,7 +27,7 @@ def upgrade() -> None:
     # Keep revision 0002's table shape stable; the composite queue-depth index
     # belongs to the later revision 0007.
     for index in tuple(outbox_table.indexes):
-        if index.name == "ix_outbox_tenant_status":
+        if index.name in {"ix_outbox_tenant_status", "ix_outbox_tenant_status_available"}:
             outbox_table.indexes.remove(index)
     outbox_table.create(bind=connection, checkfirst=True)
 
