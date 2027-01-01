@@ -12,8 +12,9 @@ import json
 import os
 import re
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, Callable
+from typing import Any
 
 from flask import Flask, jsonify, request
 from sqlalchemy import (
