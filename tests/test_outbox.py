@@ -64,7 +64,7 @@ def test_scored_event_and_outbox_are_committed_together():
 
 def test_dispatch_publishes_and_marks_outbox_event_as_published():
     sessions = init_database("sqlite:///:memory:")
-    event, _ = _record(sessions, 1, "tenant-1:publish")
+    _event, _case = _record(sessions, 1, "tenant-1:publish")
     broker = FakeRedisStreams()
 
     result = dispatch_once(sessions, broker, tenant_id=1)
