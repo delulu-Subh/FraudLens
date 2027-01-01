@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from fraudlens.model_monitoring import (
@@ -26,6 +26,7 @@ from fraudlens.security import create_local_user
 from fraudlens.storage import (
     Case,
     ModelDeployment,
+    ModelMonitoringAlert,
     ModelMonitoringAlertEvent,
     ModelMonitoringNotification,
     ModelMonitoringRun,
@@ -672,7 +673,7 @@ def test_matured_label_drift_suppresses_performance_alerts_without_baseline_evid
 
 
 def test_monitoring_runs_incidents_and_operator_lifecycle_are_durable(tmp_path):
-    sessions, ids, champion, challenger = _make_database(tmp_path)
+    sessions, ids, champion, _challenger = _make_database(tmp_path)
     now = datetime.now(UTC)
     first_report = {
         "tenant_id": ids["tenant"],
@@ -819,7 +820,7 @@ def test_monitoring_runs_incidents_and_operator_lifecycle_are_durable(tmp_path):
 
 
 def test_monitoring_alert_state_cannot_change_without_append_only_audit_event(tmp_path):
-    sessions, ids, champion, challenger = _make_database(tmp_path)
+    sessions, ids, champion, _challenger = _make_database(tmp_path)
     report = {
         "tenant_id": ids["tenant"],
         "environment": "testing",
@@ -836,7 +837,7 @@ def test_monitoring_alert_state_cannot_change_without_append_only_audit_event(tm
     )
     alert_id = persisted["alert_ids"][0]
     with sessions() as session:
-        alert = session.get(__import__("fraudlens.storage", fromlist=["ModelMonitoringAlert"]).ModelMonitoringAlert, alert_id)
+        alert = session.get(ModelMonitoringAlert, alert_id)
         alert.status = "RESOLVED"
         with pytest.raises(IntegrityError):
             session.commit()
