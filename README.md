@@ -105,7 +105,22 @@ Create held-out test PR curves and a champion confusion matrix:
 fraudlens plot --bundle artifacts/model_bundle.joblib --output-dir reports
 ```
 
-## 6. Score and rank transactions
+
+## 6. Walk-forward backtesting
+
+The walk-forward evaluator checks whether model ranking and threshold behaviour remain reasonably stable across future chronological windows. It uses expanding training history, selects each fold's operating threshold on that fold's validation window, and evaluates on a later untouched test window. Equal timestamps are kept together; datasets without a time column are rejected rather than randomly split.
+
+Run three folds with Logistic Regression and Random Forest:
+
+~~~powershell
+fraudlens backtest --data data/raw/creditcard.csv --target-column Class --folds 3 --min-train-fraction 0.50 --models logistic_regression,random_forest --false-positive-cost 5 --false-negative-cost 500
+~~~
+
+The command writes `reports/walk_forward_backtest.json` with fold-level windows, class counts, thresholds, validation costs, and test metrics. A companion CSV summarizes mean, standard deviation, minimum, and maximum AP, precision, recall, operating cost, and investigator-budget capture. To include Isolation Forest, add `--include-isolation-forest`. XGBoost can be added to `--models` after installing its optional dependency.
+
+Fold results are correlated because later training windows include earlier history. Their standard deviation is a stability summary, not an independent-sample confidence interval. The public benchmark spans approximately two days, so it is not evidence of long-term production generalization.
+
+## 7. Score and rank transactions
 
 The scoring file must contain all training feature columns, with compatible units and transformations. The target column is not required. During training on your own dataset, pass `--exclude-columns "transaction_id,chargeback_outcome,analyst_disposition"` for identifiers or any fields created after the transaction decision (for example, chargeback outcome, analyst disposition, or post-investigation reason). Known target aliases and common ID names are excluded automatically, but the project cannot infer every form of target leakage.
 
@@ -117,7 +132,7 @@ Choose a specific model with `--model logistic_regression`, `--model random_fore
 
 `model_score` is the estimator's raw score, not a calibrated fraud probability for all model families. `risk_percentile` is the score's empirical percentile against validation scores. HIGH is at or above the validation-optimized operating threshold; MEDIUM is at/above the 90th validation-score percentile but below the decision threshold; LOW is below that. These bands are for queue ordering, not fraud certainty.
 
-## 7. Investigator interface
+## 8. Investigator interface
 
 After installing the `web` extra and training a model:
 
@@ -129,7 +144,7 @@ Open `http://127.0.0.1:5000`. Upload a CSV with the trained feature columns. The
 
 The interface is intentionally local-only. Before any shared deployment, add authentication, role-based authorization, CSRF protection, rate limits, secure file handling, retention controls, PII minimization, secret management, database migrations, and structured audit logging. Set a strong secret key. Do not expose Flask's development server to the public internet.
 
-## 8. Near-real-time transaction simulation
+## 9. Near-real-time transaction simulation
 
 The repository now includes a local streaming path. It is **near-real-time simulation**, not a connection to a payment network or a bank authorization system. A simulator sends one JSON transaction at a time to Flask; the API validates the saved feature contract, scores the transaction with the saved champion, persists an event, and creates an investigation case for MEDIUM/HIGH risk. LOW-risk events are retained in the event log but do not open cases. Server-Sent Events (SSE) update the browser dashboard and counters.
 
@@ -181,7 +196,7 @@ The local implementation polls SQLite for new events and is intended for a singl
 
 For the complete local API contract, start-up sequence, troubleshooting, and production gap, see [`docs/REALTIME_RUNBOOK.md`](docs/REALTIME_RUNBOOK.md).
 
-## 9. Drift monitoring
+## 10. Drift monitoring
 
 PSI compares a reference feature distribution with a current batch:
 
@@ -191,7 +206,7 @@ fraudlens drift --reference data/raw/reference_transactions.csv --current data/r
 
 Heuristic interpretation used here: PSI below 0.10 = stable; 0.10–0.25 = watch; 0.25 or above = drift. These are alerting conventions, not universal statistical laws. PSI is a univariate covariate-shift indicator: it does not prove performance degradation or detect all forms of concept drift. Monitor label delay, precision/recall once labels mature, calibration, approval/decline rates, alert volume, and investigator outcomes alongside it.
 
-## 10. SHAP explanations
+## 11. SHAP explanations
 
 SHAP is an optional dependency. Use the package API from a Python session:
 
@@ -210,14 +225,14 @@ print(explanations.head(30))
 
 For the PCA benchmark, component-level SHAP values are not business narratives. A production explanation layer requires meaningful input features, feature lineage, stability checks, and validation by fraud investigators. SHAP is model attribution, not causal evidence.
 
-## 11. Tests and code quality
+## 12. Tests and code quality
 
 ```powershell
 pytest
 ruff check src tests
 ```
 
-## 12. Repository map
+## 13. Repository map
 
 ```text
 fraudlens/
@@ -227,9 +242,9 @@ fraudlens/
 ├── reports/                   # generated scoring and drift reports (ignored by Git)
 ├── src/fraudlens/
 │   ├── data/                  # input schema, loading, splitting
-│   ├── models/                # model factory and training
+│   ├── models/                # model factory, training and walk-forward backtesting
 │   ├── web/                   # Flask dashboard, REST API, SSE stream
-│   ├── cli.py                 # demo-data / train / score / drift / serve / simulate
+│   ├── cli.py                 # demo-data / train / backtest / score / drift / serve / simulate
 │   ├── realtime.py            # event validation and single-transaction scoring
 │   ├── simulator.py           # synthetic event producer
 │   ├── drift.py               # PSI
@@ -240,6 +255,6 @@ fraudlens/
 └── tests/
 ```
 
-## 13. What is not implemented yet
+## 14. What is not implemented yet
 
-This codebase includes a local near-real-time simulation, not a production streaming platform. The next milestones are listed in [`docs/ROADMAP.md`](docs/ROADMAP.md). It does not yet include production authentication, a distributed broker/worker pipeline, model registry/version approvals, calibrated probabilities, delayed-label performance monitoring, investigator feedback retraining, or full rolling-window backtesting.
+This codebase includes a local near-real-time simulation, not a production streaming platform. The next milestones are listed in [`docs/ROADMAP.md`](docs/ROADMAP.md). It does not yet include production authentication, a distributed broker/worker pipeline, model registry/version approvals, calibrated probabilities, delayed-label performance monitoring, investigator feedback retraining, or multi-year temporal evaluation and entity-aware/time-block uncertainty estimates.
