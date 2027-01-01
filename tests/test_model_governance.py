@@ -526,32 +526,32 @@ def test_database_prevents_unlogged_model_state_and_deployment_changes(tmp_path)
         rationale="Approval does not waive the signed held-out bootstrap metrics requirement.",
     )
     with sessions() as session:
-        _append_event(
-            session,
-            action="BOOTSTRAP",
-            model_version_id=invalid_bootstrap,
-            actor_user_id=admin_id,
-            rationale="Direct SQL-style bootstrap attempt with no held-out metrics.",
-            environment="development",
-            previous_model_version_id=None,
-            new_model_version_id=invalid_bootstrap,
-        )
         with pytest.raises(IntegrityError):
+            _append_event(
+                session,
+                action="BOOTSTRAP",
+                model_version_id=invalid_bootstrap,
+                actor_user_id=admin_id,
+                rationale="Direct SQL-style bootstrap attempt with no held-out metrics.",
+                environment="development",
+                previous_model_version_id=None,
+                new_model_version_id=invalid_bootstrap,
+            )
             session.commit()
         session.rollback()
 
     with sessions() as session:
-        _append_event(
-            session,
-            action="ROLLBACK",
-            model_version_id=candidate_a["model_version"],
-            actor_user_id=admin_id,
-            rationale="Direct rollback without a current predecessor must be rejected.",
-            environment="testing",
-            previous_model_version_id=None,
-            new_model_version_id=candidate_a["model_version"],
-        )
         with pytest.raises(IntegrityError):
+            _append_event(
+                session,
+                action="ROLLBACK",
+                model_version_id=candidate_a["model_version"],
+                actor_user_id=admin_id,
+                rationale="Direct rollback without a current predecessor must be rejected.",
+                environment="testing",
+                previous_model_version_id=None,
+                new_model_version_id=candidate_a["model_version"],
+            )
             session.commit()
         session.rollback()
 

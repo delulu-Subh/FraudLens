@@ -357,17 +357,17 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
         rationale="Approval must not bypass the signed held-out bootstrap metric requirement.",
     )
     with sessions() as session:
-        _append_event(
-            session,
-            action="BOOTSTRAP",
-            model_version_id=bad_metrics_version,
-            actor_user_id=admin_id,
-            rationale="Direct bootstrap attempt without signed held-out metrics.",
-            environment=f"bad-{suffix}",
-            previous_model_version_id=None,
-            new_model_version_id=bad_metrics_version,
-        )
         with pytest.raises(DBAPIError):
+            _append_event(
+                session,
+                action="BOOTSTRAP",
+                model_version_id=bad_metrics_version,
+                actor_user_id=admin_id,
+                rationale="Direct bootstrap attempt without signed held-out metrics.",
+                environment=f"bad-{suffix}",
+                previous_model_version_id=None,
+                new_model_version_id=bad_metrics_version,
+            )
             session.commit()
         session.rollback()
 
@@ -403,17 +403,17 @@ def test_postgres_model_registry_guards_direct_sql_state_changes():
     )
 
     with sessions() as session:
-        _append_event(
-            session,
-            action="ROLLBACK",
-            model_version_id=candidate_a,
-            actor_user_id=admin_id,
-            rationale="Direct rollback attempt omits the active predecessor.",
-            environment=environment,
-            previous_model_version_id=None,
-            new_model_version_id=candidate_a,
-        )
         with pytest.raises(DBAPIError):
+            _append_event(
+                session,
+                action="ROLLBACK",
+                model_version_id=candidate_a,
+                actor_user_id=admin_id,
+                rationale="Direct rollback attempt omits the active predecessor.",
+                environment=environment,
+                previous_model_version_id=None,
+                new_model_version_id=candidate_a,
+            )
             session.commit()
         session.rollback()
 
