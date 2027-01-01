@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import secrets
 import uuid
 from contextlib import contextmanager
@@ -584,13 +585,19 @@ def authenticate_producer_access_token(
             return None
         access, producer = row
         tenant = session.get(Tenant, access.tenant_id)
+        access_expiry = access.expires_at
+        if access_expiry.tzinfo is None:
+            access_expiry = access_expiry.replace(tzinfo=UTC)
+        producer_expiry = producer.expires_at
+        if producer_expiry is not None and producer_expiry.tzinfo is None:
+            producer_expiry = producer_expiry.replace(tzinfo=UTC)
         if (
             not hmac.compare_digest(access.token_hash, digest)
             or access.revoked_at is not None
-            or access.expires_at <= now
+            or access_expiry <= now
             or not producer.active
             or producer.revoked_at is not None
-            or (producer.expires_at is not None and producer.expires_at <= now)
+            or (producer_expiry is not None and producer_expiry <= now)
             or producer.tenant_id != access.tenant_id
             or tenant is None
             or not tenant.active
