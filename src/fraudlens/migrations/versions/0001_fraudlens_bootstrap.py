@@ -274,6 +274,11 @@ def upgrade() -> None:
                     table.constraints.remove(constraint)
                 elif isinstance(constraint, ForeignKeyConstraint) and set(constraint.column_keys) & source_columns:
                     table.constraints.remove(constraint)
+            for index in tuple(table.indexes):
+                if {
+                    column.name for column in index.columns
+                } & source_columns:
+                    table.indexes.remove(index)
             for column_name in source_columns:
                 if column_name in table.c:
                     table._columns.remove(table.c[column_name])
