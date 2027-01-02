@@ -113,6 +113,7 @@ def test_live_primary_network_partition_fences_stale_writes_and_recovers_sentine
     stream = f"fraudlens:partition:events:{uuid.uuid4().hex}"
     value = uuid.uuid4().hex
     installed_rules: list[tuple[str, str, str]] = []
+    replica = None
 
     try:
         assert primary.ping() is True
@@ -161,13 +162,12 @@ def test_live_primary_network_partition_fences_stale_writes_and_recovers_sentine
 
         # Sentinels should promote the isolated replica while the old primary
         # remains alive and fenced from accepting writes without a good replica.
+        def promoted_address():
+            address = managed.sentinel_manager.discover_master(MASTER_NAME)
+            return address if address == (replica_host, REDIS_PORT) else None
+
         promoted_address = _wait_until(
-            lambda: (
-                managed.sentinel_manager.discover_master(MASTER_NAME)
-                if managed.sentinel_manager.discover_master(MASTER_NAME)
-                == (replica_host, REDIS_PORT)
-                else None
-            ),
+            promoted_address,
             timeout=60,
             description="Sentinel promotion during a live-primary network partition",
         )
@@ -209,9 +209,12 @@ def test_live_primary_network_partition_fences_stale_writes_and_recovers_sentine
         assert primary.get(stale_key) is None
     finally:
         _remove_partition(container, installed_rules)
-        try:
-            primary.delete(marker_key, stale_key, promoted_key, stream)
-        except redis.RedisError:
-            pass
-        primary.close()
+        for client in (replica, primary):
+            if client is None:
+                continue
+            try:
+                client.delete(marker_key, stale_key, promoted_key, stream)
+            except redis.RedisError:
+                pass
+            client.close()
         managed.close()
