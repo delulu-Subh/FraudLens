@@ -928,6 +928,19 @@ def evaluate_matured_label_drift(
                     "threshold": FEATURE_DRIFT_THRESHOLD,
                     "message": "One or more input-feature populations shifted against the preceding matured-cohort baseline; this is not a model-performance degradation finding.",
                 })
+            elif feature_drift["status"] in {
+                "FEATURE_SCHEMA_MISMATCH",
+                "FEATURE_PAYLOAD_UNAVAILABLE",
+                "PROHIBITED_FEATURE_NAMES",
+            }:
+                alerts.append({
+                    "code": "FEATURE_SCHEMA_OR_PAYLOAD_ISSUE",
+                    "category": "input_drift",
+                    "severity": "warning",
+                    "observed": feature_drift["status"],
+                    "threshold": None,
+                    "message": "Input feature payloads are not comparable with the preceding baseline; investigate the provider schema and payload contract before interpreting performance trends.",
+                })
             elif feature_drift["status"] == "WATCH":
                 alerts.append({
                     "code": "FEATURE_DISTRIBUTION_WATCH",
