@@ -94,7 +94,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [ ] p50/p95/p99 latency, concurrency, sustained load and failure-recovery evidence.
 - [x] Engineering threat model with explicit trust boundaries, implemented controls and residual-risk register.
 - [x] CI container image build, CycloneDX SBOM generation and Trivy HIGH/CRITICAL scanning with retained artifacts.
-- [ ] Resolve or obtain explicit owner-approved, time-bounded acceptance for all container HIGH/CRITICAL findings; rerun the scan before release.
+- [x] Latest CI checkpoint: production container build, SBOM generation and Trivy HIGH/CRITICAL scan gate passed. Re-run against every release candidate; this is not a substitute for ongoing image/dependency maintenance.
 - [ ] Independent penetration test and deployment-specific security review.
 
 ## Portfolio acceptance criteria
