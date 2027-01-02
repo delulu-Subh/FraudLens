@@ -7,6 +7,8 @@ import importlib
 import json
 import math
 import os
+import threading
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -239,6 +241,62 @@ def validate_provider_result(
     return validate_provider_output(result, feature_columns), None
 
 
+class _IssuerCircuitBreaker:
+    """Thread-safe, per-process circuit breaker for issuer availability failures."""
+
+    def __init__(
+        self,
+        *,
+        failure_threshold: int = 5,
+        reset_timeout_seconds: float = 30.0,
+        clock=None,
+    ):
+        if (
+            isinstance(failure_threshold, bool)
+            or not isinstance(failure_threshold, int)
+            or not 1 <= failure_threshold <= 20
+        ):
+            raise RuntimeError("Issuer circuit-breaker failure threshold must be between 1 and 20.")
+        try:
+            reset_timeout = float(reset_timeout_seconds)
+        except (TypeError, ValueError):
+            raise RuntimeError("Issuer circuit-breaker reset timeout must be numeric.") from None
+        if not math.isfinite(reset_timeout) or not 1.0 <= reset_timeout <= 300.0:
+            raise RuntimeError("Issuer circuit-breaker reset timeout must be between 1 and 300 seconds.")
+        self.failure_threshold = failure_threshold
+        self.reset_timeout_seconds = reset_timeout
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._failure_count = 0
+        self._opened_at: float | None = None
+        self._probe_in_flight = False
+
+    def before_call(self) -> None:
+        now = self._clock()
+        with self._lock:
+            if self._opened_at is None:
+                return
+            if now - self._opened_at < self.reset_timeout_seconds:
+                raise FeatureProviderError("Issuer source circuit is open; retry later.")
+            if self._probe_in_flight:
+                raise FeatureProviderError("Issuer source circuit is half-open; recovery probe is in progress.")
+            self._probe_in_flight = True
+
+    def record_success(self) -> None:
+        with self._lock:
+            self._failure_count = 0
+            self._opened_at = None
+            self._probe_in_flight = False
+
+    def record_failure(self) -> None:
+        now = self._clock()
+        with self._lock:
+            self._failure_count += 1
+            self._probe_in_flight = False
+            if self._failure_count >= self.failure_threshold:
+                self._opened_at = now
+
+
 class SignedIssuerRestFeatureProvider:
     """Fetch canonical issuer facts over mTLS and verify an Ed25519-signed response.
 
@@ -259,6 +317,8 @@ class SignedIssuerRestFeatureProvider:
         client_key_file: str | Path,
         ca_file: str | Path,
         timeout_seconds: float = 5.0,
+        circuit_breaker_failure_threshold: int = 5,
+        circuit_breaker_reset_timeout_seconds: float = 30.0,
         request_get=None,
     ):
         parsed = urlsplit(base_url)
@@ -316,6 +376,10 @@ class SignedIssuerRestFeatureProvider:
         self.client_certificate = (str(client_certificate_file), str(client_key_file))
         self.ca_file = str(ca_file)
         self.timeout_seconds = float(timeout_seconds)
+        self.circuit_breaker = _IssuerCircuitBreaker(
+            failure_threshold=circuit_breaker_failure_threshold,
+            reset_timeout_seconds=circuit_breaker_reset_timeout_seconds,
+        )
         self.request_get = request_get or requests.get
 
     @classmethod
@@ -327,8 +391,14 @@ class SignedIssuerRestFeatureProvider:
             raise RuntimeError("FRAUDLENS_ISSUER_FEATURE_MAP_JSON must be valid JSON.") from None
         try:
             timeout = float(os.getenv("FRAUDLENS_ISSUER_API_TIMEOUT_SECONDS", "5"))
+            circuit_reset_timeout = float(
+                os.getenv("FRAUDLENS_ISSUER_CIRCUIT_RESET_TIMEOUT_SECONDS", "30")
+            )
+            circuit_failure_threshold = int(
+                os.getenv("FRAUDLENS_ISSUER_CIRCUIT_FAILURE_THRESHOLD", "5")
+            )
         except ValueError:
-            raise RuntimeError("FRAUDLENS_ISSUER_API_TIMEOUT_SECONDS must be numeric.") from None
+            raise RuntimeError("Issuer timeout and circuit-breaker settings must be numeric integers or floats.") from None
         return cls(
             base_url=os.getenv("FRAUDLENS_ISSUER_API_BASE_URL", ""),
             service_token=os.getenv("FRAUDLENS_ISSUER_API_TOKEN", ""),
@@ -340,6 +410,8 @@ class SignedIssuerRestFeatureProvider:
             client_key_file=os.getenv("FRAUDLENS_ISSUER_CLIENT_KEY_FILE", ""),
             ca_file=os.getenv("FRAUDLENS_ISSUER_CA_FILE", ""),
             timeout_seconds=timeout,
+            circuit_breaker_failure_threshold=circuit_failure_threshold,
+            circuit_breaker_reset_timeout_seconds=circuit_reset_timeout,
         )
 
     def build_features(
@@ -358,6 +430,7 @@ class SignedIssuerRestFeatureProvider:
             f"{self.base_url}/v1/tenants/{tenant_id}/producers/"
             f"{quote(producer_id, safe='')}/transactions/{quote(transaction_id, safe='')}"
         )
+        self.circuit_breaker.before_call()
         response = None
         try:
             response = self.request_get(
@@ -374,7 +447,13 @@ class SignedIssuerRestFeatureProvider:
                 allow_redirects=False,
                 stream=True,
             )
-            if response.status_code != 200:
+            if response.status_code == 200:
+                self.circuit_breaker.record_success()
+            elif response.status_code == 429 or response.status_code >= 500:
+                self.circuit_breaker.record_failure()
+                raise FeatureProviderError("Issuer source is temporarily unavailable.")
+            else:
+                self.circuit_breaker.record_success()
                 raise FeatureProviderError("Issuer source returned an unexpected HTTP status.")
             response.raise_for_status()
             content = bytearray()
@@ -388,6 +467,7 @@ class SignedIssuerRestFeatureProvider:
         except FeatureProviderError:
             raise
         except (requests.RequestException, OSError, ValueError, RecursionError):
+            self.circuit_breaker.record_failure()
             raise FeatureProviderError("Issuer source lookup failed or returned invalid JSON.") from None
         finally:
             if response is not None:
