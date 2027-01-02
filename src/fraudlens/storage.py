@@ -1836,7 +1836,7 @@ def record_realtime_transaction(
         session.commit()
     except IntegrityError as exc:
         session.rollback()
-        raise DuplicateTransactionError("Transaction reference already exists.") from exc
+        raise DuplicateTransactionError("Transaction reference already exists or issuer source record was already processed.") from exc
     return event_record, case
 
 

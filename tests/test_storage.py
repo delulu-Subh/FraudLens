@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 import pandas as pd
 import pytest
 from sqlalchemy import select
@@ -192,3 +193,66 @@ def test_tenant_session_rejects_invalid_tenant_and_is_usable_on_sqlite():
             pass
     with tenant_session(sessions, 1) as session:
         assert session.scalar(select(Case.id)) is None
+
+
+def test_realtime_transaction_rejects_replayed_issuer_source_record():
+    sessions = init_database("sqlite:///:memory:")
+    event_time = datetime.now(UTC).isoformat()
+    provenance = {
+        "source_system": "issuer-sandbox",
+        "source_record_id": "issuer-record-replay-01",
+        "source_version": "revision-1",
+        "signing_key_id": "issuer-key-2027",
+        "source_event_time": event_time,
+        "source_schema_version": "issuer-v1",
+        "source_signed_at": event_time,
+        "fetched_at": event_time,
+        "signature_verified": True,
+    }
+    scored = {
+        "model_name": "logistic_regression",
+        "model_score": 0.12,
+        "risk_percentile": 30.0,
+        "risk_tier": "LOW",
+        "payload": {"Amount": 15.0},
+    }
+
+    with sessions() as session:
+        first, case = record_realtime_transaction(
+            session,
+            transaction_ref="issuer-first-reference",
+            scored_row=scored,
+            tenant_id=1,
+            producer_id="producer-replay-01",
+            event_time=event_time,
+            schema_version="issuer-v1",
+            provenance=provenance,
+        )
+        assert first.id is not None
+        assert first.provenance_verified is True
+        assert case is None
+
+    with sessions() as session:
+        with pytest.raises(
+            DuplicateTransactionError,
+            match="source record was already processed",
+        ):
+            record_realtime_transaction(
+                session,
+                transaction_ref="issuer-second-reference",
+                scored_row=scored,
+                tenant_id=1,
+                producer_id="producer-replay-01",
+                event_time=event_time,
+                schema_version="issuer-v1",
+                provenance=provenance,
+            )
+
+    with sessions() as session:
+        events = session.scalars(
+            select(TransactionEvent).where(
+                TransactionEvent.source_record_id == "issuer-record-replay-01"
+            )
+        ).all()
+        assert len(events) == 1
+        assert events[0].transaction_ref == "issuer-first-reference"
