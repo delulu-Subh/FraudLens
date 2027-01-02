@@ -354,7 +354,7 @@ def test_walk_forward_backtest_reports_fold_metrics_and_validation_stability(mon
         random_state=29,
     )
 
-    assert report["schema_version"] == 5
+    assert report["schema_version"] == 6
     assert report["configuration"]["method"] == "expanding_window_walk_forward"
     assert report["configuration"]["probability_calibration"] == "platt_sigmoid_on_separate_calibration_block"
     assert report["configuration"]["random_state"] == 29
