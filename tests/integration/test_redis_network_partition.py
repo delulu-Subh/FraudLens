@@ -5,7 +5,7 @@ import os
 import subprocess
 import time
 import uuid
-from urllib.parse import urlsplit
+import urllib.parse
 
 import pytest
 
@@ -67,6 +67,7 @@ def test_live_primary_network_partition_fences_stale_writes_and_recovers_sentine
         pytest.skip("Dedicated Redis Sentinel network-partition CI topology is required.")
 
     import redis
+
     from fraudlens.broker_client import create_broker_client
     from fraudlens.config import Settings
 
@@ -74,7 +75,7 @@ def test_live_primary_network_partition_fences_stale_writes_and_recovers_sentine
     expected_peers = {str(ipaddress.ip_address(replica_host))}
     parsed_sentinel_urls = []
     for value in sentinel_urls.split(","):
-        parsed = urlsplit(value.strip())
+        parsed = urllib.parse.urlsplit(value.strip())
         if parsed.scheme != "redis" or not parsed.hostname or not parsed.port:
             pytest.fail("Partition test Sentinel endpoints must be absolute redis://host:port URLs.")
         parsed_sentinel_urls.append((parsed.hostname, parsed.port))
