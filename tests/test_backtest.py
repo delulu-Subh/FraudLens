@@ -63,7 +63,7 @@ def test_rolling_origin_rejects_missing_time_and_invalid_fold_count():
         rolling_origin_splits(frame, ["signal", "Time"], "Class", n_splits=1)
 
 
-def test_walk_forward_backtest_reports_fold_metrics_and_stability(monkeypatch):
+def test_walk_forward_backtest_reports_fold_metrics_and_validation_stability(monkeypatch):
     monkeypatch.setattr(
         backtest_module,
         "build_supervised_models",
@@ -79,17 +79,25 @@ def test_walk_forward_backtest_reports_fold_metrics_and_stability(monkeypatch):
         random_state=29,
     )
 
+    assert report["schema_version"] == 2
     assert report["configuration"]["method"] == "expanding_window_walk_forward"
     assert report["configuration"]["probability_calibration"] == "platt_sigmoid_on_separate_calibration_block"
     assert report["configuration"]["random_state"] == 29
     assert len(report["fold_results"]) == 3
     assert len(report["model_summary"]) == 1
+    assert len(report["validation_leaderboard"]) == 1
 
     summary = report["model_summary"][0]
     assert summary["model"] == "logistic_regression"
     assert summary["folds"] == 3
     assert summary["average_precision_mean"] > 0
     assert summary["average_precision_std"] >= 0
+    assert summary["validation_rank_mean"] == 1.0
+    assert summary["validation_top_rank_count"] == 3
+    assert summary["validation_top_rank_rate"] == 1.0
+    assert summary["validation_estimated_cost_mean"] >= 0
+    assert report["validation_leaderboard"][0]["overall_validation_rank"] == 1
+    assert report["validation_leaderboard"][0]["model"] == "logistic_regression"
     assert summary["test_rows_total"] == sum(
         row["test_rows"] for row in report["fold_results"]
     )
@@ -99,6 +107,41 @@ def test_walk_forward_backtest_reports_fold_metrics_and_stability(monkeypatch):
         assert fold["test_period"]["time_min"] > fold["validation_period"]["time_max"]
         assert fold["calibration_class_counts"]["1"] > 0
         assert 0.0 <= fold["brier_score"] <= 1.0
+        assert fold["validation_rank"] == 1
+        assert fold["validation_average_precision"] > 0
+
+
+def test_validation_ranks_are_fold_local_and_tie_break_deterministically(monkeypatch):
+    monkeypatch.setattr(
+        backtest_module,
+        "build_supervised_models",
+        lambda y, random_state=42: {
+            "random_forest": TinyProbabilityModel(),
+            "logistic_regression": TinyProbabilityModel(),
+        },
+    )
+    report = backtest_module.run_walk_forward_backtest(
+        make_temporal_frame(),
+        target_column="Class",
+        model_names=["random_forest", "logistic_regression"],
+        n_splits=3,
+        min_train_fraction=0.50,
+        random_state=31,
+    )
+
+    assert len(report["fold_results"]) == 6
+    for fold_number in (1, 2, 3):
+        rows = [row for row in report["fold_results"] if row["fold"] == fold_number]
+        ranks = {row["model"]: row["validation_rank"] for row in rows}
+        assert ranks == {"logistic_regression": 1, "random_forest": 2}
+
+    leaderboard = report["validation_leaderboard"]
+    assert [row["model"] for row in leaderboard] == [
+        "logistic_regression",
+        "random_forest",
+    ]
+    assert leaderboard[0]["mean_validation_rank"] == 1.0
+    assert leaderboard[1]["mean_validation_rank"] == 2.0
 
 
 def test_backtest_rejects_unavailable_model(monkeypatch):
