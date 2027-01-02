@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from dotenv import load_dotenv
 from sqlalchemy.engine import make_url
@@ -22,6 +22,10 @@ class Settings:
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'instance' / 'fraudlens.db').as_posix()}"
     migration_database_url: str | None = None
     broker_url: str | None = None
+    broker_sentinel_urls: tuple[str, ...] = ()
+    broker_sentinel_master_name: str | None = None
+    broker_sentinel_data_url: str | None = None
+    broker_sentinel_min_other_sentinels: int = 1
     event_handler: str | None = None
     secret_key: str | None = None
     producer_token: str | None = None
@@ -68,6 +72,16 @@ class Settings:
             ),
             migration_database_url=os.getenv("FRAUDLENS_MIGRATION_DATABASE_URL"),
             broker_url=os.getenv("FRAUDLENS_BROKER_URL"),
+            broker_sentinel_urls=tuple(
+                item.strip()
+                for item in os.getenv("FRAUDLENS_BROKER_SENTINEL_URLS", "").split(",")
+                if item.strip()
+            ),
+            broker_sentinel_master_name=os.getenv("FRAUDLENS_BROKER_SENTINEL_MASTER_NAME"),
+            broker_sentinel_data_url=os.getenv("FRAUDLENS_BROKER_SENTINEL_DATA_URL"),
+            broker_sentinel_min_other_sentinels=int(
+                os.getenv("FRAUDLENS_BROKER_SENTINEL_MIN_OTHER_SENTINELS", "1")
+            ),
             event_handler=os.getenv("FRAUDLENS_EVENT_HANDLER"),
             secret_key=os.getenv("FRAUDLENS_SECRET_KEY"),
             producer_token=os.getenv("FRAUDLENS_PRODUCER_TOKEN"),
@@ -111,6 +125,50 @@ class Settings:
                 os.getenv("FRAUDLENS_MONITORING_WEBHOOK_TIMEOUT_SECONDS", "5")
             ),
         )
+
+    @property
+    def broker_configured(self) -> bool:
+        """Whether exactly one complete direct or Sentinel broker configuration exists."""
+        sentinel_values = bool(
+            self.broker_sentinel_urls
+            or self.broker_sentinel_master_name
+            or self.broker_sentinel_data_url
+        )
+        if sentinel_values:
+            return bool(
+                not self.broker_url
+                and len(self.broker_sentinel_urls) >= 3
+                and self.broker_sentinel_master_name
+                and self.broker_sentinel_data_url
+            )
+        return bool(self.broker_url)
+
+    @staticmethod
+    def _validate_tls_redis_url(
+        value: str | None,
+        setting_name: str,
+        *,
+        require_password: bool = False,
+        require_explicit_port: bool = False,
+    ) -> None:
+        parsed = urlsplit(value or "")
+        options = parse_qs(parsed.query, keep_blank_values=True)
+        if (
+            parsed.scheme != "rediss"
+            or not parsed.hostname
+            or (parsed.username is not None and not parsed.password)
+            or (require_explicit_port and parsed.port is None)
+            or options.get("ssl_cert_reqs", [""])[-1].lower() != "required"
+            or options.get("ssl_check_hostname", ["true"])[-1].lower()
+            not in {"true", "1", "yes"}
+            or (require_password and not parsed.password)
+            or parsed.fragment
+        ):
+            authentication = " with an ACL password" if require_password else ""
+            raise RuntimeError(
+                f"{setting_name} must be an authenticated{authentication} rediss:// URL "
+                "with ssl_cert_reqs=required and hostname verification enabled."
+            )
 
     def validate_monitoring_notifications(self) -> bool:
         """Validate the optional external monitoring notification destination."""
@@ -243,13 +301,68 @@ class Settings:
             raise RuntimeError(
                 "Production rate limiting requires TLS Redis storage with ssl_cert_reqs=required."
             )
-        if (
-            not self.broker_url
-            or not self.broker_url.startswith("rediss://")
-            or "ssl_cert_reqs=required" not in self.broker_url
-        ):
-            raise RuntimeError(
-                "Production event delivery requires FRAUDLENS_BROKER_URL using TLS Redis Streams."
+        sentinel_mode = bool(
+            self.broker_sentinel_urls
+            or self.broker_sentinel_master_name
+            or self.broker_sentinel_data_url
+        )
+        if sentinel_mode:
+            if self.broker_url:
+                raise RuntimeError(
+                    "Use FRAUDLENS_BROKER_URL for direct Redis or Sentinel settings, not both."
+                )
+            if (
+                len(self.broker_sentinel_urls) < 3
+                or len(set(self.broker_sentinel_urls)) != len(self.broker_sentinel_urls)
+                or not self.broker_sentinel_master_name
+                or len(self.broker_sentinel_master_name) > 80
+                or not all(
+                    char.isalnum() or char in "._-"
+                    for char in self.broker_sentinel_master_name
+                )
+            ):
+                raise RuntimeError(
+                    "Sentinel mode requires at least three unique FRAUDLENS_BROKER_SENTINEL_URLS "
+                    "and a valid FRAUDLENS_BROKER_SENTINEL_MASTER_NAME."
+                )
+            if (
+                isinstance(self.broker_sentinel_min_other_sentinels, bool)
+                or not isinstance(self.broker_sentinel_min_other_sentinels, int)
+                or not 1
+                <= self.broker_sentinel_min_other_sentinels
+                <= len(self.broker_sentinel_urls) - 2
+            ):
+                raise RuntimeError(
+                    "FRAUDLENS_BROKER_SENTINEL_MIN_OTHER_SENTINELS must allow one Sentinel "
+                    "to be unavailable while retaining a peer."
+                )
+            addresses = set()
+            for sentinel_url in self.broker_sentinel_urls:
+                self._validate_tls_redis_url(
+                    sentinel_url,
+                    "FRAUDLENS_BROKER_SENTINEL_URLS",
+                    require_password=True,
+                    require_explicit_port=True,
+                )
+                parsed = urlsplit(sentinel_url)
+                address = (parsed.hostname, parsed.port)
+                if address in addresses:
+                    raise RuntimeError("FRAUDLENS_BROKER_SENTINEL_URLS must use unique host/port pairs.")
+                addresses.add(address)
+                sentinel_db = parse_qs(parsed.query).get(
+                    "db", [parsed.path.strip("/") or "0"]
+                )[-1]
+                if sentinel_db != "0":
+                    raise RuntimeError("Redis Sentinel control-plane URLs must use database 0.")
+            self._validate_tls_redis_url(
+                self.broker_sentinel_data_url,
+                "FRAUDLENS_BROKER_SENTINEL_DATA_URL",
+                require_password=True,
+            )
+        else:
+            self._validate_tls_redis_url(
+                self.broker_url,
+                "FRAUDLENS_BROKER_URL",
             )
         if not self.model_public_key_file or not self.model_public_key_file.is_file():
             raise RuntimeError("FRAUDLENS_MODEL_PUBLIC_KEY_FILE must point to an Ed25519 public key.")

@@ -482,16 +482,19 @@ def main() -> None:
     if args.command == "replay-dlq":
         if settings.environment == "production":
             settings.validate_production()
-        if not settings.broker_url:
-            raise SystemExit("Set FRAUDLENS_BROKER_URL to a Redis Streams endpoint.")
+        if not settings.broker_configured:
+            raise SystemExit(
+                "Configure FRAUDLENS_BROKER_URL or the complete FRAUDLENS_BROKER_SENTINEL_* settings."
+            )
         try:
-            from redis import Redis
+            from fraudlens.broker_client import create_broker_client
+            broker = create_broker_client(settings)
         except ImportError as exc:
             raise SystemExit("Install Redis support with pip install -e '.[web]'.") from exc
         from fraudlens.storage import init_database
         from fraudlens.stream_replay import replay_dead_letter
 
-        broker = Redis.from_url(settings.broker_url, decode_responses=True)
+
         try:
             broker.ping()
             result = replay_dead_letter(
@@ -512,8 +515,10 @@ def main() -> None:
                 raise SystemExit(
                     "Production consumers require FRAUDLENS_EVENT_HANDLER=module:factory."
                 )
-        if not settings.broker_url:
-            raise SystemExit("Set FRAUDLENS_BROKER_URL to a Redis Streams endpoint.")
+        if not settings.broker_configured:
+            raise SystemExit(
+                "Configure FRAUDLENS_BROKER_URL or the complete FRAUDLENS_BROKER_SENTINEL_* settings."
+            )
         if args.batch_size < 1 or args.batch_size > 1000:
             raise SystemExit("Consumer batch size must be between 1 and 1000.")
         if not 0 <= args.block_ms <= 30000 or args.claim_idle_ms < 1000:
@@ -521,7 +526,8 @@ def main() -> None:
         if args.max_delivery_attempts < 1:
             raise SystemExit("Consumer max delivery attempts must be positive.")
         try:
-            from redis import Redis
+            from fraudlens.broker_client import create_broker_client
+            broker = create_broker_client(settings)
         except ImportError as exc:
             raise SystemExit("Install Redis support with pip install -e '.[web]'.") from exc
         from uuid import uuid4
@@ -539,7 +545,7 @@ def main() -> None:
             else ConsoleEventHandler()
         )
         consumer_name = args.consumer_name or f"consumer-{uuid4().hex[:12]}"
-        broker = Redis.from_url(settings.broker_url, decode_responses=True)
+
         try:
             # The supervised worker owns broker retries and circuit-breaker recovery.
             run_consumer(
@@ -562,18 +568,21 @@ def main() -> None:
     if args.command == "outbox-worker":
         if settings.environment == "production":
             settings.validate_production()
-        if not settings.broker_url:
-            raise SystemExit("Set FRAUDLENS_BROKER_URL to a Redis Streams endpoint.")
+        if not settings.broker_configured:
+            raise SystemExit(
+                "Configure FRAUDLENS_BROKER_URL or the complete FRAUDLENS_BROKER_SENTINEL_* settings."
+            )
         if args.batch_size < 1 or args.max_attempts < 1 or args.poll_interval <= 0:
             raise SystemExit("Worker batch size, max attempts and poll interval must be positive.")
         try:
-            from redis import Redis
+            from fraudlens.broker_client import create_broker_client
+            broker = create_broker_client(settings)
         except ImportError as exc:
             raise SystemExit("Install Redis support with pip install -e '.[web]'.") from exc
         from fraudlens.outbox import run_worker
         from fraudlens.storage import init_database
 
-        broker = Redis.from_url(settings.broker_url, decode_responses=True)
+
         try:
             # The supervised worker owns broker retries and circuit-breaker recovery.
             run_worker(

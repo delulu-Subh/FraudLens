@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import pytest
+from redis import Redis
+
+from fraudlens.broker_client import ManagedSentinelRedis, create_broker_client
+from fraudlens.config import Settings
+
+
+def _settings():
+    sentinel_template = (
+        "rediss://sentinel-app:sentinel-secret@sentinel-1.example:26379/0"
+        "?ssl_cert_reqs=required&ssl_ca_certs=/run/secrets/redis-ca.pem"
+    )
+    urls = tuple(
+        sentinel_template.replace("sentinel-1.example", f"sentinel-{index}.example")
+        for index in range(1, 4)
+    )
+    return Settings(
+        broker_sentinel_urls=urls,
+        broker_sentinel_master_name="fraudlens-master",
+        broker_sentinel_data_url=(
+            "rediss://fraudlens:node-secret@unused-seed.example:6379/2"
+            "?ssl_cert_reqs=required&ssl_ca_certs=/run/secrets/redis-ca.pem"
+        ),
+        broker_sentinel_min_other_sentinels=1,
+    )
+
+
+def test_direct_broker_mode_remains_backward_compatible():
+    client = create_broker_client(Settings(broker_url="redis://127.0.0.1:6379/2"))
+    assert isinstance(client, Redis)
+    assert client.connection_pool.connection_kwargs["host"] == "127.0.0.1"
+    assert client.connection_pool.connection_kwargs["db"] == 2
+    assert client.connection_pool.connection_kwargs["decode_responses"] is True
+    client.close()
+
+
+def test_sentinel_client_uses_separate_tls_acl_credentials():
+    client = create_broker_client(_settings())
+    manager = client.sentinel_manager
+
+    assert isinstance(client, ManagedSentinelRedis)
+    assert manager.min_other_sentinels == 1
+    assert manager.sentinel_kwargs["username"] == "sentinel-app"
+    assert manager.sentinel_kwargs["password"] == "sentinel-secret"
+    assert manager.sentinel_kwargs["ssl"] is True
+    assert manager.sentinel_kwargs["ssl_ca_certs"] == "/run/secrets/redis-ca.pem"
+    assert manager.connection_kwargs["username"] == "fraudlens"
+    assert manager.connection_kwargs["password"] == "node-secret"
+    assert manager.connection_kwargs["ssl"] is True
+    assert manager.connection_kwargs["ssl_ca_certs"] == "/run/secrets/redis-ca.pem"
+    assert manager.connection_kwargs["db"] == 2
+    assert client.managed_client.connection_pool.check_connection is True
+    assert [node.connection_pool.connection_kwargs["host"] for node in manager.sentinels] == [
+        "sentinel-1.example",
+        "sentinel-2.example",
+        "sentinel-3.example",
+    ]
+    client.close()
+
+
+def test_sentinel_client_rejects_inconsistent_control_plane_credentials():
+    settings = _settings()
+    inconsistent = Settings(
+        broker_sentinel_urls=(
+            settings.broker_sentinel_urls[0],
+            settings.broker_sentinel_urls[1].replace("sentinel-secret", "different-secret"),
+            settings.broker_sentinel_urls[2],
+        ),
+        broker_sentinel_master_name=settings.broker_sentinel_master_name,
+        broker_sentinel_data_url=settings.broker_sentinel_data_url,
+        broker_sentinel_min_other_sentinels=1,
+    )
+    with pytest.raises(RuntimeError, match="same authentication and TLS options"):
+        create_broker_client(inconsistent)
+
+
+def test_sentinel_client_rejects_duplicate_sentinel_endpoints():
+    settings = _settings()
+    duplicate = Settings(
+        broker_sentinel_urls=(
+            settings.broker_sentinel_urls[0],
+            settings.broker_sentinel_urls[0],
+            settings.broker_sentinel_urls[2],
+        ),
+        broker_sentinel_master_name=settings.broker_sentinel_master_name,
+        broker_sentinel_data_url=settings.broker_sentinel_data_url,
+        broker_sentinel_min_other_sentinels=1,
+    )
+    with pytest.raises(RuntimeError, match="unique"):
+        create_broker_client(duplicate)
+
+
+def test_sentinel_client_closes_master_and_control_plane_clients():
+    client = create_broker_client(_settings())
+    master = client.managed_client
+    sentinel_clients = list(client.sentinel_manager.sentinels)
+
+    client.close()
+    client.close()
+
+    assert master.connection_pool._created_connections == 0
+    assert all(item.connection_pool._created_connections == 0 for item in sentinel_clients)

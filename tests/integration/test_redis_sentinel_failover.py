@@ -93,11 +93,21 @@ def test_real_redis_sentinel_promotes_replica_and_application_breaker_recovers(
         socket_connect_timeout=1,
         socket_timeout=1,
     )
-    managed_master = sentinel_manager.master_for(
-        MASTER_NAME,
-        decode_responses=True,
-        socket_connect_timeout=1,
-        socket_timeout=1,
+    from fraudlens.broker_client import create_broker_client
+    from fraudlens.config import Settings
+
+    managed_master = create_broker_client(
+        Settings(
+            broker_sentinel_urls=tuple(
+                item.strip()
+                for item in os.environ["FRAUDLENS_TEST_REDIS_SENTINEL_URLS"].split(",")
+                if item.strip()
+            ),
+            broker_sentinel_master_name=MASTER_NAME,
+            # The Sentinel discovery result replaces this seed address on connect.
+            broker_sentinel_data_url="redis://unused-data-seed:6379/0",
+            broker_sentinel_min_other_sentinels=1,
+        )
     )
 
     marker_key = f"fraudlens:sentinel:marker:{uuid.uuid4().hex}"

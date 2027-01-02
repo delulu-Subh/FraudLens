@@ -1,0 +1,142 @@
+"""Redis broker client construction for direct and Sentinel-managed deployments."""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import urlsplit
+
+from fraudlens.config import Settings
+
+
+class ManagedSentinelRedis:
+    """Own a Sentinel-backed Redis client and the Sentinel control-plane clients."""
+
+    def __init__(self, client, sentinel_manager):
+        self._client = client
+        self._sentinel_manager = sentinel_manager
+        self._closed = False
+
+    @property
+    def sentinel_manager(self):
+        return self._sentinel_manager
+
+    @property
+    def managed_client(self):
+        return self._client
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        errors: list[str] = []
+        try:
+            self._client.close()
+        except Exception as exc:
+            errors.append(type(exc).__name__)
+        for sentinel_client in self._sentinel_manager.sentinels:
+            try:
+                sentinel_client.close()
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+        if errors:
+            raise RuntimeError(
+                "Redis Sentinel client cleanup failed (" + ",".join(errors) + ")."
+            )
+
+
+def _client_connection_kwargs(Redis, url: str) -> dict[str, Any]:
+    """Parse a Redis URL through redis-py's URL parser without opening a connection."""
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"redis", "rediss"} or not parsed.hostname:
+        raise RuntimeError("Redis connection URL must be an absolute redis:// or rediss:// URL.")
+    client = Redis.from_url(url, decode_responses=True)
+    try:
+        kwargs = dict(client.connection_pool.connection_kwargs)
+    finally:
+        client.close()
+    kwargs["decode_responses"] = True
+    return kwargs
+
+
+def create_broker_client(settings: Settings):
+    """Create a direct Redis client or an ACL/TLS Sentinel-managed primary client.
+
+    Sentinel mode uses separate URLs for Sentinel control-plane and Redis data-node
+    connections. The data URL's hostname/port are seed placeholders; the Sentinel
+    connection pool replaces them with the currently advertised master address.
+    """
+    try:
+        from redis import Redis
+        from redis.sentinel import Sentinel
+    except ImportError:
+        raise
+
+    sentinel_urls = settings.broker_sentinel_urls
+    sentinel_mode = bool(
+        sentinel_urls
+        or settings.broker_sentinel_master_name
+        or settings.broker_sentinel_data_url
+    )
+    if not sentinel_mode:
+        if not settings.broker_url:
+            raise RuntimeError("No Redis broker connection is configured.")
+        return Redis.from_url(settings.broker_url, decode_responses=True)
+
+    if (
+        len(sentinel_urls) < 1
+        or not settings.broker_sentinel_master_name
+        or not settings.broker_sentinel_data_url
+    ):
+        raise RuntimeError("Redis Sentinel broker configuration is incomplete.")
+
+    addresses: list[tuple[str, int]] = []
+    common_sentinel_kwargs: dict[str, Any] | None = None
+    for sentinel_url in sentinel_urls:
+        parsed = urlsplit(sentinel_url)
+        if parsed.scheme not in {"redis", "rediss"} or not parsed.hostname:
+            raise RuntimeError("Sentinel URLs must be absolute redis:// or rediss:// URLs.")
+        if parsed.fragment:
+            raise RuntimeError("Sentinel URLs must not contain fragments.")
+        kwargs = _client_connection_kwargs(Redis, sentinel_url)
+        host = str(kwargs.pop("host", parsed.hostname))
+        port = int(kwargs.pop("port", parsed.port or 26379))
+        database = kwargs.pop("db", 0)
+        if int(database) != 0:
+            raise RuntimeError("Redis Sentinel control-plane URLs must use database 0.")
+        if (host, port) in addresses:
+            raise RuntimeError("Redis Sentinel addresses must be unique.")
+        addresses.append((host, port))
+        if common_sentinel_kwargs is None:
+            common_sentinel_kwargs = kwargs
+        elif kwargs != common_sentinel_kwargs:
+            raise RuntimeError(
+                "All Sentinel URLs must use the same authentication and TLS options."
+            )
+
+    if not common_sentinel_kwargs:
+        raise RuntimeError("Redis Sentinel control-plane connection settings are missing.")
+
+    node_kwargs = _client_connection_kwargs(Redis, settings.broker_sentinel_data_url)
+    node_kwargs.pop("host", None)
+    node_kwargs.pop("port", None)
+    node_kwargs.setdefault("socket_connect_timeout", 5)
+    node_kwargs.setdefault("socket_timeout", 5)
+
+    sentinel_kwargs = dict(common_sentinel_kwargs)
+    sentinel_kwargs.setdefault("socket_connect_timeout", 5)
+    sentinel_kwargs.setdefault("socket_timeout", 5)
+    sentinel_manager = Sentinel(
+        addresses,
+        min_other_sentinels=settings.broker_sentinel_min_other_sentinels,
+        sentinel_kwargs=sentinel_kwargs,
+        **node_kwargs,
+    )
+    client = sentinel_manager.master_for(
+        settings.broker_sentinel_master_name,
+        decode_responses=True,
+        check_connection=True,
+    )
+    return ManagedSentinelRedis(client, sentinel_manager)

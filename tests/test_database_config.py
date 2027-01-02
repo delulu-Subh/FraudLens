@@ -107,3 +107,91 @@ def test_production_rejects_development_producer_token():
     )
     with pytest.raises(RuntimeError, match="FRAUDLENS_PRODUCER_TOKEN is development-only"):
         settings.validate_production()
+
+
+
+def test_production_accepts_authenticated_tls_sentinel_broker_with_one_peer_tolerated():
+    sentinel_urls = tuple(
+        f"rediss://sentinel-user:sentinel-pass@sentinel-{index}.example:26379/0"
+        "?ssl_cert_reqs=required&ssl_ca_certs=/run/secrets/redis-ca.pem"
+        for index in range(1, 4)
+    )
+    settings = Settings(
+        environment="production",
+        secret_key="s" * 48,
+        oidc_issuer="https://identity.example/issuer",
+        oidc_client_id="fraudlens-test",
+        oidc_client_secret="not-a-real-secret",
+        oidc_redirect_uri="https://fraudlens.example/auth/oidc/callback",
+        database_url=(
+            "postgresql+psycopg://runtime:secret@db.example:5432/fraudlens"
+            "?sslmode=verify-full"
+        ),
+        feature_provider="issuer_adapter:create_provider",
+        rate_limit_storage_uri="rediss://rate-limit:6379/0?ssl_cert_reqs=required",
+        broker_sentinel_urls=sentinel_urls,
+        broker_sentinel_master_name="fraudlens-master",
+        broker_sentinel_data_url=(
+            "rediss://redis-app:redis-pass@unused-seed:6379/0"
+            "?ssl_cert_reqs=required&ssl_ca_certs=/run/secrets/redis-ca.pem"
+        ),
+        broker_sentinel_min_other_sentinels=1,
+    )
+    settings.validate_production()
+    assert settings.broker_configured is True
+
+
+def test_production_rejects_sentinel_mode_without_three_members():
+    settings = Settings(
+        environment="production",
+        secret_key="s" * 48,
+        oidc_issuer="https://identity.example/issuer",
+        oidc_client_id="fraudlens-test",
+        oidc_client_secret="not-a-real-secret",
+        oidc_redirect_uri="https://fraudlens.example/auth/oidc/callback",
+        database_url=(
+            "postgresql+psycopg://runtime:secret@db.example:5432/fraudlens"
+            "?sslmode=verify-full"
+        ),
+        feature_provider="issuer_adapter:create_provider",
+        rate_limit_storage_uri="rediss://rate-limit:6379/0?ssl_cert_reqs=required",
+        broker_sentinel_urls=(
+            "rediss://sentinel:sentinel-pass@sentinel-1:26379/0?ssl_cert_reqs=required",
+            "rediss://sentinel:sentinel-pass@sentinel-2:26379/0?ssl_cert_reqs=required",
+        ),
+        broker_sentinel_master_name="fraudlens-master",
+        broker_sentinel_data_url=(
+            "rediss://redis:redis-pass@seed:6379/0?ssl_cert_reqs=required"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="at least three unique"):
+        settings.validate_production()
+
+
+def test_production_rejects_sentinel_without_verified_tls_or_acl_password():
+    sentinel_urls = tuple(
+        f"rediss://sentinel-user:sentinel-pass@sentinel-{index}.example:26379/0"
+        "?ssl_cert_reqs=required"
+        for index in range(1, 4)
+    )
+    settings = Settings(
+        environment="production",
+        secret_key="s" * 48,
+        oidc_issuer="https://identity.example/issuer",
+        oidc_client_id="fraudlens-test",
+        oidc_client_secret="not-a-real-secret",
+        oidc_redirect_uri="https://fraudlens.example/auth/oidc/callback",
+        database_url=(
+            "postgresql+psycopg://runtime:secret@db.example:5432/fraudlens"
+            "?sslmode=verify-full"
+        ),
+        feature_provider="issuer_adapter:create_provider",
+        rate_limit_storage_uri="rediss://rate-limit:6379/0?ssl_cert_reqs=required",
+        broker_sentinel_urls=tuple(url.replace("rediss://", "redis://") for url in sentinel_urls),
+        broker_sentinel_master_name="fraudlens-master",
+        broker_sentinel_data_url=(
+            "rediss://redis:redis-pass@seed:6379/0?ssl_cert_reqs=required"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="FRAUDLENS_BROKER_SENTINEL_URLS"):
+        settings.validate_production()
