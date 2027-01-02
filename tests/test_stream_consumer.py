@@ -6,6 +6,12 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import select
 
+from fraudlens.broker_resilience import (
+    BrokerCircuitBreaker,
+    BrokerCircuitOpen,
+    BrokerCommandError,
+    CircuitBreakingRedis,
+)
 from fraudlens.storage import ConsumedEventReceipt, init_database
 from fraudlens.stream_consumer import (
     ConsumerEventError,
@@ -354,3 +360,48 @@ def test_consumer_receipt_prevents_duplicate_signed_webhook_side_effects():
     assert len(sent) == 1
     assert sent[0][1]["headers"]["Idempotency-Key"] == fields["event_id"]
     assert sent[0][1]["headers"]["X-FraudLens-Event-ID"] == fields["event_id"]
+
+
+def test_consumer_broker_command_failure_opens_circuit_and_fails_fast():
+    sessions = init_database("sqlite:///:memory:")
+    raw_redis = FakeRedisConsumer()
+    raw_calls = {"read": 0}
+
+    def unavailable_read(*_args, **_kwargs):
+        raw_calls["read"] += 1
+        raise ConnectionError("private endpoint and credential detail")
+
+    raw_redis.xreadgroup = unavailable_read
+    breaker = BrokerCircuitBreaker(failure_threshold=1, reset_timeout_seconds=60)
+    redis = CircuitBreakingRedis(raw_redis, breaker=breaker)
+
+    with pytest.raises(BrokerCommandError) as error:
+        consume_once(
+            sessions,
+            redis,
+            RecordingHandler(),
+            consumer_name="consumer-circuit",
+            block_ms=0,
+        )
+    assert "private endpoint" not in str(error.value)
+    assert breaker.is_open is True
+
+    with pytest.raises(BrokerCircuitOpen):
+        consume_once(
+            sessions,
+            redis,
+            RecordingHandler(),
+            consumer_name="consumer-circuit",
+            block_ms=0,
+        )
+    assert raw_calls["read"] == 1
+
+
+def test_consumer_group_already_exists_is_not_counted_as_broker_failure():
+    raw_redis = FakeRedisConsumer()
+    breaker = BrokerCircuitBreaker(failure_threshold=1, reset_timeout_seconds=60)
+    redis = CircuitBreakingRedis(raw_redis, breaker=breaker)
+    redis.xgroup_create("fraudlens:events", "workers")
+    with pytest.raises(RuntimeError, match="BUSYGROUP"):
+        redis.xgroup_create("fraudlens:events", "workers")
+    assert breaker.is_open is False

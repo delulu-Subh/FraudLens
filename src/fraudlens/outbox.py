@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select, update
 
+from fraudlens.broker_resilience import BrokerCircuitOpen, BrokerCircuitBreaker, CircuitBreakingRedis
 from fraudlens.storage import OutboxEvent, Tenant, tenant_session
 
 
@@ -48,6 +49,8 @@ def dispatch_once(
 
     if not isinstance(tenant_id, int) or tenant_id < 1:
         raise ValueError("A positive tenant_id is required for outbox dispatch.")
+    if isinstance(redis_client, CircuitBreakingRedis) and redis_client.is_open:
+        return {"claimed": 0, "published": 0, "retried": 0, "dead_lettered": 0, "errors": 0}
     now = datetime.now(UTC)
     lease_deadline = now + timedelta(seconds=lease_seconds)
     claimed: list[dict[str, Any]] = []
@@ -100,7 +103,7 @@ def dispatch_once(
         "errors": 0,
     }
 
-    for item in claimed:
+    for item_index, item in enumerate(claimed):
         fields = {
             "event_id": item["id"],
             "tenant_id": str(item["tenant_id"]),
@@ -110,6 +113,11 @@ def dispatch_once(
         }
         try:
             redis_client.xadd(stream_name, fields)
+        except BrokerCircuitOpen:
+            counters["errors"] += 1
+            for unattempted in claimed[item_index:]:
+                _release_unattempted_claim(session_factory, unattempted, tenant_id=tenant_id)
+            break
         except Exception as exc:
             counters["errors"] += 1
             current_state = _record_failure(
@@ -228,6 +236,31 @@ def _record_failure(
     return "dead" if dead_letter_published else "pending"
 
 
+def _release_unattempted_claim(
+    session_factory,
+    item: dict[str, Any],
+    *,
+    tenant_id: int,
+) -> None:
+    """Release a lease not sent because the broker circuit opened."""
+    with tenant_session(session_factory, tenant_id) as session:
+        session.execute(
+            update(OutboxEvent)
+            .where(
+                OutboxEvent.id == item["id"],
+                OutboxEvent.status == "processing",
+                OutboxEvent.lease_token == item["lease_token"],
+            )
+            .values(
+                status="pending",
+                attempts=OutboxEvent.attempts - 1,
+                lease_until=None,
+                lease_token=None,
+            )
+        )
+        session.commit()
+
+
 def run_worker(
     session_factory,
     redis_client,
@@ -240,6 +273,11 @@ def run_worker(
     """Run the outbox dispatcher until interrupted or one batch is processed."""
     if poll_interval_seconds <= 0:
         raise ValueError("poll_interval_seconds must be positive.")
+    if not isinstance(redis_client, CircuitBreakingRedis):
+        redis_client = CircuitBreakingRedis(
+            redis_client,
+            breaker=BrokerCircuitBreaker.from_env(),
+        )
     while True:
         with session_factory() as session:
             tenant_ids = session.scalars(

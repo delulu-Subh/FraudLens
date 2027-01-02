@@ -13,6 +13,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from fraudlens.broker_resilience import (
+    BrokerCircuitOpen,
+    BrokerCommandError,
+    BrokerCircuitBreaker,
+    CircuitBreakingRedis,
+)
 from fraudlens.storage import ConsumedEventReceipt, Tenant, tenant_session
 
 
@@ -284,6 +290,8 @@ def consume_once(
                 )
             else:
                 result["failed"] += 1
+        except (BrokerCircuitOpen, BrokerCommandError):
+            raise
         except Exception as exc:
             deliveries = _delivery_count(redis_client, stream_name, group_name, message_id)
             if deliveries >= max_delivery_attempts and _dead_letter(
@@ -316,6 +324,8 @@ def _delivery_count(redis_client, stream_name: str, group_name: str, message_id:
             max=message_id,
             count=1,
         )
+    except (BrokerCircuitOpen, BrokerCommandError):
+        raise
     except Exception:
         return 0
     if not pending:
@@ -359,6 +369,8 @@ def _dead_letter(
             },
         )
         return True
+    except (BrokerCircuitOpen, BrokerCommandError):
+        raise
     except Exception:
         return False
 
@@ -378,8 +390,14 @@ def run_consumer(
     once: bool = False,
 ) -> None:
     """Run a supervised Redis Streams consumer process."""
+    if not isinstance(redis_client, CircuitBreakingRedis):
+        redis_client = CircuitBreakingRedis(
+            redis_client,
+            breaker=BrokerCircuitBreaker.from_env(),
+        )
     while True:
-        result = consume_once(
+        try:
+            result = consume_once(
             session_factory,
             redis_client,
             handler,
@@ -389,8 +407,19 @@ def run_consumer(
             batch_size=batch_size,
             block_ms=block_ms,
             claim_idle_ms=claim_idle_ms,
-            max_delivery_attempts=max_delivery_attempts,
-        )
+                max_delivery_attempts=max_delivery_attempts,
+            )
+        except (BrokerCircuitOpen, BrokerCommandError) as exc:
+            print(
+                json.dumps(
+                    {"broker_status": "degraded", "error": type(exc).__name__},
+                    sort_keys=True,
+                )
+            )
+            if once:
+                return
+            time.sleep(0.5)
+            continue
         if result["received"]:
             print(json.dumps(result, sort_keys=True))
         if once:

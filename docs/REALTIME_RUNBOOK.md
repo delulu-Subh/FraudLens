@@ -2,6 +2,22 @@
 
 FraudLens currently demonstrates a near-real-time fraud scoring and investigation workflow. It does not connect to a bank, merchant acquirer, card network or payment authorization system.
 
+
+## Redis Streams circuit breaker and outage recovery
+
+The publisher and consumer worker entry points wrap Redis Streams commands in a thread-safe, per-process circuit breaker. The default policy opens after five consecutive broker command failures and permits one half-open recovery probe after 30 seconds. Configure with:
+
+~~~text
+FRAUDLENS_BROKER_CIRCUIT_FAILURE_THRESHOLD=5
+FRAUDLENS_BROKER_CIRCUIT_RESET_TIMEOUT_SECONDS=30
+~~~
+
+The threshold accepts 1–20 failures and the reset timeout accepts 1–300 seconds. A successful Redis command closes the breaker and resets the consecutive-failure count. Redis `BUSYGROUP` during consumer-group creation is treated as an expected idempotent condition, not an outage.
+
+When the publisher circuit opens, already-claimed but not-yet-published outbox rows have their leases released and their attempt counters restored; their original retry eligibility is preserved. Rows whose Redis publish actually failed follow the existing exponential-backoff path. When the consumer circuit opens or a broker command fails, the worker logs only a sanitized error class and retries on its next loop. A message whose database receipt committed but whose ACK failed is safe to redeliver because the tenant-scoped receipt suppresses duplicate processing.
+
+This circuit breaker is process-local. Separate worker processes have independent breaker state; it is not a distributed lock or a broker failover mechanism. Redis availability, persistence, replication, backup and failover must still be provisioned and tested in the deployment environment. During an outage, do not manually delete pending stream entries or outbox records. Restore broker service, verify worker recovery and queue drainage, then inspect DLQ growth and replay records only through the guarded replay commands.
+
 ## Prerequisites
 
 - Python 3.11–3.13.

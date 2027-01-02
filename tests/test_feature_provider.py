@@ -16,9 +16,9 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from fraudlens.feature_provider import (
     FeatureProviderError,
     FeatureProviderResult,
-    _IssuerCircuitBreaker,
     SignedIssuerRestFeatureProvider,
     _canonical_json,
+    _IssuerCircuitBreaker,
     validate_provider_result,
 )
 

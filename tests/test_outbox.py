@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
+from fraudlens.broker_resilience import BrokerCircuitBreaker, CircuitBreakingRedis
 from fraudlens.outbox import dispatch_once
 from fraudlens.storage import (
     OutboxEvent,
@@ -145,3 +146,30 @@ def test_outbox_dispatch_is_scoped_to_the_requested_tenant():
     assert first["published"] == 1
     assert second["published"] == 1
     assert {fields["tenant_id"] for _, fields in broker.records} == {"1", str(tenant_two)}
+
+
+def test_outbox_circuit_breaker_releases_unattempted_leases_without_burning_retries():
+    sessions = init_database("sqlite:///:memory:")
+    for index in range(5):
+        _record(sessions, 1, f"tenant-1:circuit-{index}")
+    raw_broker = FakeRedisStreams(fail_stream="fraudlens:events")
+    breaker = BrokerCircuitBreaker(failure_threshold=2, reset_timeout_seconds=60)
+    broker = CircuitBreakingRedis(raw_broker, breaker=breaker)
+
+    result = dispatch_once(sessions, broker, tenant_id=1)
+
+    assert result["claimed"] == 5
+    assert result["published"] == 0
+    assert result["retried"] == 2
+    assert result["errors"] == 3
+    assert len(raw_broker.records) == 0
+    assert breaker.is_open is True
+
+    with sessions() as session:
+        rows = session.scalars(select(OutboxEvent).order_by(OutboxEvent.id)).all()
+        assert [row.attempts for row in rows] == [1, 1, 0, 0, 0]
+        assert all(row.status == "pending" for row in rows)
+        assert all(row.lease_token is None and row.lease_until is None for row in rows)
+        assert rows[0].available_at > datetime.now(UTC)
+        assert rows[1].available_at > datetime.now(UTC)
+        assert rows[2].available_at <= datetime.now(UTC)
