@@ -60,6 +60,21 @@ def test_robustness_cli_defaults_and_customizes_stress_parameters():
     assert custom.random_seed == 17
 
 
+def test_robustness_cli_rejects_invalid_evasion_passes():
+    import pytest
+
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            [
+                "robustness",
+                "--data",
+                "data/evaluation/holdout.csv",
+                "--evasion-passes",
+                "4",
+            ]
+        )
+
+
 def test_robustness_cli_rejects_invalid_noise_levels():
     import pytest
 
