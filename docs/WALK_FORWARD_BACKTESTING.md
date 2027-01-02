@@ -62,7 +62,7 @@ When a stable entity identifier is supplied, FraudLens additionally reports the 
 
     fraudlens backtest --data data/raw/transactions.csv --target-column is_fraud --entity-column account_id --bootstrap-replicates 1000
 
-The identifier is validated, carried as split metadata and excluded from every model feature matrix. Entity intervals resample whole test entities within negative-only, positive-only and mixed-label cluster-composition strata, conditioning on the observed number of entities in each stratum. At least ten distinct entities are required. This addresses within-entity dependence in the test window, but it does not preserve temporal dependence.
+The identifier is validated, carried as split metadata and excluded from every model feature matrix. Entity intervals resample whole test entities within negative-only, positive-only and mixed-label cluster-composition strata, conditioning on the observed number of entities in each stratum. At least ten distinct entities are required. This addresses within-entity dependence in the test window, but it does not preserve temporal dependence. It also does not make the chronological training and test windows entity-disjoint: an account may appear in historical training rows and again in a later test window. The identifier is used only for resampling metadata, never as a model feature, and raw entity values are not copied into the report.
 
 The time-block and entity-cluster intervals are deliberately reported separately. FraudLens does not combine them into a joint two-way time/entity interval. If the same accounts recur across multiple time blocks, neither marginal interval alone accounts for both dependence dimensions. The JSON explicitly reports joint uncertainty as not estimated.
 
