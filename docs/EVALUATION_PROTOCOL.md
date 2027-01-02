@@ -63,6 +63,16 @@ The threshold is selected over validation scores by minimizing the configured op
 
 The supplied costs are assumptions, not empirically estimated loss. Run a sensitivity grid. For example, vary false-negative / false-positive cost ratios across 10:1, 50:1, 100:1, and 500:1, and vary review capacity. Report whether model ranking and threshold behaviour change.
 
+### Walk-forward cost-ratio sensitivity
+
+The walk-forward command evaluates a default grid of false-negative / false-positive cost ratios: 10:1, 50:1, 100:1 and 500:1. Supply a different unique positive grid with `--cost-sensitivity-ratios 5,25,100`.
+
+For sensitivity comparisons, false-positive cost is normalized to 1.0 and false-negative cost is set to the selected ratio. This preserves the relative error penalty while avoiding a misleading dependency on arbitrary currency units. Each candidate and fold receives a separately optimized threshold from its calibrated validation scores. The model itself is not refitted for each scenario.
+
+For every ratio, compare validation-selected threshold, estimated validation cost, alert rate, precision/recall and fold-local model rank. The cross-scenario stability summary indicates how model ordering changes as the assumed relative cost changes. Inspect the separate `walk_forward_backtest_cost_sensitivity.csv` output with the JSON scenario detail.
+
+After the threshold is frozen from validation labels, compute held-out test metrics for that scenario. These test metrics are reporting-only. Never use test cost, precision, recall or AP to choose the ratio, rank a model, or change the threshold. The ratios are scenario assumptions, not empirically verified bank economics; review capacity and cost inputs still require institution-specific validation.
+
 ## Required experiment table for the final portfolio
 
 | Experiment | Split / policy | Models | Primary outputs |
