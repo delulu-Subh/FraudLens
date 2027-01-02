@@ -413,3 +413,165 @@ def test_real_redis_recovers_after_consumer_process_crashes_after_commit_before_
         redis_client.delete(stream, dead_letter)
         engine.dispose()
 
+def _crash_publisher_after_xadd(
+    database_url: str,
+    redis_url: str,
+    stream_name: str,
+    dead_letter_stream: str,
+) -> None:
+    import redis
+
+    from fraudlens.outbox import dispatch_once
+    from fraudlens.storage import init_database
+
+    class _CrashAfterXaddRedis:
+        def __init__(self, client):
+            self._client = client
+
+        def __getattr__(self, name):
+            if name == "xadd":
+                return self._xadd_then_crash
+            return getattr(self._client, name)
+
+        def _xadd_then_crash(self, *args, **kwargs):
+            self._client.xadd(*args, **kwargs)
+            # The outbox claim/lease has committed, and Redis has the event,
+            # but dispatch_once has not committed status="published".
+            os._exit(75)
+
+    sessions = init_database(database_url)
+    client = redis.Redis.from_url(
+        redis_url,
+        decode_responses=True,
+        socket_connect_timeout=3,
+        socket_timeout=3,
+    )
+    dispatch_once(
+        sessions,
+        _CrashAfterXaddRedis(client),
+        tenant_id=1,
+        lease_seconds=1,
+        stream_name=stream_name,
+        dead_letter_stream=dead_letter_stream,
+    )
+    os._exit(76)
+
+
+def test_real_redis_publisher_process_crash_after_xadd_republishes_stable_event_id_once_consumed(
+    redis_client,
+    tmp_path,
+):
+    database_path = tmp_path / "publisher-crash.sqlite"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    sessions = init_database(database_url)
+    engine = sessions.kw["bind"]
+    transaction_ref = f"tenant-1:publisher-crash-{uuid.uuid4().hex}"
+
+    with sessions() as session:
+        record_realtime_transaction(
+            session,
+            transaction_ref=transaction_ref,
+            scored_row={
+                "model_name": "publisher-crash-integration-test",
+                "model_score": 0.98,
+                "risk_percentile": 99.5,
+                "risk_tier": "HIGH",
+                "payload": {"Amount": 75.0},
+            },
+            tenant_id=1,
+            producer_id="b" * 16,
+            event_time=datetime.now(UTC).isoformat(),
+            schema_version="publisher-crash-v1",
+        )
+        outbox = session.scalar(select(OutboxEvent))
+        assert outbox is not None
+        event_id = outbox.id
+
+    stream = _unique_stream("publisher-crash")
+    dead_letter = f"{stream}:dead"
+    group = f"ci-{uuid.uuid4().hex[:20]}"
+    try:
+        context = multiprocessing.get_context("spawn")
+        worker = context.Process(
+            target=_crash_publisher_after_xadd,
+            args=(
+                database_url,
+                os.environ["FRAUDLENS_TEST_REDIS_URL"],
+                stream,
+                dead_letter,
+            ),
+        )
+        worker.start()
+        worker.join(timeout=25)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(timeout=5)
+            pytest.fail("Publisher process did not reach the deliberate post-XADD crash boundary.")
+        assert worker.exitcode == 75
+
+        first_delivery = redis_client.xrange(stream)
+        assert len(first_delivery) == 1
+        assert first_delivery[0][1]["event_id"] == event_id
+        with sessions() as session:
+            outbox = session.get(OutboxEvent, event_id)
+            assert outbox is not None
+            assert outbox.status == "processing"
+            assert outbox.attempts == 1
+            assert outbox.lease_until is not None
+
+        # The first worker died with a committed lease. Wait for that lease to
+        # expire, then verify the normal dispatcher can reclaim and republish.
+        time.sleep(1.1)
+        recovered = dispatch_once(
+            sessions,
+            redis_client,
+            tenant_id=1,
+            lease_seconds=1,
+            stream_name=stream,
+            dead_letter_stream=dead_letter,
+        )
+        assert recovered["claimed"] == 1
+        assert recovered["published"] == 1
+        assert recovered["errors"] == 0
+
+        deliveries = redis_client.xrange(stream)
+        assert len(deliveries) == 2
+        assert deliveries[0][0] != deliveries[1][0]
+        assert [entry[1]["event_id"] for entry in deliveries] == [event_id, event_id]
+
+        handler = RecordingHandler()
+        consumed = consume_once(
+            sessions,
+            redis_client,
+            handler,
+            consumer_name="publisher-recovery-consumer",
+            group_name=group,
+            stream_name=stream,
+            dead_letter_stream=dead_letter,
+            block_ms=0,
+            claim_idle_ms=1000,
+        )
+        assert consumed["received"] == 2
+        assert consumed["processed"] == 1
+        assert consumed["duplicates"] == 1
+        assert consumed["acknowledged"] == 2
+        assert handler.event_ids == [event_id]
+        assert redis_client.xpending(stream, group)["pending"] == 0
+
+        with sessions() as session:
+            outbox = session.get(OutboxEvent, event_id)
+            receipts = session.scalars(
+                select(ConsumedEventReceipt).where(
+                    ConsumedEventReceipt.tenant_id == 1,
+                    ConsumedEventReceipt.consumer_group == group,
+                    ConsumedEventReceipt.event_id == event_id,
+                )
+            ).all()
+            assert outbox is not None
+            assert outbox.status == "published"
+            assert outbox.attempts == 2
+            assert len(receipts) == 1
+    finally:
+        redis_client.delete(stream, dead_letter)
+        engine.dispose()
+
