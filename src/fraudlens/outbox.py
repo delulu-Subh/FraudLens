@@ -284,6 +284,18 @@ def run_worker(
                 select(Tenant.id).where(Tenant.active.is_(True)).order_by(Tenant.id.asc())
             ).all()
         for tenant_id in tenant_ids:
+            if isinstance(redis_client, CircuitBreakingRedis) and redis_client.is_open:
+                print(
+                    json.dumps(
+                        {
+                            "tenant_id": tenant_id,
+                            "broker_status": "degraded",
+                            "error": "BrokerCircuitOpen",
+                        },
+                        sort_keys=True,
+                    )
+                )
+                continue
             result = dispatch_once(
                 session_factory,
                 redis_client,

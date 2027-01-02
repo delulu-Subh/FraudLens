@@ -110,3 +110,32 @@ def test_redis_command_errors_do_not_expose_connector_exception_text():
         redis.xadd("events", {})
     assert "secret endpoint" not in str(error.value)
     assert "do-not-leak" not in str(error.value)
+
+
+def test_command_failures_are_not_reset_by_success_of_a_different_command():
+    breaker = BrokerCircuitBreaker(failure_threshold=2, reset_timeout_seconds=30)
+
+    class PartialOutageBroker:
+        def __init__(self):
+            self.read_calls = 0
+
+        def xreadgroup(self, *_args, **_kwargs):
+            self.read_calls += 1
+            raise ConnectionError("read path unavailable")
+
+        def xgroup_create(self, *_args, **_kwargs):
+            return True
+
+    raw = PartialOutageBroker()
+    redis = CircuitBreakingRedis(raw, breaker=breaker)
+
+    for _ in range(2):
+        with pytest.raises(BrokerCommandError):
+            redis.xreadgroup("workers", "consumer", {"events": ">"})
+        assert redis.xgroup_create("events", "workers") is True
+
+    with pytest.raises(BrokerCircuitOpen, match="xreadgroup"):
+        redis.xreadgroup("workers", "consumer", {"events": ">"})
+    assert raw.read_calls == 2
+    assert breaker.is_open is True
+    assert breaker.is_open_for("xgroup_create") is False

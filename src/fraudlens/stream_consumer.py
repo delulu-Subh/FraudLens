@@ -398,15 +398,15 @@ def run_consumer(
     while True:
         try:
             result = consume_once(
-            session_factory,
-            redis_client,
-            handler,
-            consumer_name=consumer_name,
-            group_name=group_name,
-            stream_name=stream_name,
-            batch_size=batch_size,
-            block_ms=block_ms,
-            claim_idle_ms=claim_idle_ms,
+                session_factory,
+                redis_client,
+                handler,
+                consumer_name=consumer_name,
+                group_name=group_name,
+                stream_name=stream_name,
+                batch_size=batch_size,
+                block_ms=block_ms,
+                claim_idle_ms=claim_idle_ms,
                 max_delivery_attempts=max_delivery_attempts,
             )
         except (BrokerCircuitOpen, BrokerCommandError) as exc:
