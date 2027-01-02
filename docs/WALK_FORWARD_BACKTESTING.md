@@ -46,6 +46,20 @@ The output adds walk_forward_backtest_cost_sensitivity.csv with one row per mode
 
 The default grid contains assumptions, not empirically calibrated bank loss functions. A model that ranks well under these ratios is not necessarily optimal under a real institution's fraud-loss, customer-friction, regulatory, recovery and investigator-workload economics. Sensitivity analysis reveals dependence on assumptions; it does not validate the assumptions.
 
+## Entity-disjoint walk-forward evaluation
+
+The default walk-forward backtest is chronological but permits the same account/customer/entity to appear in historical training and later evaluation windows. When recurring entities could make that optimistic, opt into per-fold purging:
+
+    fraudlens backtest --data data/raw/transactions.csv --target-column is_fraud --entity-column account_id --entity-disjoint
+
+The entity identifier is excluded from model features. Within each fold, the splitter examines each entity's timestamp-group span and assigns it to one of training, calibration, validation or test only when its observed history does not cross a partition boundary. Entities spanning a boundary are purged from all four partitions for that fold. Test entities whose first observed group is in that fold's test block are evaluated only on rows inside the fold window; later source rows are outside that fold.
+
+The fold report records source/retained/purged row and entity counts, partition sizes, the timestamp cutoffs and pairwise entity-overlap counts. Pairwise overlaps must be zero. Raw entity IDs are not included. The backtest fails with a class-support error if purging leaves any required partition without both classes; do not weaken that check to force a result.
+
+This is an intentionally conservative sensitivity analysis. It can discard substantial training data when entities recur across long periods, and the entity population retained by each fold may differ from the normal chronological backtest. Compare both modes and report the sample/purge counts. Disjointness is enforced within each fold's training, calibration, validation and test partitions; folds themselves are not statistically independent, and an entity held out in an earlier fold can become historical training data in a later fold.
+
+The JSON backtest report uses schema version 6 and records the `entity_disjoint` configuration flag. Omitting `--entity-disjoint` preserves the existing chronological walk-forward behavior.
+
 ## Time-block and entity-cluster uncertainty
 
 Every fold can report a moving-block bootstrap over contiguous timestamp groups. The default uses 200 replicates and an automatic block length equal to the ceiling of the cube root of the number of distinct test timestamps. Override the block length (measured in distinct timestamp groups, not seconds/minutes) with:
@@ -62,7 +76,7 @@ When a stable entity identifier is supplied, FraudLens additionally reports the 
 
     fraudlens backtest --data data/raw/transactions.csv --target-column is_fraud --entity-column account_id --bootstrap-replicates 1000
 
-The identifier is validated, carried as split metadata and excluded from every model feature matrix. Entity intervals resample whole test entities within negative-only, positive-only and mixed-label cluster-composition strata, conditioning on the observed number of entities in each stratum. At least ten distinct entities are required. This addresses within-entity dependence in the test window, but it does not preserve temporal dependence. It also does not make the chronological training and test windows entity-disjoint: an account may appear in historical training rows and again in a later test window. The identifier is used only for resampling metadata, never as a model feature, and raw entity values are not copied into the report.
+The identifier is validated, carried as split metadata and excluded from every model feature matrix. Entity intervals resample whole test entities within negative-only, positive-only and mixed-label cluster-composition strata, conditioning on the observed number of entities in each stratum. At least ten distinct entities are required. This addresses within-entity dependence in the test window, but it does not preserve temporal dependence. It does not make the chronological training and test windows entity-disjoint unless the explicit --entity-disjoint option is enabled. The identifier is used only for resampling metadata, never as a model feature, and raw entity values are not copied into the report.
 
 The report also includes an optional joint time/entity diagnostic when --entity-column is supplied. It uses a crossed moving-time-block/entity-cluster product-weight bootstrap:
 
