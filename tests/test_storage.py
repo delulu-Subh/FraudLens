@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+
 import pandas as pd
 import pytest
 from sqlalchemy import select
