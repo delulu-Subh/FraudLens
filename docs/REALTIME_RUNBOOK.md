@@ -554,3 +554,9 @@ The dedicated `redis-aof-persistence-recovery` CI job starts Redis 7.4 with AOF 
 
 This is a single-instance, same-host process-crash test. It does not prove survival of host loss, disk loss, volume corruption, replica lag, multi-zone failure, backup restoration, or the production deployment's RTO/RPO. It also does not validate a deployment configured with a weaker fsync policy such as `everysec`. Before production, run the same recovery and failover scenarios against the actual managed Redis/Valkey topology, persistence policy and independent failure domains, and record measured recovery time and data loss.
 
+### Consumer process-crash recovery at the database-commit/Redis-ACK boundary
+
+The Redis integration suite also launches a separate consumer process against a file-backed SQLite database and real Redis 7.4. The worker consumes a real stream entry, commits the handler's durable side effect and the tenant-scoped idempotency receipt in one database transaction, then is forcibly terminated exactly when it attempts `XACK`. The parent test verifies that the Redis entry remains pending while the receipt and side effect are durable. After the pending-idle threshold, a second consumer reclaims the entry with `XAUTOCLAIM`; the database receipt classifies it as a duplicate, the handler is not called again, and the recovered consumer acknowledges the Redis entry.
+
+This test validates the specific crash window after the database commit and before Redis acknowledgement. It does not make arbitrary external HTTP side effects atomic with the database; external receivers must still durably deduplicate the stable event ID. It also does not establish recovery from database host loss or Redis host/volume loss.
+
