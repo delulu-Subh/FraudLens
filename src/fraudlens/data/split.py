@@ -22,6 +22,7 @@ class DataSplit:
     y_test: pd.Series
     strategy: str
     time_ranges: dict[str, dict[str, object]] | None = None
+    split_metadata: dict[str, object] | None = None
 
 
 def _time_value(value):
@@ -32,7 +33,10 @@ def _time_value(value):
     return value
 
 
-def _make_split(train, calibration, valid, test, feature_columns, target_column, strategy, time_column=None):
+def _make_split(
+    train, calibration, valid, test, feature_columns, target_column, strategy,
+    time_column=None, split_metadata=None,
+):
     partitions = (("train", train), ("calibration", calibration), ("validation", valid), ("test", test))
     for label, part in partitions:
         if part[target_column].nunique() != 2:
@@ -57,6 +61,7 @@ def _make_split(train, calibration, valid, test, feature_columns, target_column,
         y_test=test[target_column].copy(),
         strategy=strategy,
         time_ranges=time_ranges,
+        split_metadata=split_metadata,
     )
 
 
@@ -69,6 +74,8 @@ def split_dataset(
     calibration_fraction: float = 0.10,
     valid_fraction: float = 0.20,
     random_state: int = 42,
+    entity_column: str | None = None,
+    entity_disjoint: bool = False,
 ) -> DataSplit:
     fractions = (train_fraction, calibration_fraction, valid_fraction)
     if not (
@@ -81,6 +88,21 @@ def split_dataset(
             "Invalid split fractions; training, calibration and validation must each be "
             "non-empty and leave a positive final test fraction."
         )
+    if entity_disjoint:
+        if not isinstance(entity_column, str) or not entity_column.strip():
+            raise ValueError("Entity-disjoint splitting requires an entity_column.")
+        if entity_column not in frame.columns:
+            raise ValueError(f"Entity column {entity_column!r} does not exist.")
+        if frame[entity_column].isna().any():
+            raise ValueError(f"Entity column {entity_column!r} contains missing values.")
+        if entity_column == target_column:
+            raise ValueError("entity_column cannot be the target column.")
+        if not time_column or time_column not in frame.columns:
+            raise ValueError(
+                "Entity-disjoint splitting requires a chronological column; "
+                "the stratified random fallback is not used."
+            )
+
     if time_column and time_column in frame.columns:
         if frame[time_column].isna().any():
             raise ValueError(f"Time column {time_column!r} contains missing values.")
@@ -105,6 +127,115 @@ def split_dataset(
                 "test partitions without splitting equal timestamps. Use a timestamp with "
                 "finer granularity or revise the split fractions."
             )
+        if entity_disjoint:
+            train_cutoff = times[train_end - 1]
+            calibration_cutoff = times[calibration_end - 1]
+            validation_cutoff = times[valid_end - 1]
+
+            entity_bounds: dict[tuple[str, object], list[object]] = {}
+            entity_row_keys: list[tuple[str, object]] = []
+            for raw_entity, timestamp in zip(
+                ordered[entity_column].to_numpy(), times, strict=True
+            ):
+                value = raw_entity.item() if isinstance(raw_entity, np.generic) else raw_entity
+                if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                    raise ValueError(
+                        "Entity IDs must be non-empty strings or finite numeric values."
+                    )
+                if isinstance(value, str) and not value.strip():
+                    raise ValueError(
+                        "Entity IDs must be non-empty strings or finite numeric values."
+                    )
+                if isinstance(value, float) and not np.isfinite(value):
+                    raise ValueError(
+                        "Entity IDs must be non-empty strings or finite numeric values."
+                    )
+                key = (type(value).__name__, value)
+                entity_row_keys.append(key)
+                bounds = entity_bounds.get(key)
+                if bounds is None:
+                    entity_bounds[key] = [timestamp, timestamp, 1]
+                else:
+                    bounds[0] = min(bounds[0], timestamp)
+                    bounds[1] = max(bounds[1], timestamp)
+                    bounds[2] = int(bounds[2]) + 1
+
+            entity_assignment: dict[tuple[str, object], str] = {}
+            for key, (first_time, last_time, _row_count) in entity_bounds.items():
+                if last_time <= train_cutoff:
+                    partition = "train"
+                elif first_time > train_cutoff and last_time <= calibration_cutoff:
+                    partition = "calibration"
+                elif first_time > calibration_cutoff and last_time <= validation_cutoff:
+                    partition = "validation"
+                elif first_time > validation_cutoff:
+                    partition = "test"
+                else:
+                    partition = "purged"
+                entity_assignment[key] = partition
+
+            row_assignments = np.asarray(
+                [entity_assignment[key] for key in entity_row_keys], dtype=object
+            )
+            partitions = {
+                name: ordered.iloc[np.flatnonzero(row_assignments == name)]
+                for name in ("train", "calibration", "validation", "test")
+            }
+            purged_entity_count = sum(
+                partition == "purged" for partition in entity_assignment.values()
+            )
+            purged_rows = sum(
+                int(bounds[2])
+                for key, bounds in entity_bounds.items()
+                if entity_assignment[key] == "purged"
+            )
+            split_metadata = {
+                "mode": "purged_chronological_entity_disjoint",
+                "entity_column": entity_column,
+                "source_rows": int(len(ordered)),
+                "source_entities": int(len(entity_bounds)),
+                "retained_rows": int(len(ordered) - purged_rows),
+                "retained_entities": int(len(entity_bounds) - purged_entity_count),
+                "purged_rows": int(purged_rows),
+                "purged_entities": int(purged_entity_count),
+                "cutoffs": {
+                    "train_end": _time_value(train_cutoff),
+                    "calibration_end": _time_value(calibration_cutoff),
+                    "validation_end": _time_value(validation_cutoff),
+                },
+                "partition_rows": {
+                    name: int(len(part)) for name, part in partitions.items()
+                },
+                "partition_entities": {
+                    name: int(
+                        sum(value == name for value in entity_assignment.values())
+                    )
+                    for name in partitions
+                },
+            }
+            strategy = (
+                f"chronological:{time_column}:purged_entity_disjoint:"
+                "timestamp_groups_kept_together"
+            )
+            try:
+                return _make_split(
+                    partitions["train"],
+                    partitions["calibration"],
+                    partitions["validation"],
+                    partitions["test"],
+                    feature_columns,
+                    target_column,
+                    strategy,
+                    time_column,
+                    split_metadata,
+                )
+            except ValueError as exc:
+                raise ValueError(
+                    f"{exc} Entity-disjoint purging removed {purged_entity_count} "
+                    f"entities and {purged_rows} rows; adjust the time windows or "
+                    "entity definition and retry."
+                ) from exc
+
         train, calibration, valid, test = (
             ordered.iloc[:train_end],
             ordered.iloc[train_end:calibration_end],

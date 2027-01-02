@@ -17,6 +17,18 @@ Each timestamp group remains wholly inside one partition. The estimator is fitte
 
 For datasets without a time field, a stratified four-way random split is used and clearly labelled as a fallback. This is a research fallback, not a substitute for production time/entity holdouts. A production evaluation should use entity-aware and time-aware backtesting, preserve label-maturation windows, and prevent the same card/account/customer from leaking across partitions where applicable.
 
+### Optional entity-disjoint chronological holdout
+
+For datasets with both a stable entity identifier and a chronological field, use `--entity-column` together with `--entity-disjoint`:
+
+```bash
+fraudlens train --data data/raw/transactions.csv --target-column is_fraud --entity-column account_id --entity-disjoint --bootstrap-replicates 1000
+```
+
+This mode requires the configured time column (default `Time`) and does not fall back to random splitting. It first establishes the chronological train/calibration/validation/test cutoffs, then assigns an entity to a partition only when all of its observed rows fall inside that one period. Any entity with observations spanning a boundary is purged from every partition. The training manifest records source, retained and purged row/entity counts, time cutoffs and per-partition row/entity totals; raw entity values are not written to the manifest.
+
+Purging can materially change effective partition proportions and can make a dataset unusable when entities span long periods. The pipeline rejects a partition that lacks either class instead of weakening the split or silently reverting to a random split. Inspect the recorded purge counts before interpreting metrics. This is a stronger leakage control for observed entities, but it does not provide a second independent issuer/time period, correct label-maturation bias, or account for temporal dependence between different entities. Combine it with longer-period external validation and time-aware uncertainty estimates.
+
 ## Primary and secondary measures
 
 - **Average precision (AP / PR-AUC):** primary ranking metric under severe imbalance. State the convention used; this project uses `sklearn.metrics.average_precision_score`.

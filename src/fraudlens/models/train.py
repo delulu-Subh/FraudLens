@@ -137,6 +137,7 @@ def train_and_evaluate(
     source_path: str | Path | None = None,
     feature_schema_version: str = "legacy-pca-v1",
     entity_column: str | None = None,
+    entity_disjoint: bool = False,
 ) -> dict:
     if (
         not isinstance(feature_schema_version, str)
@@ -148,6 +149,8 @@ def train_and_evaluate(
         raise ValueError("random_state must be non-negative.")
     if bootstrap_replicates < 0:
         raise ValueError("bootstrap_replicates must be non-negative.")
+    if entity_disjoint and entity_column is None:
+        raise ValueError("entity_disjoint requires entity_column.")
 
     if entity_column is not None:
         if not isinstance(entity_column, str) or not entity_column.strip():
@@ -187,6 +190,8 @@ def train_and_evaluate(
         split_features,
         profile.target_column,
         random_state=random_state,
+        entity_column=entity_column if entity_disjoint else None,
+        entity_disjoint=entity_disjoint,
     )
     entity_groups_test = None
     if entity_column is not None:
@@ -372,12 +377,19 @@ def train_and_evaluate(
             "Row bootstrap does not account for temporal or entity-level dependence."
         )
     else:
-        evaluation_limitations.extend(
-            [
-                "Entity-cluster bootstrap resamples whole entities within observed negative-only, positive-only and mixed-label strata.",
-                "Entity-cluster bootstrap does not enforce entity-disjoint training, calibration, validation and test partitions.",
-                "Entity-cluster bootstrap does not account for temporal dependence between entities.",
-            ]
+        evaluation_limitations.append(
+            "Entity-cluster bootstrap resamples whole entities within observed negative-only, positive-only and mixed-label strata."
+        )
+        if entity_disjoint:
+            evaluation_limitations.append(
+                "Purged chronological entity-disjoint splitting removes entities whose observed rows cross a partition boundary; retained and purged counts are recorded in split metadata."
+            )
+        else:
+            evaluation_limitations.append(
+                "Entity-cluster bootstrap does not enforce entity-disjoint training, calibration, validation and test partitions."
+            )
+        evaluation_limitations.append(
+            "Entity-cluster bootstrap does not account for temporal dependence between entities."
         )
 
     training_manifest = {
@@ -398,6 +410,11 @@ def train_and_evaluate(
         "feature_schema_version": feature_schema_version.strip(),
         "split_strategy": split.strategy,
         "split_boundaries": _split_window(split),
+        "entity_disjoint_split": {
+            "enabled": bool(entity_disjoint),
+            "entity_column": entity_column if entity_disjoint else None,
+            "metadata": split.split_metadata,
+        },
         "random_state": int(random_state),
         "calibration": {
             "method": "platt_sigmoid",
