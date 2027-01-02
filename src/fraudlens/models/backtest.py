@@ -50,6 +50,114 @@ SUMMARY_METRICS = (
     "validation_alert_rate",
 )
 
+DEFAULT_COST_SENSITIVITY_RATIOS = (10.0, 50.0, 100.0, 500.0)
+
+
+def _cost_sensitivity_report(rows: list[dict]) -> dict:
+    """Summarize validation-selected operating points under alternative cost ratios.
+
+    Scenario weights are normalized to FP=1 and FN=ratio. Threshold selection
+    uses validation labels; test outcomes are included only for post-selection
+    reporting and never participate in scenario ranking.
+    """
+    scenarios = []
+    all_ranks: dict[str, list[int]] = {}
+    all_top_ranks: dict[str, int] = {}
+    ratios = sorted({float(row["false_negative_to_false_positive_ratio"]) for row in rows})
+
+    for ratio in ratios:
+        selected = [dict(row) for row in rows if row["false_negative_to_false_positive_ratio"] == ratio]
+        fold_numbers = sorted({int(row["fold"]) for row in selected})
+        for fold_number in fold_numbers:
+            fold_rows = [row for row in selected if int(row["fold"]) == fold_number]
+            ranked = sorted(
+                fold_rows,
+                key=lambda row: (
+                    row["validation_estimated_cost"],
+                    -row["validation_average_precision"],
+                    row["validation_alerts"],
+                    row["model"],
+                ),
+            )
+            for rank, row in enumerate(ranked, start=1):
+                row["validation_rank"] = rank
+                all_ranks.setdefault(row["model"], []).append(rank)
+                if rank == 1:
+                    all_top_ranks[row["model"]] = all_top_ranks.get(row["model"], 0) + 1
+
+        model_summary = []
+        for model_name in sorted({row["model"] for row in selected}):
+            group = [row for row in selected if row["model"] == model_name]
+            ranks = np.asarray([row["validation_rank"] for row in group], dtype=float)
+            summary = {
+                "model": model_name,
+                "folds": len(group),
+                "validation_rank_mean": float(ranks.mean()),
+                "validation_rank_std": float(ranks.std(ddof=1)) if len(ranks) > 1 else 0.0,
+                "validation_top_rank_count": int(np.sum(ranks == 1)),
+                "validation_top_rank_rate": float(np.mean(ranks == 1)),
+                "validation_estimated_cost_mean": float(np.mean([r["validation_estimated_cost"] for r in group])),
+                "validation_average_precision_mean": float(np.mean([r["validation_average_precision"] for r in group])),
+                "validation_alert_rate_mean": float(np.mean([r["validation_alert_rate"] for r in group])),
+                "validation_threshold_mean": float(np.mean([r["threshold_selected_on_validation"] for r in group])),
+                "test_estimated_operating_cost_mean": float(np.mean([r["test_estimated_operating_cost"] for r in group])),
+                "test_alert_rate_mean": float(np.mean([r["test_alert_rate"] for r in group])),
+                "test_average_precision_mean": float(np.mean([r["test_average_precision"] for r in group])),
+            }
+            model_summary.append(summary)
+
+        leaderboard = sorted(
+            model_summary,
+            key=lambda row: (
+                row["validation_rank_mean"],
+                -row["validation_top_rank_count"],
+                row["validation_estimated_cost_mean"],
+                -row["validation_average_precision_mean"],
+                row["model"],
+            ),
+        )
+        for rank, row in enumerate(leaderboard, start=1):
+            row["overall_validation_rank"] = rank
+
+        scenarios.append({
+            "false_positive_cost": 1.0,
+            "false_negative_cost": float(ratio),
+            "false_negative_to_false_positive_ratio": float(ratio),
+            "fold_results": sorted(selected, key=lambda row: (row["fold"], row["model"])),
+            "model_summary": model_summary,
+            "validation_leaderboard": leaderboard,
+        })
+
+    stability = []
+    total_rank_observations = sum(len(values) for values in all_ranks.values())
+    for model_name, values in sorted(all_ranks.items()):
+        rank_values = np.asarray(values, dtype=float)
+        top_count = all_top_ranks.get(model_name, 0)
+        stability.append({
+            "model": model_name,
+            "scenario_fold_observations": int(len(values)),
+            "mean_validation_rank_across_scenarios": float(rank_values.mean()),
+            "validation_rank_std_across_scenarios": float(rank_values.std(ddof=1)) if len(values) > 1 else 0.0,
+            "first_place_count_across_scenarios": int(top_count),
+            "first_place_rate_across_scenarios": float(top_count / total_rank_observations) if total_rank_observations else 0.0,
+        })
+    stability.sort(
+        key=lambda row: (
+            row["mean_validation_rank_across_scenarios"],
+            -row["first_place_count_across_scenarios"],
+            row["model"],
+        )
+    )
+    for rank, row in enumerate(stability, start=1):
+        row["cross_scenario_rank"] = rank
+
+    return {
+        "method": "validation_threshold_sensitivity_normalized_false_positive_cost",
+        "interpretation": "False-positive cost is normalized to 1.0; false-negative cost equals the configured ratio. Thresholds and ranks use validation labels only. Test metrics are reporting-only.",
+        "scenarios": scenarios,
+        "cross_scenario_model_stability": stability,
+    }
+
 
 def _model_scores(model, X: pd.DataFrame) -> np.ndarray:
     if hasattr(model, "predict_proba"):
@@ -177,6 +285,7 @@ def run_walk_forward_backtest(
     false_negative_cost: float = 500.0,
     review_capacity: int | None = None,
     random_state: int = 42,
+    cost_sensitivity_ratios: list[float] | None = None,
 ) -> dict:
     """Fit, calibrate, threshold and evaluate on four separate chronological blocks.
 
@@ -192,6 +301,12 @@ def run_walk_forward_backtest(
         raise ValueError("review_capacity must be non-negative.")
     if random_state < 0:
         raise ValueError("random_state must be non-negative.")
+    ratios = list(DEFAULT_COST_SENSITIVITY_RATIOS if cost_sensitivity_ratios is None else cost_sensitivity_ratios)
+    if not ratios or any(not np.isfinite(value) or value <= 0 for value in ratios):
+        raise ValueError("cost_sensitivity_ratios must contain positive finite numbers.")
+    if len(set(float(value) for value in ratios)) != len(ratios):
+        raise ValueError("cost_sensitivity_ratios must be unique.")
+    ratios = sorted(float(value) for value in ratios)
 
     clean, profile = validate_binary_dataset(
         frame,
@@ -215,6 +330,7 @@ def run_walk_forward_backtest(
         raise ValueError(f"Unsupported supervised model names: {unknown}")
 
     fold_results: list[dict] = []
+    cost_sensitivity_rows: list[dict] = []
     available_model_names: set[str] = set()
 
     for fold_index, split in enumerate(folds):
@@ -260,6 +376,37 @@ def run_walk_forward_backtest(
                 test_raw = _model_scores(model, split.X_test)
             validation_scores = apply_score_calibrator(calibrator, valid_raw)
             test_scores = apply_score_calibrator(calibrator, test_raw)
+            for ratio in ratios:
+                sensitivity_threshold, sensitivity_validation = choose_cost_threshold(
+                    split.y_valid, validation_scores, 1.0, ratio, review_capacity
+                )
+                sensitivity_test = evaluate_scores(
+                    split.y_test, test_scores, sensitivity_threshold, 1.0, ratio
+                )
+                cost_sensitivity_rows.append({
+                    "fold": fold_index + 1,
+                    "model": model_name,
+                    "false_positive_cost": 1.0,
+                    "false_negative_cost": float(ratio),
+                    "false_negative_to_false_positive_ratio": float(ratio),
+                    "threshold_selected_on_validation": float(sensitivity_threshold),
+                    "validation_estimated_cost": float(sensitivity_validation["estimated_operating_cost"]),
+                    "validation_average_precision": float(sensitivity_validation["average_precision"]),
+                    "validation_alerts": int(sensitivity_validation["alerts"]),
+                    "validation_alert_rate": float(sensitivity_validation["alert_rate"]),
+                    "validation_precision": float(sensitivity_validation["precision"]),
+                    "validation_recall": float(sensitivity_validation["recall"]),
+                    "test_estimated_operating_cost": float(sensitivity_test["estimated_operating_cost"]),
+                    "test_alert_rate": float(sensitivity_test["alert_rate"]),
+                    "test_alerts": int(sensitivity_test["alerts"]),
+                    "test_average_precision": float(sensitivity_test["average_precision"]),
+                    "test_precision": float(sensitivity_test["precision"]),
+                    "test_recall": float(sensitivity_test["recall"]),
+                    "test_f1": float(sensitivity_test["f1"]),
+                    "test_true_positives": int(sensitivity_test["true_positives"]),
+                    "test_false_positives": int(sensitivity_test["false_positives"]),
+                    "test_false_negatives": int(sensitivity_test["false_negatives"]),
+                })
             threshold, validation_metrics = choose_cost_threshold(
                 split.y_valid,
                 validation_scores,
@@ -327,8 +474,9 @@ def run_walk_forward_backtest(
     ).hexdigest()
     summaries = _summarize_results(fold_results)
     validation_leaderboard = _validation_leaderboard(summaries)
+    cost_sensitivity = _cost_sensitivity_report(cost_sensitivity_rows)
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "created_at": datetime.now(UTC).isoformat(),
         "dataset_sha256": canonical_hash,
         "dataset_profile": profile.__dict__,
@@ -358,10 +506,13 @@ def run_walk_forward_backtest(
             "model_selection_policy": (
                 "mean_fold_validation_rank_then_validation_cost_then_validation_average_precision"
             ),
+            "cost_sensitivity_ratios": ratios,
+            "cost_sensitivity_cost_normalization": "false_positive_cost=1.0; false_negative_cost=ratio",
         },
         "fold_results": fold_results,
         "model_summary": summaries,
         "validation_leaderboard": validation_leaderboard,
+        "cost_sensitivity": cost_sensitivity,
         "limitations": [
             "The backtest is only as representative as the available chronological history.",
             "The default Kaggle credit-card benchmark spans approximately two days.",
@@ -369,6 +520,7 @@ def run_walk_forward_backtest(
             "Cross-fold metric means, standard deviations and rank frequencies are descriptive stability summaries, not confidence intervals.",
             "Fold-local sigmoid calibrators can differ; probabilities are not pooled across folds.",
             "Costs are user-supplied assumptions, not verified bank economics.",
+            "Cost-sensitivity scenarios normalize false-positive cost to 1.0 and vary false-negative cost by the configured ratio; rankings are validation-only and scenario outputs are not verified bank economics.",
             "No model or threshold is selected using a fold's future test outcomes.",
         ],
     }
