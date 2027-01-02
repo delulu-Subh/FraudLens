@@ -38,11 +38,6 @@ def _features(frame: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray]:
     source_in = frame["source_account"].map(incoming_total).fillna(0).to_numpy(dtype=float)
     source_out = frame["source_account"].map(outgoing_total).fillna(0).to_numpy(dtype=float)
     hour = frame["event_time"].dt.hour.to_numpy(dtype=float)
-    cross = (
-        frame["source_country"].notna()
-        & frame["destination_country"].notna()
-        & frame["source_country"].ne(frame["destination_country"])
-    ).to_numpy(dtype=float)
     features = pd.DataFrame({
         "log_amount": np.log1p(frame["amount"].to_numpy(dtype=float)),
         "source_outgoing_count": frame["source_account"].map(outgoing_count).to_numpy(dtype=float),
@@ -56,7 +51,6 @@ def _features(frame: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray]:
         "source_outgoing_24h_count": rolling,
         "hour_sin": np.sin(2.0 * math.pi * hour / 24.0),
         "hour_cos": np.cos(2.0 * math.pi * hour / 24.0),
-        "cross_border_context": cross,
     })
     return features, rolling
 
@@ -151,16 +145,18 @@ def _graph(frame: pd.DataFrame) -> tuple[list[dict], list[set[str]], list[dict]]
                     queue.append(neighbour)
         components.append(component)
 
-    summaries = [
-        {
-            "source_account": a,
-            "destination_account": b,
-            "transaction_count": len(rows),
-            "amount_total": float(sum(float(row["amount"]) for row in rows)),
-            "transaction_refs": [str(row["transaction_id"]) for row in rows[:5]],
-        }
-        for (a, b), rows in edges.items()
-    ]
+    summaries = []
+    for (a, b, currency), rows in frame.groupby(
+        ["source_account", "destination_account", "currency"], sort=False
+    ):
+        summaries.append({
+            "source_account": str(a),
+            "destination_account": str(b),
+            "currency": str(currency),
+            "transaction_count": int(len(rows)),
+            "amount_total": float(rows["amount"].sum()),
+            "transaction_refs": rows["transaction_id"].astype(str).head(5).tolist(),
+        })
     summaries.sort(key=lambda item: (item["transaction_count"], item["amount_total"]), reverse=True)
     return cycles, components, summaries
 

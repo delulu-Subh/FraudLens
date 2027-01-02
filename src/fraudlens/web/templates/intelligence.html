@@ -69,11 +69,11 @@
       </div>
       <h3>Most active account relationships</h3>
       {% if report.network.top_edges %}
-        <div class="table-wrap"><table><thead><tr><th>Source account</th><th>Destination account</th><th>Transactions</th><th>Amount total*</th><th>References</th></tr></thead>
+        <div class="table-wrap"><table><thead><tr><th>Source account</th><th>Destination account</th><th>Transactions</th><th>Amount total</th><th>Currency</th><th>References</th></tr></thead>
           <tbody>{% for edge in report.network.top_edges[:20] %}
-            <tr><td class="mono">{{ edge.source_account }}</td><td class="mono">{{ edge.destination_account }}</td><td>{{ edge.transaction_count }}</td><td class="mono">{{ '%.2f'|format(edge.amount_total) }}</td><td class="mono">{{ edge.transaction_refs|join(', ') }}</td></tr>
+            <tr><td class="mono">{{ edge.source_account }}</td><td class="mono">{{ edge.destination_account }}</td><td>{{ edge.transaction_count }}</td><td class="mono">{{ '%.2f'|format(edge.amount_total) }}</td><td>{{ edge.currency }}</td><td class="mono">{{ edge.transaction_refs|join(', ') }}</td></tr>
           {% endfor %}</tbody></table></div>
-        <p class="muted">*Totals are grouped by account pair; do not compare totals across mixed currencies.</p>
+        <p class="muted">Amounts are grouped by directed account pair and currency. No currency conversion is performed.</p>
       {% else %}<p class="muted">No account relationships found.</p>{% endif %}
     </section>
 

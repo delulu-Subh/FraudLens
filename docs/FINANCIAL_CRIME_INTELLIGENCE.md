@@ -48,7 +48,7 @@ Do not upload PAN, card numbers, CVV, CVC, PIN, track data, passwords, secrets o
 | Threshold-proximity pattern | Repeated same-day, same-account, same-currency values in 70–100% of an explicitly configured review amount | Disabled by default; organisation-defined, not a statutory threshold |
 | Short circular fund flow | Chronological two- or three-edge directed cycle within seven days | Refund, treasury and settlement flows can form cycles |
 | Shared entity-account link | Multiple accounts tied to one declared entity reference | Source mapping needs independent verification |
-| Cross-border context | Different source/destination country codes | Cross-border activity is not inherently suspicious and does not add priority |
+| Cross-border context | Different source/destination country codes | Cross-border activity is not used as an anomaly feature, is not inherently suspicious and does not add rule priority |
 
 The combined queue score is a heuristic combining anomaly percentile and weighted rule indicators. It is not calibrated and must not be described as a probability of fraud, money laundering or criminality.
 
