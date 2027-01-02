@@ -6,7 +6,6 @@ import uuid
 
 import pytest
 
-
 MASTER_NAME = "fraudlens-master"
 REDIS_PORT = 6379
 
@@ -33,9 +32,9 @@ def sentinel_manager():
     if not sentinel_url:
         pytest.skip("FRAUDLENS_TEST_REDIS_SENTINEL_URL is required for Sentinel integration tests")
 
-    from redis.sentinel import Sentinel
-
     import urllib.parse
+
+    from redis.sentinel import Sentinel
 
     parsed = urllib.parse.urlsplit(sentinel_url)
     if parsed.scheme != "redis" or not parsed.hostname:
