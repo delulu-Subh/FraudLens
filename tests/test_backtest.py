@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from fraudlens.data.split import rolling_origin_splits
+from fraudlens.metrics import joint_time_entity_bootstrap_metric_intervals
 from fraudlens.models import backtest as backtest_module
 
 
@@ -100,6 +101,68 @@ def test_rolling_origin_preserves_test_time_and_entity_metadata_without_feature_
         assert fold.time_test.is_monotonic_increasing
 
 
+def test_joint_time_entity_bootstrap_is_deterministic_and_reports_both_axes():
+    rng = np.random.default_rng(818)
+    time_groups = np.repeat(np.arange(120), 12)
+    labels = rng.binomial(1, 0.15, size=len(time_groups))
+    entities = np.asarray(
+        [f"acct-{value:03d}" for value in rng.integers(0, 30, size=len(time_groups))]
+    )
+    scores = np.clip(labels + rng.normal(0.0, 0.35, size=len(labels)), 0.0, 1.0)
+
+    arguments = {
+        "y_true": labels,
+        "scores": scores,
+        "threshold": 0.50,
+        "time_groups": time_groups,
+        "entity_groups": entities,
+        "n_bootstrap": 60,
+        "random_state": 73,
+        "block_size": 5,
+    }
+    first = joint_time_entity_bootstrap_metric_intervals(**arguments)
+    second = joint_time_entity_bootstrap_metric_intervals(**arguments)
+
+    assert first == second
+    assert first["status"] == "available"
+    assert first["method"] == "crossed_moving_time_block_entity_cluster_product_weight_bootstrap"
+    assert first["timestamp_group_count"] == 120
+    assert first["entity_count"] == 30
+    assert first["time_block_size"] == 5
+    assert first["valid_replicates"] >= 48
+    assert first["accounts_for_time_block_dependence"] is True
+    assert first["accounts_for_entity_cluster_dependence"] is True
+    assert first["train_test_entity_disjointness_checked"] is False
+    assert "average_precision" in first["intervals"]
+    assert "estimated_operating_cost_per_1000_rows" in first["intervals"]
+    assert all(
+        interval["lower"] <= interval["upper"]
+        for interval in first["intervals"].values()
+    )
+    assert "acct-000" not in str(first)
+
+
+def test_joint_time_entity_bootstrap_reports_insufficient_cluster_dimensions():
+    rng = np.random.default_rng(919)
+    labels = rng.binomial(1, 0.20, size=240)
+    scores = np.clip(labels + rng.normal(0.0, 0.4, size=240), 0.0, 1.0)
+    times = np.repeat(np.arange(12), 20)
+    too_few_entities = np.asarray([f"acct-{index % 8}" for index in range(240)])
+    enough_entities = np.asarray([f"acct-{index % 24}" for index in range(240)])
+
+    insufficient_entities = joint_time_entity_bootstrap_metric_intervals(
+        labels, scores, 0.5, times, too_few_entities, n_bootstrap=30
+    )
+    insufficient_times = joint_time_entity_bootstrap_metric_intervals(
+        labels, scores, 0.5, np.repeat(np.arange(9), 240 // 9)[:240], enough_entities[:240], n_bootstrap=30
+    )
+
+    assert insufficient_entities["status"] == "insufficient_entities"
+    assert insufficient_entities["minimum_entities"] == 10
+    assert insufficient_times["status"] == "insufficient_timestamp_groups"
+    assert insufficient_times["minimum_timestamp_groups"] == 10
+
+
 def test_walk_forward_reports_separate_time_block_and_entity_uncertainty(monkeypatch):
     monkeypatch.setattr(
         backtest_module,
@@ -118,7 +181,7 @@ def test_walk_forward_reports_separate_time_block_and_entity_uncertainty(monkeyp
         time_block_size=5,
     )
 
-    assert report["schema_version"] == 4
+    assert report["schema_version"] == 5
     assert report["configuration"]["entity_column"] == "account_id"
     assert report["configuration"]["bootstrap_replicates"] == 40
     assert report["configuration"]["time_block_size"] == 5
@@ -138,7 +201,14 @@ def test_walk_forward_reports_separate_time_block_and_entity_uncertainty(monkeyp
         assert entity_intervals["entity_count"] >= 10
         assert entity_intervals["accounts_for_time_block_dependence"] is False
         assert "average_precision" in entity_intervals["intervals"]
-        assert uncertainty["joint_time_entity_bootstrap"]["status"] == "not_estimated"
+        joint_intervals = uncertainty["joint_time_entity_bootstrap"]
+        assert joint_intervals["status"] == "available"
+        assert joint_intervals["resampling_unit"] == "time_block_x_entity_cluster_product_weights"
+        assert joint_intervals["accounts_for_time_block_dependence"] is True
+        assert joint_intervals["accounts_for_entity_cluster_dependence"] is True
+        assert joint_intervals["train_test_entity_disjointness_checked"] is False
+        assert joint_intervals["valid_replicates"] >= 32
+        assert "average_precision" in joint_intervals["intervals"]
 
 
 def test_walk_forward_uncertainty_can_be_disabled(monkeypatch):
@@ -147,17 +217,21 @@ def test_walk_forward_uncertainty_can_be_disabled(monkeypatch):
         "build_supervised_models",
         lambda y, random_state=42: {"logistic_regression": TinyProbabilityModel()},
     )
+    frame = make_temporal_frame()
+    frame["account_id"] = [f"acct-{index % 20:02d}" for index in range(len(frame))]
     report = backtest_module.run_walk_forward_backtest(
-        make_temporal_frame(),
+        frame,
         target_column="Class",
         model_names=["logistic_regression"],
         n_splits=3,
         min_train_fraction=0.50,
+        entity_column="account_id",
         bootstrap_replicates=0,
     )
     for fold in report["fold_results"]:
         assert fold["test_uncertainty"]["time_block_bootstrap"]["status"] == "disabled"
-        assert fold["test_uncertainty"]["entity_cluster_bootstrap"]["status"] == "not_requested"
+        assert fold["test_uncertainty"]["entity_cluster_bootstrap"]["status"] == "disabled"
+        assert fold["test_uncertainty"]["joint_time_entity_bootstrap"]["status"] == "disabled"
 
 
 def test_walk_forward_backtest_reports_fold_metrics_and_validation_stability(monkeypatch):
