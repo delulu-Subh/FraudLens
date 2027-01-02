@@ -54,9 +54,11 @@ def test_backtest_cli_exposes_time_and_entity_uncertainty_options():
             "300",
             "--time-block-size",
             "12",
+            "--entity-disjoint",
         ]
     )
     assert args.entity_column == "account_id"
+    assert args.entity_disjoint is True
     assert args.bootstrap_replicates == 300
     assert args.time_block_size == 12
 
