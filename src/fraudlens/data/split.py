@@ -23,6 +23,8 @@ class DataSplit:
     strategy: str
     time_ranges: dict[str, dict[str, object]] | None = None
     split_metadata: dict[str, object] | None = None
+    time_test: pd.Series | None = None
+    entity_test: pd.Series | None = None
 
 
 def _time_value(value):
@@ -35,7 +37,7 @@ def _time_value(value):
 
 def _make_split(
     train, calibration, valid, test, feature_columns, target_column, strategy,
-    time_column=None, split_metadata=None,
+    time_column=None, split_metadata=None, entity_column=None,
 ):
     partitions = (("train", train), ("calibration", calibration), ("validation", valid), ("test", test))
     for label, part in partitions:
@@ -62,6 +64,8 @@ def _make_split(
         strategy=strategy,
         time_ranges=time_ranges,
         split_metadata=split_metadata,
+        time_test=test[time_column].copy() if time_column and time_column in test.columns else None,
+        entity_test=test[entity_column].copy() if entity_column and entity_column in test.columns else None,
     )
 
 
@@ -283,8 +287,10 @@ def rolling_origin_splits(
     time_column: str = "Time",
     n_splits: int = 3,
     min_train_fraction: float = 0.50,
+    entity_column: str | None = None,
+    entity_disjoint: bool = False,
 ) -> list[DataSplit]:
-    """Create expanding-window folds with separate calibration, validation and test blocks."""
+    """Create expanding-window folds with optional purged entity-disjoint partitions."""
     if n_splits < 2:
         raise ValueError("n_splits must be at least 2 for a stability backtest.")
     if not 0.2 <= min_train_fraction < 0.8:
@@ -296,6 +302,28 @@ def rolling_origin_splits(
         )
     if frame[time_column].isna().any():
         raise ValueError(f"Time column {time_column!r} contains missing values.")
+    if not isinstance(entity_disjoint, bool):
+        raise ValueError("entity_disjoint must be a boolean.")
+    if entity_disjoint and entity_column is None:
+        raise ValueError("Entity-disjoint walk-forward splitting requires entity_column.")
+    if entity_column is not None:
+        if not isinstance(entity_column, str) or not entity_column.strip():
+            raise ValueError("entity_column must be a non-empty column name.")
+        if entity_column not in frame.columns:
+            raise ValueError(f"Entity column {entity_column!r} does not exist.")
+        if entity_column == target_column:
+            raise ValueError("entity_column cannot be the target column.")
+        if frame[entity_column].isna().any():
+            raise ValueError(f"Entity column {entity_column!r} contains missing values.")
+        if entity_disjoint:
+            for raw_value in frame[entity_column].to_numpy():
+                value = raw_value.item() if isinstance(raw_value, np.generic) else raw_value
+                if isinstance(value, bool) or not (
+                    isinstance(value, (str, int, float))
+                    and (not isinstance(value, str) or bool(value.strip()))
+                    and (not isinstance(value, float) or np.isfinite(value))
+                ):
+                    raise ValueError("Entity IDs must be non-empty strings or finite numeric values.")
 
     ordered = frame.sort_values(time_column, kind="mergesort").reset_index(drop=True)
     group_codes, unique_times = pd.factorize(ordered[time_column], sort=False)
@@ -321,17 +349,138 @@ def rolling_origin_splits(
         calibration_row_end = row_boundary(calibration_group_end)
         valid_row_end = row_boundary(valid_group_end)
         test_row_end = row_boundary(test_group_end)
-        train = ordered.iloc[:train_row_end]
-        calibration = ordered.iloc[train_row_end:calibration_row_end]
-        valid = ordered.iloc[calibration_row_end:valid_row_end]
-        test = ordered.iloc[valid_row_end:test_row_end]
-        strategy = (
-            f"walk_forward:{time_column}:fold={fold_index + 1}/{n_splits}:"
-            "expanding_train:timestamp_groups_kept_together"
-        )
-        folds.append(
-            _make_split(
-                train, calibration, valid, test, feature_columns, target_column, strategy, time_column
+        if entity_disjoint:
+            in_fold_window = group_codes < test_group_end
+            entity_row_keys: list[tuple[str, object] | None] = [None] * len(ordered)
+            entity_bounds: dict[tuple[str, object], list[int]] = {}
+            for row_index in np.flatnonzero(in_fold_window):
+                raw_value = ordered[entity_column].iloc[row_index]
+                value = raw_value.item() if isinstance(raw_value, np.generic) else raw_value
+                key = (type(value).__name__, value)
+                entity_row_keys[row_index] = key
+                bounds = entity_bounds.get(key)
+                group_index = int(group_codes[row_index])
+                if bounds is None:
+                    entity_bounds[key] = [group_index, group_index, 1]
+                else:
+                    bounds[0] = min(bounds[0], group_index)
+                    bounds[1] = max(bounds[1], group_index)
+                    bounds[2] += 1
+
+            entity_assignment: dict[tuple[str, object], str] = {}
+            for key, (first_group, last_group, _row_count) in entity_bounds.items():
+                if first_group >= test_group_end:
+                    partition = "outside"
+                elif first_group < train_group_end:
+                    partition = "train" if last_group < train_group_end else "purged"
+                elif first_group < calibration_group_end:
+                    partition = (
+                        "calibration" if last_group < calibration_group_end else "purged"
+                    )
+                elif first_group < valid_group_end:
+                    partition = "validation" if last_group < valid_group_end else "purged"
+                else:
+                    # Later source rows are outside this fold and are not used for training.
+                    partition = "test"
+                entity_assignment[key] = partition
+
+            row_assignments = np.full(len(ordered), "outside", dtype=object)
+            for row_index in np.flatnonzero(in_fold_window):
+                entity_key = entity_row_keys[row_index]
+                row_assignments[row_index] = entity_assignment[entity_key]
+            partitions = {
+                name: ordered.iloc[
+                    np.flatnonzero((row_assignments == name) & in_fold_window)
+                ]
+                for name in ("train", "calibration", "validation", "test")
+            }
+            partition_entity_sets = {
+                name: {
+                    key for key, assigned in entity_assignment.items() if assigned == name
+                }
+                for name in ("train", "calibration", "validation", "test")
+            }
+            partition_names = list(partition_entity_sets)
+            overlap_counts = {
+                f"{left}_{right}": int(
+                    len(partition_entity_sets[left] & partition_entity_sets[right])
+                )
+                for index, left in enumerate(partition_names)
+                for right in partition_names[index + 1 :]
+            }
+            purged_keys = {
+                key for key, assigned in entity_assignment.items() if assigned == "purged"
+            }
+            source_entity_keys = set(entity_bounds)
+            purged_rows = int(
+                sum(
+                    row_assignments[row_index] == "purged" and in_fold_window[row_index]
+                    for row_index in range(len(ordered))
+                )
             )
-        )
+            split_metadata = {
+                "mode": "purged_walk_forward_entity_disjoint",
+                "entity_disjoint": True,
+                "entity_column": entity_column,
+                "fold": fold_index + 1,
+                "source_rows": int(np.sum(in_fold_window)),
+                "source_entities": int(len(source_entity_keys)),
+                "retained_rows": int(sum(len(part) for part in partitions.values())),
+                "retained_entities": int(sum(len(items) for items in partition_entity_sets.values())),
+                "purged_rows": purged_rows,
+                "purged_entities": int(len(purged_keys)),
+                "cutoffs": {
+                    "train_end": _time_value(unique_times[train_group_end - 1]),
+                    "calibration_end": _time_value(unique_times[calibration_group_end - 1]),
+                    "validation_end": _time_value(unique_times[valid_group_end - 1]),
+                    "test_end": _time_value(unique_times[test_group_end - 1]),
+                },
+                "partition_rows": {
+                    name: int(len(part)) for name, part in partitions.items()
+                },
+                "partition_entities": {
+                    name: int(len(items)) for name, items in partition_entity_sets.items()
+                },
+                "partition_entity_overlaps": overlap_counts,
+            }
+            strategy = (
+                f"walk_forward:{time_column}:fold={fold_index + 1}/{n_splits}:"
+                "expanding_train:purged_entity_disjoint:timestamp_groups_kept_together"
+            )
+            try:
+                folds.append(
+                    _make_split(
+                        partitions["train"],
+                        partitions["calibration"],
+                        partitions["validation"],
+                        partitions["test"],
+                        feature_columns,
+                        target_column,
+                        strategy,
+                        time_column,
+                        split_metadata,
+                        entity_column,
+                    )
+                )
+            except ValueError as exc:
+                raise ValueError(
+                    f"{exc} Entity-disjoint purging removed {len(purged_keys)} entities "
+                    f"and {purged_rows} rows in fold {fold_index + 1}; revise the time "
+                    "windows or entity definition."
+                ) from exc
+        else:
+            train = ordered.iloc[:train_row_end]
+            calibration = ordered.iloc[train_row_end:calibration_row_end]
+            valid = ordered.iloc[calibration_row_end:valid_row_end]
+            test = ordered.iloc[valid_row_end:test_row_end]
+            strategy = (
+                f"walk_forward:{time_column}:fold={fold_index + 1}/{n_splits}:"
+                "expanding_train:timestamp_groups_kept_together"
+            )
+            folds.append(
+                _make_split(
+                    train, calibration, valid, test, feature_columns, target_column, strategy, time_column,
+                    entity_column=entity_column,
+                )
+            )
     return folds

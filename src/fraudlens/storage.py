@@ -37,7 +37,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
-CURRENT_SCHEMA_REVISION = "0012_monitoring_history"
+CURRENT_SCHEMA_REVISION = "0013_financial_investigations"
 
 
 logger = logging.getLogger(__name__)
@@ -148,6 +148,117 @@ class User(Base):
 
     def get_id(self) -> str:
         return str(self.id)
+
+
+class FinancialInvestigation(Base):
+    """Tenant-scoped, immutable analysis snapshot with a mutable review lifecycle."""
+
+    __tablename__ = "financial_investigations"
+    __table_args__ = (
+        Index("ix_financial_investigations_tenant_created", "tenant_id", "created_at"),
+        Index("ix_financial_investigations_tenant_status", "tenant_id", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    created_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    title: Mapped[str] = mapped_column(String(160))
+    status: Mapped[str] = mapped_column(String(24), default="OPEN", index=True)
+    source_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    report_version: Mapped[str] = mapped_column(String(16))
+    dataset_fingerprint_sha256: Mapped[str] = mapped_column(String(64), index=True)
+    transaction_count: Mapped[int] = mapped_column(Integer)
+    finding_count: Mapped[int] = mapped_column(Integer)
+    report: Mapped[dict] = mapped_column(JSON)
+    last_event_hash: Mapped[str] = mapped_column(String(64), default="0" * 64)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+
+class FinancialInvestigationFinding(Base):
+    """Persisted finding whose evidence is immutable while analyst disposition evolves."""
+
+    __tablename__ = "financial_investigation_findings"
+    __table_args__ = (
+        UniqueConstraint(
+            "investigation_id",
+            "finding_key",
+            name="uq_financial_investigation_finding",
+        ),
+        Index(
+            "ix_financial_investigation_findings_tenant_status",
+            "tenant_id",
+            "status",
+        ),
+        Index(
+            "ix_financial_investigation_findings_investigation_status",
+            "investigation_id",
+            "status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    investigation_id: Mapped[str] = mapped_column(
+        ForeignKey("financial_investigations.id", ondelete="RESTRICT"), index=True
+    )
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    finding_key: Mapped[str] = mapped_column(String(40))
+    code: Mapped[str] = mapped_column(String(80), index=True)
+    category: Mapped[str] = mapped_column(String(24))
+    severity: Mapped[str] = mapped_column(String(12))
+    subject_type: Mapped[str] = mapped_column(String(24))
+    subject_ref: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    transaction_refs: Mapped[list] = mapped_column(JSON)
+    evidence: Mapped[dict] = mapped_column(JSON)
+    priority_score: Mapped[float] = mapped_column(Float)
+    priority_band: Mapped[str] = mapped_column(String(12))
+    status: Mapped[str] = mapped_column(String(24), default="UNREVIEWED", index=True)
+    review_rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+
+class FinancialInvestigationEvent(Base):
+    """Append-only, hash-chained investigator activity for one investigation."""
+
+    __tablename__ = "financial_investigation_events"
+    __table_args__ = (
+        UniqueConstraint("investigation_id", "sequence", name="uq_financial_investigation_event_sequence"),
+        UniqueConstraint("event_hash", name="uq_financial_investigation_event_hash"),
+        Index(
+            "ix_financial_investigation_events_tenant_investigation",
+            "tenant_id",
+            "investigation_id",
+            "sequence",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    investigation_id: Mapped[str] = mapped_column(
+        ForeignKey("financial_investigations.id", ondelete="RESTRICT"), index=True
+    )
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    sequence: Mapped[int] = mapped_column(Integer)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    actor: Mapped[str] = mapped_column(String(120))
+    action: Mapped[str] = mapped_column(String(60))
+    details: Mapped[dict] = mapped_column(JSON)
+    previous_hash: Mapped[str] = mapped_column(String(64))
+    event_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), index=True
+    )
 
 
 class Case(Base):
@@ -566,6 +677,202 @@ def _json_safe(value: Any) -> Any:
     except (TypeError, ValueError):
         pass
     return str(value)
+
+
+def _financial_investigation_event_digest(
+    event_record: FinancialInvestigationEvent,
+    previous_hash: str,
+) -> str:
+    """Hash canonical event content; the chain is tamper-evident, not an external anchor."""
+    created_at = event_record.created_at
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    else:
+        created_at = created_at.astimezone(UTC)
+    payload = {
+        "id": event_record.id,
+        "sequence": event_record.sequence,
+        "investigation_id": event_record.investigation_id,
+        "tenant_id": event_record.tenant_id,
+        "actor_user_id": event_record.actor_user_id,
+        "actor": event_record.actor,
+        "action": event_record.action,
+        "details": _json_safe(event_record.details),
+        "created_at": created_at.isoformat(),
+        "previous_hash": previous_hash,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def append_financial_investigation_event(
+    session,
+    *,
+    investigation_id: str,
+    tenant_id: int,
+    actor_user_id: int | None,
+    actor: str,
+    action: str,
+    details: dict,
+) -> FinancialInvestigationEvent:
+    """Append one immutable activity event and advance its per-investigation hash head."""
+    investigation = session.scalar(
+        select(FinancialInvestigation)
+        .where(
+            FinancialInvestigation.id == investigation_id,
+            FinancialInvestigation.tenant_id == tenant_id,
+        )
+        .with_for_update()
+    )
+    if investigation is None:
+        raise ValueError("Investigation was not found in the active tenant.")
+    previous_hash = investigation.last_event_hash
+    previous_sequence = session.scalar(
+        select(FinancialInvestigationEvent.sequence)
+        .where(FinancialInvestigationEvent.investigation_id == investigation.id)
+        .order_by(FinancialInvestigationEvent.sequence.desc())
+        .limit(1)
+    ) or 0
+    event = FinancialInvestigationEvent(
+        id=str(uuid.uuid4()),
+        investigation_id=investigation.id,
+        tenant_id=tenant_id,
+        sequence=previous_sequence + 1,
+        actor_user_id=actor_user_id,
+        actor=actor[:120],
+        action=action[:60],
+        details=_json_safe(details),
+        previous_hash=previous_hash,
+        event_hash="0" * 64,
+        created_at=datetime.now(UTC),
+    )
+    event.event_hash = _financial_investigation_event_digest(event, previous_hash)
+    session.add(event)
+    session.flush()
+    investigation.last_event_hash = event.event_hash
+    investigation.updated_at = datetime.now(UTC)
+    session.flush()
+    return event
+
+
+def create_financial_investigation(
+    session,
+    *,
+    tenant_id: int,
+    created_by_user_id: int,
+    actor: str,
+    title: str,
+    source_filename: str | None,
+    report: dict,
+) -> FinancialInvestigation:
+    """Persist one report snapshot, its evidence-linked findings and creation event."""
+    user = session.scalar(
+        select(User).where(User.id == created_by_user_id, User.tenant_id == tenant_id, User.active.is_(True))
+    )
+    if user is None:
+        raise ValueError("An active user in the same tenant is required to create an investigation.")
+    if not isinstance(report, dict) or not isinstance(report.get("overview"), dict):
+        raise ValueError("The supplied intelligence report is invalid.")
+    fingerprint = str(report.get("dataset_fingerprint_sha256", "")).lower()
+    if len(fingerprint) != 64 or any(char not in "0123456789abcdef" for char in fingerprint):
+        raise ValueError("The report dataset fingerprint is invalid.")
+    raw_findings = report.get("findings", [])
+    if not isinstance(raw_findings, list) or len(raw_findings) > 250:
+        raise ValueError("The report finding collection is invalid.")
+    clean_title = " ".join(str(title).split())[:160]
+    if not clean_title:
+        raise ValueError("An investigation title is required.")
+    clean_filename = str(source_filename).strip()[:255] if source_filename else None
+    transaction_count = int(report["overview"].get("transaction_count", 0))
+    if transaction_count < 1:
+        raise ValueError("The report must include at least one transaction.")
+    safe_report = _json_safe(report)
+    investigation = FinancialInvestigation(
+        id=str(uuid.uuid4()),
+        tenant_id=tenant_id,
+        created_by_user_id=created_by_user_id,
+        title=clean_title,
+        status="OPEN",
+        source_filename=clean_filename,
+        report_version=str(report.get("report_version", "1"))[:16],
+        dataset_fingerprint_sha256=fingerprint,
+        transaction_count=transaction_count,
+        finding_count=len(raw_findings),
+        report=safe_report,
+        last_event_hash="0" * 64,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    session.add(investigation)
+    session.flush()
+
+    for item in raw_findings:
+        finding_key = str(item.get("finding_id", "")).strip()[:40]
+        if not finding_key:
+            raise ValueError("A report finding is missing its stable finding identifier.")
+        session.add(
+            FinancialInvestigationFinding(
+                investigation_id=investigation.id,
+                tenant_id=tenant_id,
+                finding_key=finding_key,
+                code=str(item.get("code", "UNSPECIFIED"))[:80],
+                category=str(item.get("category", "BEHAVIOURAL"))[:24],
+                severity=str(item.get("severity", "medium"))[:12],
+                subject_type=str(item.get("subject_type", "UNKNOWN"))[:24],
+                subject_ref=str(item.get("subject_ref", "")),
+                description=str(item.get("description", "")),
+                transaction_refs=_json_safe(item.get("transaction_refs", [])),
+                evidence=_json_safe(item.get("evidence", {})),
+                priority_score=float(item.get("priority_score", 0.0)),
+                priority_band=str(item.get("priority_band", "LOW"))[:12],
+                status="UNREVIEWED",
+                created_at=datetime.now(UTC),
+                updated_at=datetime.now(UTC),
+            )
+        )
+    session.flush()
+    append_financial_investigation_event(
+        session,
+        investigation_id=investigation.id,
+        tenant_id=tenant_id,
+        actor_user_id=created_by_user_id,
+        actor=actor,
+        action="INVESTIGATION_CREATED",
+        details={
+            "title": clean_title,
+            "dataset_fingerprint_sha256": fingerprint,
+            "transaction_count": transaction_count,
+            "finding_count": len(raw_findings),
+        },
+    )
+    return investigation
+
+
+def verify_financial_investigation_chain(
+    session,
+    *,
+    investigation: FinancialInvestigation,
+) -> bool:
+    """Verify per-investigation event ordering, previous hashes and current chain head."""
+    events = session.scalars(
+        select(FinancialInvestigationEvent)
+        .where(
+            FinancialInvestigationEvent.investigation_id == investigation.id,
+            FinancialInvestigationEvent.tenant_id == investigation.tenant_id,
+        )
+        .order_by(FinancialInvestigationEvent.sequence.asc())
+    ).all()
+    previous_hash = "0" * 64
+    expected_sequence = 1
+    for event in events:
+        if event.sequence != expected_sequence or event.previous_hash != previous_hash:
+            return False
+        expected = _financial_investigation_event_digest(event, previous_hash)
+        if not secrets.compare_digest(event.event_hash, expected):
+            return False
+        previous_hash = event.event_hash
+        expected_sequence += 1
+    return secrets.compare_digest(investigation.last_event_hash, previous_hash)
 
 
 def _safe_amount(payload: dict) -> float | None:
@@ -1169,6 +1476,161 @@ def _install_audit_guards(engine) -> None:
         )
 
 
+def _install_financial_investigation_guards(engine) -> None:
+    """Protect immutable evidence and append-only activity in local SQLite deployments."""
+    if engine.dialect.name != "sqlite":
+        return
+    statements = [
+        """
+        CREATE TRIGGER IF NOT EXISTS financial_investigations_identity_guard
+        BEFORE UPDATE ON financial_investigations
+        WHEN NEW.id IS NOT OLD.id
+          OR NEW.tenant_id IS NOT OLD.tenant_id
+          OR NEW.created_by_user_id IS NOT OLD.created_by_user_id
+          OR NEW.source_filename IS NOT OLD.source_filename
+          OR NEW.report_version IS NOT OLD.report_version
+          OR NEW.dataset_fingerprint_sha256 IS NOT OLD.dataset_fingerprint_sha256
+          OR NEW.transaction_count IS NOT OLD.transaction_count
+          OR NEW.finding_count IS NOT OLD.finding_count
+          OR NEW.report IS NOT OLD.report
+          OR NEW.created_at IS NOT OLD.created_at
+          OR NEW.status NOT IN ('OPEN', 'IN_REVIEW', 'ESCALATED', 'CLOSED')
+        BEGIN SELECT RAISE(ABORT, 'financial investigation evidence is immutable'); END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS financial_investigations_chain_head_guard
+        BEFORE UPDATE OF last_event_hash ON financial_investigations
+        WHEN NEW.last_event_hash IS NOT OLD.last_event_hash
+         AND NOT EXISTS (
+            SELECT 1 FROM financial_investigation_events e
+            WHERE e.investigation_id = OLD.id
+              AND e.tenant_id = OLD.tenant_id
+              AND e.previous_hash = OLD.last_event_hash
+              AND e.event_hash = NEW.last_event_hash
+         )
+        BEGIN SELECT RAISE(ABORT, 'financial investigation chain head requires a matching appended event'); END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS financial_investigations_no_delete
+        BEFORE DELETE ON financial_investigations
+        BEGIN SELECT RAISE(ABORT, 'financial investigation records are retained'); END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS financial_investigation_findings_parent_guard
+        BEFORE INSERT ON financial_investigation_findings
+        WHEN NOT EXISTS (
+            SELECT 1 FROM financial_investigations i
+            WHERE i.id = NEW.investigation_id AND i.tenant_id = NEW.tenant_id
+        )
+         OR NEW.status <> 'UNREVIEWED'
+         OR NEW.reviewed_by_user_id IS NOT NULL
+         OR NEW.reviewed_at IS NOT NULL
+         OR NEW.review_rationale IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'finding must belong to the same tenant and start unreviewed'); END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS financial_investigation_findings_identity_guard
+        BEFORE UPDATE ON financial_investigation_findings
+        WHEN NEW.id IS NOT OLD.id
+          OR NEW.investigation_id IS NOT OLD.investigation_id
+          OR NEW.tenant_id IS NOT OLD.tenant_id
+          OR NEW.finding_key IS NOT OLD.finding_key
+          OR NEW.code IS NOT OLD.code
+          OR NEW.category IS NOT OLD.category
+          OR NEW.severity IS NOT OLD.severity
+          OR NEW.subject_type IS NOT OLD.subject_type
+          OR NEW.subject_ref IS NOT OLD.subject_ref
+          OR NEW.description IS NOT OLD.description
+          OR NEW.transaction_refs IS NOT OLD.transaction_refs
+          OR NEW.evidence IS NOT OLD.evidence
+          OR NEW.priority_score IS NOT OLD.priority_score
+          OR NEW.priority_band IS NOT OLD.priority_band
+          OR NEW.created_at IS NOT OLD.created_at
+          OR NEW.status NOT IN ('UNREVIEWED', 'IN_REVIEW', 'NEEDS_MORE_INFO', 'ESCALATED', 'SUPPORTED_PATTERN', 'NOT_SUPPORTED')
+          OR (OLD.status IN ('SUPPORTED_PATTERN', 'NOT_SUPPORTED') AND (
+              NEW.status IS NOT OLD.status
+              OR NEW.review_rationale IS NOT OLD.review_rationale
+              OR NEW.reviewed_by_user_id IS NOT OLD.reviewed_by_user_id
+              OR NEW.reviewed_at IS NOT OLD.reviewed_at
+          ))
+          OR (NEW.reviewed_by_user_id IS NULL OR NEW.reviewed_at IS NULL
+              OR length(trim(coalesce(NEW.review_rationale, ''))) < 10)
+          OR (NEW.reviewed_by_user_id IS NOT NULL AND NOT EXISTS (
+              SELECT 1 FROM users u
+              WHERE u.id = NEW.reviewed_by_user_id AND u.tenant_id = NEW.tenant_id
+          ))
+          OR NOT EXISTS (
+              SELECT 1 FROM financial_investigation_events e
+              WHERE e.investigation_id = OLD.investigation_id
+                AND e.tenant_id = OLD.tenant_id
+                AND e.action = 'FINDING_DISPOSITION_CHANGED'
+                AND e.actor_user_id = NEW.reviewed_by_user_id
+                AND json_extract(e.details, '$.finding_key') = NEW.finding_key
+                AND json_extract(e.details, '$.status') = NEW.status
+                AND json_extract(e.details, '$.rationale') = NEW.review_rationale
+          )
+          OR (NEW.status IN ('SUPPORTED_PATTERN', 'NOT_SUPPORTED') AND (
+              length(trim(coalesce(NEW.review_rationale, ''))) < 20
+              OR NOT EXISTS (
+                  SELECT 1 FROM users u
+                  WHERE u.id = NEW.reviewed_by_user_id
+                    AND u.tenant_id = NEW.tenant_id
+                    AND u.role IN ('senior_investigator', 'security_admin')
+              )
+          ))
+        BEGIN SELECT RAISE(ABORT, 'finding evidence is immutable and review transitions require rationale'); END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS financial_investigation_findings_no_delete
+        BEFORE DELETE ON financial_investigation_findings
+        BEGIN SELECT RAISE(ABORT, 'financial investigation findings are retained'); END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS financial_investigation_events_insert_guard
+        BEFORE INSERT ON financial_investigation_events
+        WHEN NOT EXISTS (
+            SELECT 1 FROM financial_investigations i
+            WHERE i.id = NEW.investigation_id
+              AND i.tenant_id = NEW.tenant_id
+              AND i.last_event_hash = NEW.previous_hash
+        )
+         OR (NEW.actor_user_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM users u
+            WHERE u.id = NEW.actor_user_id AND u.tenant_id = NEW.tenant_id
+        ))
+         OR NEW.sequence <> (
+            SELECT coalesce(max(e.sequence), 0) + 1
+            FROM financial_investigation_events e
+            WHERE e.investigation_id = NEW.investigation_id
+        )
+         OR (NEW.sequence = 1 AND (
+            NEW.action <> 'INVESTIGATION_CREATED'
+            OR NOT EXISTS (
+                SELECT 1 FROM financial_investigations i
+                WHERE i.id = NEW.investigation_id
+                  AND i.tenant_id = NEW.tenant_id
+                  AND i.created_by_user_id = NEW.actor_user_id
+            )
+        ))
+         OR (NEW.sequence > 1 AND NEW.action <> 'FINDING_DISPOSITION_CHANGED')
+        BEGIN SELECT RAISE(ABORT, 'investigation activity must append to the same-tenant hash chain'); END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS financial_investigation_events_no_update
+        BEFORE UPDATE ON financial_investigation_events
+        BEGIN SELECT RAISE(ABORT, 'financial investigation activity is append-only'); END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS financial_investigation_events_no_delete
+        BEFORE DELETE ON financial_investigation_events
+        BEGIN SELECT RAISE(ABORT, 'financial investigation activity is append-only'); END
+        """,
+    ]
+    with engine.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+
+
 def _seal_legacy_audit_events(session) -> None:
     """Backfill integrity links for events written before hash chaining was deployed."""
     head = session.get(AuditChainHead, 1, with_for_update=True)
@@ -1553,6 +2015,7 @@ def init_database(database_url: str):
             session.commit()
             _seal_legacy_audit_events(session)
         _install_audit_guards(engine)
+        _install_financial_investigation_guards(engine)
         return sessions
 
     if engine.dialect.name != "postgresql":

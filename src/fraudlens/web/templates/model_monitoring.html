@@ -97,6 +97,18 @@
       <div><h2 id="monitoring-report-title">Report inspection</h2><p id="monitoring-report-subtitle" class="muted">Select a report to verify its stored digest and inspect its cohort evidence.</p></div>
       <span id="monitoring-report-integrity" class="pill">No report selected</span>
     </div>
+    <div id="monitoring-domain-summary" class="monitoring-domain-summary" hidden aria-label="Monitoring domain summary">
+      <article class="monitoring-domain-card">
+        <h3>Input feature drift</h3>
+        <strong id="monitoring-input-drift-status">—</strong>
+        <p id="monitoring-input-drift-detail">No input-drift status available.</p>
+      </article>
+      <article class="monitoring-domain-card">
+        <h3>Labelled model performance</h3>
+        <strong id="monitoring-performance-status">—</strong>
+        <p id="monitoring-performance-detail">No matured-label performance status available.</p>
+      </article>
+    </div>
     <pre id="monitoring-report-content" class="monitoring-json monitoring-report-json">No report selected.</pre>
   </section>
 
@@ -286,7 +298,25 @@
         const integrity = document.getElementById("monitoring-report-integrity");
         integrity.textContent = payload.integrity_valid ? "Digest verified" : "Digest mismatch";
         integrity.className = "pill " + (payload.integrity_valid ? "monitoring-integrity-valid" : "monitoring-integrity-invalid");
-        document.getElementById("monitoring-report-content").textContent = JSON.stringify(payload.report || {}, null, 2);
+        const report = payload.report || {};
+        const domains = report.monitoring_domains;
+        const domainSummary = document.getElementById("monitoring-domain-summary");
+        domainSummary.hidden = !domains;
+        if (domains) {
+          const inputDomain = domains.input_feature_drift || {};
+          const performanceDomain = domains.labelled_model_performance || {};
+          document.getElementById("monitoring-input-drift-status").textContent = cleanLabel(inputDomain.status || report.feature_drift?.status);
+          document.getElementById("monitoring-performance-status").textContent = cleanLabel(performanceDomain.status);
+          const inputCodes = Array.isArray(inputDomain.alert_codes) ? inputDomain.alert_codes : [];
+          const performanceCodes = Array.isArray(performanceDomain.alert_codes) ? performanceDomain.alert_codes : [];
+          document.getElementById("monitoring-input-drift-detail").textContent = inputCodes.length
+            ? inputCodes.map(cleanLabel).join(" · ")
+            : "No input-feature drift or schema alert recorded.";
+          document.getElementById("monitoring-performance-detail").textContent = performanceCodes.length
+            ? performanceCodes.map(cleanLabel).join(" · ")
+            : "No AP/Brier performance-degradation alert recorded.";
+        }
+        document.getElementById("monitoring-report-content").textContent = JSON.stringify(report, null, 2);
         statusLine.textContent = payload.integrity_valid ? "Report loaded; stored SHA-256 digest verified." : "WARNING: report digest verification failed.";
       };
 

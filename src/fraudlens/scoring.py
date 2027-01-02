@@ -50,10 +50,21 @@ def load_bundle(
 
 def _raw_scores(model, model_name: str, X: pd.DataFrame) -> np.ndarray:
     if model_name == "mlp_autoencoder":
-        return np.asarray(model.reconstruction_error(X), dtype=float)
-    if model_name == "isolation_forest":
-        return -np.asarray(model.decision_function(X), dtype=float)
-    return np.asarray(model.predict_proba(X)[:, 1], dtype=float)
+        values = np.asarray(model.reconstruction_error(X), dtype=float)
+    elif model_name == "isolation_forest":
+        values = -np.asarray(model.decision_function(X), dtype=float)
+    elif hasattr(model, "predict_proba"):
+        values = np.asarray(model.predict_proba(X)[:, 1], dtype=float)
+    elif hasattr(model, "decision_function"):
+        # Binary classifier margins point toward the positive class; do not invert them.
+        values = np.asarray(model.decision_function(X), dtype=float)
+    else:
+        raise TypeError(
+            f"Model {type(model).__name__} does not expose a supported score method."
+        )
+    if values.ndim != 1 or len(values) != len(X) or not np.isfinite(values).all():
+        raise ValueError("Model returned an invalid raw score vector.")
+    return values
 
 
 def score_dataframe(

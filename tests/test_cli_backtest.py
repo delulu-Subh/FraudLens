@@ -1,6 +1,79 @@
 from fraudlens.cli import build_parser
 
 
+def test_backtest_cli_defaults_to_multiple_complementary_models():
+    args = build_parser().parse_args(["backtest", "--data", "data/raw/creditcard.csv"])
+    assert args.models == (
+        "logistic_regression,random_forest,extra_trees,hist_gradient_boosting"
+    )
+
+
+
+def test_backtest_cli_defaults_and_accepts_cost_sensitivity_ratios():
+    parser = build_parser()
+    defaults = parser.parse_args(["backtest", "--data", "data/raw/creditcard.csv"])
+    assert defaults.cost_sensitivity_ratios == [10.0, 50.0, 100.0, 500.0]
+
+    custom = parser.parse_args(
+        [
+            "backtest",
+            "--data",
+            "data/raw/creditcard.csv",
+            "--cost-sensitivity-ratios",
+            "5,25,100",
+        ]
+    )
+    assert custom.cost_sensitivity_ratios == [5.0, 25.0, 100.0]
+
+
+def test_backtest_cli_rejects_invalid_cost_sensitivity_ratios():
+    import pytest
+
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            [
+                "backtest",
+                "--data",
+                "data/raw/creditcard.csv",
+                "--cost-sensitivity-ratios",
+                "10,0,100",
+            ]
+        )
+
+
+
+def test_backtest_cli_exposes_time_and_entity_uncertainty_options():
+    args = build_parser().parse_args(
+        [
+            "backtest",
+            "--data",
+            "data/raw/creditcard.csv",
+            "--entity-column",
+            "account_id",
+            "--bootstrap-replicates",
+            "300",
+            "--time-block-size",
+            "12",
+            "--entity-disjoint",
+        ]
+    )
+    assert args.entity_column == "account_id"
+    assert args.entity_disjoint is True
+    assert args.bootstrap_replicates == 300
+    assert args.time_block_size == 12
+
+
+def test_backtest_cli_defaults_uncertainty_to_200_replicates_and_automatic_blocks():
+    args = build_parser().parse_args(["backtest", "--data", "data/raw/creditcard.csv"])
+    assert args.bootstrap_replicates == 200
+    assert args.time_block_size is None
+
+
+def test_models_cli_exposes_candidate_inventory():
+    args = build_parser().parse_args(["models"])
+    assert args.command == "models"
+
+
 def test_backtest_cli_exposes_expanding_window_controls():
     args = build_parser().parse_args(
         [

@@ -63,6 +63,26 @@ The threshold is selected over validation scores by minimizing the configured op
 
 The supplied costs are assumptions, not empirically estimated loss. Run a sensitivity grid. For example, vary false-negative / false-positive cost ratios across 10:1, 50:1, 100:1, and 500:1, and vary review capacity. Report whether model ranking and threshold behaviour change.
 
+### Walk-forward cost-ratio sensitivity
+
+The walk-forward command evaluates a default grid of false-negative / false-positive cost ratios: 10:1, 50:1, 100:1 and 500:1. Supply a different unique positive grid with `--cost-sensitivity-ratios 5,25,100`.
+
+For sensitivity comparisons, false-positive cost is normalized to 1.0 and false-negative cost is set to the selected ratio. This preserves the relative error penalty while avoiding a misleading dependency on arbitrary currency units. Each candidate and fold receives a separately optimized threshold from its calibrated validation scores. The model itself is not refitted for each scenario.
+
+For every ratio, compare validation-selected threshold, estimated validation cost, alert rate, precision/recall and fold-local model rank. The cross-scenario stability summary indicates how model ordering changes as the assumed relative cost changes. Inspect the separate `walk_forward_backtest_cost_sensitivity.csv` output with the JSON scenario detail.
+
+After the threshold is frozen from validation labels, compute held-out test metrics for that scenario. These test metrics are reporting-only. Never use test cost, precision, recall or AP to choose the ratio, rank a model, or change the threshold. The ratios are scenario assumptions, not empirically verified bank economics; review capacity and cost inputs still require institution-specific validation.
+
+### Walk-forward uncertainty diagnostics
+
+The chronological backtest reports moving-block bootstrap intervals within each held-out fold. The default moving-block length is the ceiling of the cube root of the number of distinct test timestamps; `--time-block-size` overrides this in timestamp groups. Resampling preserves all rows with a common timestamp and draws contiguous timestamp-group blocks with replacement. It allows fraud prevalence to vary, and discards replicates with fewer than five examples of either class. It requires at least ten distinct timestamp groups and at least 80% valid replicates before reporting percentile intervals.
+
+These intervals are conditional on a fixed fitted estimator and the threshold selected on that fold's validation data. They describe uncertainty within the observed fold test window under a local time-dependence assumption. They do not capture refitting, calibration, threshold-selection, training-history or between-fold uncertainty. Cost is reported per 1,000 sampled rows because timestamp groups may contain different numbers of events.
+
+When an entity identifier is supplied to the backtest with `--entity-column`, a separate whole-entity cluster bootstrap is also reported. It samples entire entities within the negative-only, positive-only and mixed-label cluster-composition strata, holding the number of entities per stratum fixed. This conditions on the observed cluster-composition counts and requires at least ten distinct test entities. The entity ID is excluded from model features.
+
+Do not interpret the separate time-block and entity-cluster intervals as a joint correction. The former does not account for recurring-entity dependence; the latter does not preserve chronological block dependence. The entity bootstrap also does not make training and test periods entity-disjoint; a recurring account can appear in both. IDs are used only as resampling metadata, excluded from model features and omitted from report values. A joint two-way time/entity resampling procedure is not implemented. When a method lacks sufficient groups, class support or entities, the report marks the interval unavailable rather than silently substituting a row bootstrap. A disabled bootstrap (`--bootstrap-replicates 0`) produces no intervals.
+
 ## Required experiment table for the final portfolio
 
 | Experiment | Split / policy | Models | Primary outputs |
@@ -81,6 +101,10 @@ The monitoring path evaluates the active champion on non-overlapping, complete U
 
 For each cohort, the report uses only the latest append-only adjudication revision and reports event count, label coverage, score coverage, class counts, AP, ROC-AUC, operating-point metrics, and calibrated Brier/log-loss where score semantics permit. A cohort is eligible for a metric comparison only when it has at least 100 scored labelled events, at least 10 positives, at least 10 negatives, and a defined AP. A truncated sample (20,000 events) suppresses all drift comparisons rather than issuing alerts from a biased partial sample. Insufficient baseline or current-cohort evidence is reported explicitly; missing evidence is not interpreted as stable performance.
 
+Input-population monitoring is evaluated separately from labelled model performance. It compares numeric feature payloads from all events in the latest cohort against the pooled events in the immediately preceding baseline cohorts, so it does not wait for label adjudication. The default minimum is 100 baseline and 100 latest-cohort events. The report includes per-feature PSI, valid counts, missing rates, source schema versions, and event-payload hashes; raw feature values are not copied into the monitoring report. PSI below 0.10 is stable, 0.10–0.25 is a watch, and at least 0.25 is drift. A missing-rate increase of at least 5 percentage points is also treated as drift. If payload keys or source schema versions differ, contain prohibited fields, or cannot be compared as numeric features, PSI is suppressed and a schema/payload issue is raised instead of silently comparing incompatible inputs.
+
+The report exposes two independent domains: `input_feature_drift` and `labelled_model_performance`. Feature PSI is a population-shift statistic, not proof that fraud-detection performance has degraded. AP/Brier degradation alerts still require sufficient matured labels and the existing cohort evidence gates. A feature-drift alert can therefore coexist with stable AP/Brier, and the inverse is also possible.
+
 The initial advisory signals are:
 
 - AVERAGE_PRECISION_DEGRADATION: latest-cohort AP is at least 0.05 below the median AP of the preceding three eligible cohorts.
@@ -88,6 +112,8 @@ The initial advisory signals are:
 - LABEL_PREVALENCE_SHIFT: current matured-label prevalence is below half or above twice the median baseline prevalence.
 - LABEL_COVERAGE_LOW: fewer than 80% of events in a sufficiently large latest cohort have an adjudicated label.
 - SCORED_LABEL_COVERAGE_LOW: fewer than 99% of adjudicated events have a valid finite champion score.
+- FEATURE_DISTRIBUTION_DRIFT / FEATURE_DISTRIBUTION_WATCH: one or more numeric input-feature PSI values cross the 0.25 drift or 0.10 watch thresholds, respectively.
+- FEATURE_SCHEMA_OR_PAYLOAD_ISSUE: feature payload keys or numeric comparability changed; PSI comparison is suppressed until the contract is reviewed.
 
 These thresholds are starting operational heuristics, not statistically validated control limits, confidence bounds, or production approval criteria. Alerts require investigator/model-risk review of data quality, label policy, cohort mix, and feature/provider changes. They do not modify thresholds, labels, cases, model assignments, or deployments. They do not replace the stricter 500-paired-label, 25-per-class, 95%-coverage promotion evidence gate.
 

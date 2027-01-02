@@ -79,6 +79,14 @@ def test_training_writes_manifest_and_test_intervals(tmp_path, monkeypatch):
     assert "precision_at_100" in training_report["models"][0]
     assert 0.0 <= training_report["models"][0]["calibration"]["brier_score"] <= 1.0
     assert "expected_calibration_error" in training_report["models"][0]["calibration"]
+    leaderboard = training_report["validation_leaderboard"]
+    assert leaderboard[0]["model"] == report["champion"]
+    assert leaderboard[0]["validation_rank"] == 1
+    assert all("validation_estimated_operating_cost" in item for item in leaderboard)
+    assert "test_average_precision" not in leaderboard[0]
+    assert "candidate_models" in manifest
+
+    assert "The split did not enforce entity-disjoint partitions." in training_report["note"]
 
 
 
@@ -108,7 +116,7 @@ def test_training_manifest_records_purged_entity_disjoint_split(tmp_path, monkey
     )
     bundle_path = tmp_path / "artifacts" / "entity_disjoint_bundle.joblib"
 
-    train_module.train_and_evaluate(
+    report = train_module.train_and_evaluate(
         frame,
         bundle_path,
         target_column="Class",
@@ -118,6 +126,11 @@ def test_training_manifest_records_purged_entity_disjoint_split(tmp_path, monkey
         entity_column="entity_id",
         entity_disjoint=True,
     )
+
+    assert (
+        "entity-disjoint after cross-boundary entities were purged" in report["note"]
+    )
+    assert "did not enforce entity-disjoint" not in report["note"]
 
     manifest = json.loads(
         bundle_path.with_name("training_manifest.json").read_text(encoding="utf-8")

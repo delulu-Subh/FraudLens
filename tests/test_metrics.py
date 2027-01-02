@@ -53,6 +53,92 @@ def test_absolute_review_budgets_report_capture_and_precision():
     assert metrics["alerts_at_500"] == len(y)
 
 
+
+def test_time_block_bootstrap_is_reproducible_and_preserves_timestamp_groups():
+    from fraudlens.metrics import time_block_bootstrap_metric_intervals
+
+    rng = np.random.default_rng(81)
+    times = np.repeat(np.arange(120), 20)
+    y = rng.binomial(1, 0.12, size=len(times))
+    scores = np.clip(0.08 + 0.82 * y + rng.normal(0.0, 0.22, size=len(times)), 0.0, 1.0)
+    permutation = rng.permutation(len(times))
+
+    first = time_block_bootstrap_metric_intervals(
+        y[permutation],
+        scores[permutation],
+        0.55,
+        times[permutation],
+        n_bootstrap=50,
+        random_state=91,
+        block_size=6,
+    )
+    second = time_block_bootstrap_metric_intervals(
+        y[permutation],
+        scores[permutation],
+        0.55,
+        times[permutation],
+        n_bootstrap=50,
+        random_state=91,
+        block_size=6,
+    )
+
+    assert first == second
+    assert first["status"] == "available"
+    assert first["method"] == "moving_block_bootstrap_timestamp_groups"
+    assert first["resampling_unit"] == "contiguous_timestamp_group_blocks"
+    assert first["timestamp_group_count"] == 120
+    assert first["time_block_size"] == 6
+    assert first["valid_replicates"] >= 40
+    assert first["class_prevalence_conditioned"] is False
+    assert first["accounts_for_entity_cluster_dependence"] is False
+    assert set(first["intervals"]) == {
+        "average_precision",
+        "roc_auc",
+        "precision",
+        "recall",
+        "f1",
+        "alert_rate",
+        "fraud_rate",
+        "estimated_operating_cost_per_1000_rows",
+    }
+    for interval in first["intervals"].values():
+        assert interval["lower"] <= interval["upper"]
+        assert interval["valid_replicates"] >= 40
+
+
+def test_time_block_bootstrap_reports_insufficient_timestamp_groups():
+    from fraudlens.metrics import time_block_bootstrap_metric_intervals
+
+    result = time_block_bootstrap_metric_intervals(
+        [0, 1] * 20,
+        np.linspace(0.0, 1.0, 40),
+        0.5,
+        np.repeat(np.arange(8), 5),
+        n_bootstrap=30,
+    )
+    assert result["status"] == "insufficient_timestamp_groups"
+    assert result["timestamp_group_count"] == 8
+    assert result["intervals"] == {}
+
+
+def test_time_block_bootstrap_rejects_invalid_group_alignment_and_block_size():
+    import pytest
+
+    from fraudlens.metrics import time_block_bootstrap_metric_intervals
+
+    y = np.array([0, 1] * 50)
+    scores = np.linspace(0.0, 1.0, len(y))
+    times = np.repeat(np.arange(20), 5)
+    with pytest.raises(ValueError, match="matching y_true"):
+        time_block_bootstrap_metric_intervals(y, scores, 0.5, times[:-1], n_bootstrap=30)
+    with pytest.raises(ValueError, match="cannot exceed"):
+        time_block_bootstrap_metric_intervals(y, scores, 0.5, times, n_bootstrap=30, block_size=21)
+    missing = times.astype(object)
+    missing[0] = None
+    with pytest.raises(ValueError, match="must not contain missing"):
+        time_block_bootstrap_metric_intervals(y, scores, 0.5, missing, n_bootstrap=30)
+
+
 def test_bootstrap_intervals_are_reproducible_and_well_formed():
     from fraudlens.metrics import bootstrap_metric_intervals
 

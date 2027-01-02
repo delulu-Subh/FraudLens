@@ -2,9 +2,9 @@ name: CodeQL security analysis
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/financial-crime-intelligence-v1]
   pull_request:
-    branches: [main]
+    branches: [main, feat/p0-security-remediation]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:

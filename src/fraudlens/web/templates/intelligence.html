@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}FraudLens · Financial crime investigations{% endblock %}
+{% block content %}
+  <section class="page-heading">
+    <div>
+      <p class="eyebrow">FINANCIAL CRIME INTELLIGENCE / INVESTIGATOR WORKSPACE</p>
+      <h1>Investigations</h1>
+      <p class="muted">Run a transaction-network analysis, preserve its evidence snapshot and review findings with a recorded rationale and activity history.</p>
+    </div>
+    {% if upload_enabled %}
+      <a class="button-link" href="{{ url_for('intelligence_demo_data') }}">Download synthetic demo ledger</a>
+    {% endif %}
+  </section>
+
+  {% if upload_enabled %}
+    <section class="panel">
+      <div class="panel-heading">
+        <div><h2>Start an investigation</h2><p class="muted">Use pseudonymous account/entity references. Do not upload PAN, CVV, PIN, passwords or unnecessary personal data.</p></div>
+        <span class="pill">Development / testing import</span>
+      </div>
+      <form action="{{ url_for('intelligence_workspace') }}" method="post" enctype="multipart/form-data" class="review-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="title">Investigation title</label>
+        <input id="title" name="title" type="text" maxlength="160" placeholder="Example: October transaction-network review">
+        <label for="file">Transaction ledger (CSV)</label>
+        <input id="file" type="file" name="file" accept=".csv" required>
+        <div class="detail-list">
+          <div>
+            <label for="contamination">Anomaly-model contamination setting</label>
+            <input id="contamination" name="contamination" type="number" min="0.001" max="0.5" step="0.001" value="0.02">
+          </div>
+          <div>
+            <label for="review-threshold">Optional organisation review amount</label>
+            <input id="review-threshold" name="review_threshold" type="number" min="0.01" step="0.01" placeholder="Leave blank to disable">
+          </div>
+        </div>
+        <p class="muted">The optional review amount is an organisation-defined screening parameter, not a statutory reporting threshold. Amounts are never summed across currencies.</p>
+        <button type="submit">Analyse and save investigation</button>
+      </form>
+      {% if error %}<div class="flash error" role="alert">{{ error }}</div>{% endif %}
+    </section>
+  {% else %}
+    <div class="monitoring-notice"><strong>Institutional data path required.</strong> CSV investigation uploads are disabled in production. Use an approved, authenticated and provenance-verified institutional source connector.</div>
+  {% endif %}
+
+  <section class="panel">
+    <div class="panel-heading"><div><h2>Recent investigations</h2><p class="muted">Tenant-scoped reports and their persisted review histories.</p></div><span class="pill">{{ investigations|length }} shown</span></div>
+    {% if investigations %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Investigation</th><th>Status</th><th>Transactions</th><th>Findings</th><th>Created</th><th>Dataset fingerprint</th></tr></thead>
+          <tbody>
+            {% for item in investigations %}
+              <tr>
+                <td><a href="{{ url_for('intelligence_detail', investigation_id=item.id) }}"><strong>{{ item.title }}</strong></a><small class="monitoring-table-subtext">{{ item.source_filename or 'Source not recorded' }}</small></td>
+                <td><span class="pill">{{ item.status|replace('_', ' ') }}</span></td>
+                <td>{{ item.transaction_count }}</td>
+                <td>{{ item.finding_count }}</td>
+                <td>{{ item.created_at.strftime('%Y-%m-%d %H:%M UTC') }}</td>
+                <td class="mono">{{ item.dataset_fingerprint_sha256[:16] }}…</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state"><strong>No investigations saved</strong><p>Import an authorised ledger or use the synthetic demo ledger to create the first review.</p></div>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>Accepted transaction schema</h2>
+    <p class="muted">Required: transaction_id, event_time (timezone-aware), source_account, destination_account, amount. Optional: currency, source_country, destination_country, source_entity_id, destination_entity_id.</p>
+    <p class="muted">Use pseudonymous account and entity references. See <a href="https://github.com/delulu-Subh/FraudLens/blob/feat/financial-crime-intelligence-v1/docs/FINANCIAL_CRIME_INTELLIGENCE.md">the data contract and methodology</a> before preparing a real dataset.</p>
+  </section>
+{% endblock %}

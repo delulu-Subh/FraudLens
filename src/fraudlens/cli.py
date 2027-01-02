@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from getpass import getpass
 from pathlib import Path
-
-import pandas as pd
 
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.data.loader import read_transactions
@@ -15,8 +14,41 @@ from fraudlens.demo_data import write_demo_transactions
 from fraudlens.drift import compare_drift
 from fraudlens.models.backtest import run_walk_forward_backtest
 from fraudlens.models.train import train_and_evaluate
+from fraudlens.robustness import run_robustness_audit
 from fraudlens.scoring import load_bundle, score_dataframe
 from fraudlens.simulator import run_simulator
+
+
+def parse_cost_sensitivity_ratios(value: str) -> list[float]:
+    """Parse a comma-separated list of positive false-negative/false-positive cost ratios."""
+    raw_items = [item.strip() for item in value.split(",")]
+    if not raw_items or any(not item for item in raw_items):
+        raise argparse.ArgumentTypeError("Supply a comma-separated list of cost ratios without empty entries.")
+    try:
+        ratios = [float(item) for item in raw_items]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Cost sensitivity ratios must be numeric.") from exc
+    if not ratios or any(not math.isfinite(item) or item <= 0 for item in ratios):
+        raise argparse.ArgumentTypeError("Supply one or more positive finite cost ratios.")
+    if len(set(ratios)) != len(ratios):
+        raise argparse.ArgumentTypeError("Cost sensitivity ratios must be unique.")
+    return sorted(ratios)
+
+
+def parse_noise_levels(value: str) -> tuple[float, ...]:
+    """Parse comma-separated IQR noise multipliers for robustness diagnostics."""
+    raw_items = [item.strip() for item in value.split(",")]
+    if not raw_items or any(not item for item in raw_items):
+        raise argparse.ArgumentTypeError("Supply comma-separated noise levels without empty entries.")
+    try:
+        levels = tuple(float(item) for item in raw_items)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Noise levels must be numeric.") from exc
+    if any(not math.isfinite(level) or not 0 < level <= 1 for level in levels):
+        raise argparse.ArgumentTypeError("Noise levels must be in the interval (0, 1].")
+    if len(set(levels)) != len(levels):
+        raise argparse.ArgumentTypeError("Noise levels must be unique.")
+    return tuple(sorted(levels))
 
 
 def build_issuer_smoke_report(
@@ -99,10 +131,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fraudlens", description="Fraud scoring and investigation platform")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    sub.add_parser(
+        "models",
+        help="List supervised model candidates and their optional dependency status",
+    )
+
     demo = sub.add_parser("demo-data", help="Generate synthetic smoke-test data")
     demo.add_argument("--output", default="data/raw/demo_transactions.csv")
     demo.add_argument("--rows", type=int, default=12000)
     demo.add_argument("--fraud-rate", type=float, default=0.015)
+
+    intelligence_demo = sub.add_parser("intelligence-demo-data", help="Generate a synthetic multi-account financial-flow network")
+    intelligence_demo.add_argument("--output", default="data/raw/financial_flows_demo.csv")
+    intelligence_demo.add_argument("--rows", type=int, default=1200)
+    intelligence_demo.add_argument("--random-seed", type=int, default=42)
+
+    investigate = sub.add_parser("investigate", help="Run graph-aware screening on an authorised transaction ledger")
+    investigate.add_argument("--data", required=True)
+    investigate.add_argument("--output", default="reports/financial_crime_intelligence.json")
+    investigate.add_argument("--review-threshold", type=float, default=None)
+    investigate.add_argument("--contamination", type=float, default=0.02)
+    investigate.add_argument("--random-seed", type=int, default=42)
+    investigate.add_argument("--max-rows", type=int, default=100000)
 
     train = sub.add_parser("train", help="Train supervised and anomaly-detection baselines")
     train.add_argument("--data", required=True)
@@ -130,13 +180,54 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument("--time-column", default="Time")
     backtest.add_argument("--folds", type=int, default=3)
     backtest.add_argument("--min-train-fraction", type=float, default=0.50)
-    backtest.add_argument("--models", default="logistic_regression,random_forest", help="Comma-separated model names")
+    backtest.add_argument(
+        "--models",
+        default="logistic_regression,random_forest,extra_trees,hist_gradient_boosting",
+        help="Comma-separated model names; optional: xgboost, lightgbm, catboost, balanced_random_forest",
+    )
     backtest.add_argument("--include-isolation-forest", action="store_true")
     backtest.add_argument("--false-positive-cost", type=float, default=5.0)
     backtest.add_argument("--false-negative-cost", type=float, default=500.0)
+    backtest.add_argument(
+        "--cost-sensitivity-ratios",
+        type=parse_cost_sensitivity_ratios,
+        default=parse_cost_sensitivity_ratios("10,50,100,500"),
+        help="Comma-separated false-negative/false-positive cost ratios for validation-only sensitivity analysis",
+    )
     backtest.add_argument("--review-capacity", type=int, default=None)
+    backtest.add_argument("--entity-column", default=None, help="Optional entity ID column for entity-cluster and joint time/entity test uncertainty; never used as a model feature")
+    backtest.add_argument("--entity-disjoint", action="store_true", help="Purge entities that cross training, calibration, validation or test boundaries in each walk-forward fold")
+    backtest.add_argument("--bootstrap-replicates", type=int, default=200, help="Time-block, entity-cluster and joint time/entity bootstrap replicates; use 0 to disable")
+    backtest.add_argument("--time-block-size", type=int, default=None, help="Moving-block length in distinct timestamp groups; default uses the cube-root rule")
     backtest.add_argument("--random-seed", type=int, default=42)
     backtest.add_argument("--output", default="reports/walk_forward_backtest.json")
+
+    robustness = sub.add_parser(
+        "robustness",
+        help="Run fixed-model synthetic perturbation stress evaluation on labelled holdout data",
+    )
+    robustness.add_argument("--data", required=True, help="Separate labelled evaluation CSV")
+    robustness.add_argument("--bundle", default="artifacts/model_bundle.joblib")
+    robustness.add_argument("--target-column", default=None)
+    robustness.add_argument("--model", default=None)
+    robustness.add_argument(
+        "--noise-levels",
+        type=parse_noise_levels,
+        default=parse_noise_levels("0.01,0.05"),
+        help="Comma-separated Gaussian-noise standard deviations in feature-IQR units",
+    )
+    robustness.add_argument("--max-feature-ablations", type=int, default=20)
+    robustness.add_argument(
+        "--evasion-budget-iqr",
+        type=float,
+        default=0.05,
+        help="Per-feature coordinate-search budget in training-reference IQR units (0, 0.5]",
+    )
+    robustness.add_argument("--max-evasion-rows", type=int, default=1000)
+    robustness.add_argument("--max-evasion-features", type=int, default=10)
+    robustness.add_argument("--evasion-passes", type=int, default=2, choices=[1, 2, 3])
+    robustness.add_argument("--random-seed", type=int, default=42)
+    robustness.add_argument("--output", default="reports/robustness_report.json")
 
     score = sub.add_parser("score", help="Score a CSV and rank transactions for investigation")
     score.add_argument("--data", required=True)
@@ -265,6 +356,69 @@ def main() -> None:
     args = build_parser().parse_args()
     settings = Settings.from_env()
     ensure_project_dirs(settings)
+
+    if args.command == "models":
+        from fraudlens.models.factory import supervised_model_catalog
+
+        print(json.dumps({
+            "models": supervised_model_catalog(),
+            "note": (
+                "Availability means the package is installed. It does not mean a model "
+                "has been trained, validated, calibrated or approved for deployment."
+            ),
+        }, indent=2, sort_keys=True))
+        return
+
+    if args.command == "intelligence-demo-data":
+        from fraudlens.intelligence.demo_data import generate_demo_transactions
+
+        try:
+            frame = generate_demo_transactions(rows=args.rows, random_state=args.random_seed)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_csv(output, index=False)
+        print(json.dumps({
+            "status": "SYNTHETIC_DATA_CREATED",
+            "rows": len(frame),
+            "output": str(output),
+            "random_seed": args.random_seed,
+            "contains_seeded_patterns": ["rapid_fund_dispersal", "short_circular_flow"],
+        }, sort_keys=True))
+        return
+
+    if args.command == "investigate":
+        import pandas as pd
+
+        from fraudlens.intelligence import analyze_transactions
+
+        if args.max_rows < 1:
+            raise SystemExit("--max-rows must be positive.")
+        try:
+            frame = pd.read_csv(args.data, nrows=args.max_rows + 1)
+            if len(frame) > args.max_rows:
+                raise ValueError(f"Dataset exceeds the configured limit of {args.max_rows:,} rows.")
+            report = analyze_transactions(
+                frame,
+                review_threshold=args.review_threshold,
+                contamination=args.contamination,
+                random_state=args.random_seed,
+                max_rows=args.max_rows,
+            )
+        except (OSError, ValueError, pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError) as exc:
+            raise SystemExit(f"Financial-crime analysis failed: {exc}") from None
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+        print(json.dumps({
+            "status": "ANALYSIS_COMPLETED",
+            "output": str(output),
+            "dataset_fingerprint_sha256": report["dataset_fingerprint_sha256"],
+            "overview": report["overview"],
+            "model_evidence": report["model_evidence"],
+        }, indent=2, sort_keys=True))
+        return
 
     if args.command == "issuer-smoke-test":
         if settings.environment == "production":
@@ -641,15 +795,54 @@ def main() -> None:
             false_negative_cost=args.false_negative_cost,
             review_capacity=args.review_capacity,
             random_state=args.random_seed,
+            cost_sensitivity_ratios=args.cost_sensitivity_ratios,
+            entity_column=args.entity_column,
+            entity_disjoint=args.entity_disjoint,
+            bootstrap_replicates=args.bootstrap_replicates,
+            time_block_size=args.time_block_size,
         )
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(report, indent=2, default=list), encoding="utf-8")
         summary_path = output.with_name(f"{output.stem}_summary.csv")
         pd.DataFrame(report["model_summary"]).to_csv(summary_path, index=False)
+        sensitivity_path = output.with_name(f"{output.stem}_cost_sensitivity.csv")
+        sensitivity_rows = [
+            {
+                "false_negative_to_false_positive_ratio": scenario["false_negative_to_false_positive_ratio"],
+                **model_summary,
+            }
+            for scenario in report["cost_sensitivity"]["scenarios"]
+            for model_summary in scenario["model_summary"]
+        ]
+        pd.DataFrame(sensitivity_rows).to_csv(sensitivity_path, index=False)
         print(f"Walk-forward report written to {output}")
         print(f"Model summary written to {summary_path}")
+        print(f"Cost-sensitivity summary written to {sensitivity_path}")
         print(pd.DataFrame(report["model_summary"]).to_string(index=False))
+        return
+    if args.command == "robustness":
+        report = run_robustness_audit(
+            read_transactions(args.data),
+            load_bundle(args.bundle),
+            target_column=args.target_column,
+            model_name=args.model,
+            random_state=args.random_seed,
+            noise_levels=args.noise_levels,
+            max_feature_ablations=args.max_feature_ablations,
+            evasion_budget_iqr=args.evasion_budget_iqr,
+            max_evasion_rows=args.max_evasion_rows,
+            max_evasion_features=args.max_evasion_features,
+            evasion_passes=args.evasion_passes,
+        )
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, indent=2, default=list), encoding="utf-8")
+        print(f"Robustness report written to {output}")
+        print(
+            f"Evaluated {report['evaluation_dataset']['rows']} rows using "
+            f"{report['model']} at fixed threshold {report['model_threshold']:.6g}."
+        )
         return
     if args.command == "score":
         result = score_dataframe(read_transactions(args.data), load_bundle(args.bundle), args.model)

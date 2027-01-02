@@ -860,6 +860,9 @@ def test_model_monitoring_dashboard_is_platform_only_and_renders_controls(tmp_pa
     page = response.get_data(as_text=True)
     assert "Drift incidents" in page
     assert "Monitoring reports" in page
+    assert "Input feature drift" in page
+    assert "Labelled model performance" in page
+    assert 'id="monitoring-domain-summary"' in page
     assert "Acknowledge incident" in page
     assert "operator rationale" in page.lower()
     assert 'name="csrf-token"' in page
