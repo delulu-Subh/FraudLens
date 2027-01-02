@@ -87,6 +87,8 @@ The production Dockerfile is built in CI, a CycloneDX SBOM is generated with Syf
 
 The latest completed container-security checkpoint, CI run #938 on commit `1ab4969ab90c8b24afb01fb295e5cdd44ff1a663`, passed the production image build, non-root runtime smoke test, CycloneDX SBOM generation and strict Trivy HIGH/CRITICAL gate. The retained `fraudlens-container-security` artifact is ID `18452897372`, digest `sha256:1c2a843441d2a9ef74c4ee2507c68948fdc5d6ac910c9d741329727276b9fe0b`; see [docs/CONTAINER_SECURITY.md](CONTAINER_SECURITY.md) for the record. A passed gate is point-in-time evidence, not a production security certification.
 
+- Redis broker clients support direct endpoints and Sentinel-managed master discovery. Publisher, consumer and DLQ replay use the shared factory; production Sentinel mode requires independent authenticated TLS control-plane and data-plane URLs. CI uses the same factory in its primary-loss/rejoin integration test.
+
 ## Verification evidence
 
 The CI workflow for this branch runs the pytest suite under Python 3.11, 3.12 and 3.13, Ruff, Bandit and pip-audit. A PostgreSQL 16 service job applies migrations as a separate migration identity, tests RLS and privilege boundaries under a restricted runtime identity, performs a custom-format backup/restore and repeats tenant-isolation checks against the restored database.

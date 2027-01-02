@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 from redis import Redis
+from redis.connection import SSLConnection
 
 from fraudlens.broker_client import ManagedSentinelRedis, create_broker_client
 from fraudlens.config import Settings
@@ -44,11 +45,13 @@ def test_sentinel_client_uses_separate_tls_acl_credentials():
     assert manager.min_other_sentinels == 1
     assert manager.sentinel_kwargs["username"] == "sentinel-app"
     assert manager.sentinel_kwargs["password"] == "sentinel-secret"
-    assert manager.sentinel_kwargs["ssl"] is True
+    assert manager.sentinel_kwargs["connection_class"] is SSLConnection
+    assert manager.sentinel_kwargs["ssl_cert_reqs"] == "required"
     assert manager.sentinel_kwargs["ssl_ca_certs"] == "/run/secrets/redis-ca.pem"
     assert manager.connection_kwargs["username"] == "fraudlens"
     assert manager.connection_kwargs["password"] == "node-secret"
-    assert manager.connection_kwargs["ssl"] is True
+    assert manager.connection_kwargs["connection_class"] is SSLConnection
+    assert manager.connection_kwargs["ssl_cert_reqs"] == "required"
     assert manager.connection_kwargs["ssl_ca_certs"] == "/run/secrets/redis-ca.pem"
     assert manager.connection_kwargs["db"] == 2
     assert client.managed_client.connection_pool.check_connection is True
@@ -92,13 +95,21 @@ def test_sentinel_client_rejects_duplicate_sentinel_endpoints():
         create_broker_client(duplicate)
 
 
-def test_sentinel_client_closes_master_and_control_plane_clients():
+def test_sentinel_client_closes_master_and_control_plane_clients(monkeypatch):
     client = create_broker_client(_settings())
     master = client.managed_client
     sentinel_clients = list(client.sentinel_manager.sentinels)
+    close_calls = []
+
+    monkeypatch.setattr(master, "close", lambda: close_calls.append("master"))
+    for index, sentinel_client in enumerate(sentinel_clients):
+        monkeypatch.setattr(
+            sentinel_client,
+            "close",
+            lambda index=index: close_calls.append(f"sentinel-{index}"),
+        )
 
     client.close()
     client.close()
 
-    assert master.connection_pool._created_connections == 0
-    assert all(item.connection_pool._created_connections == 0 for item in sentinel_clients)
+    assert close_calls == ["master", "sentinel-0", "sentinel-1", "sentinel-2"]

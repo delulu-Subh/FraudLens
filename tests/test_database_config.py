@@ -110,7 +110,9 @@ def test_production_rejects_development_producer_token():
 
 
 
-def test_production_accepts_authenticated_tls_sentinel_broker_with_one_peer_tolerated():
+def test_production_accepts_authenticated_tls_sentinel_broker_with_one_peer_tolerated(tmp_path):
+    public_key_file = tmp_path / "model_signing_public.pem"
+    public_key_file.write_text("test-public-key-placeholder", encoding="utf-8")
     sentinel_urls = tuple(
         f"rediss://sentinel-user:sentinel-pass@sentinel-{index}.example:26379/0"
         "?ssl_cert_reqs=required&ssl_ca_certs=/run/secrets/redis-ca.pem"
@@ -136,6 +138,7 @@ def test_production_accepts_authenticated_tls_sentinel_broker_with_one_peer_tole
             "?ssl_cert_reqs=required&ssl_ca_certs=/run/secrets/redis-ca.pem"
         ),
         broker_sentinel_min_other_sentinels=1,
+        model_public_key_file=public_key_file,
     )
     settings.validate_production()
     assert settings.broker_configured is True

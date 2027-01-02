@@ -385,7 +385,7 @@ Production requires:
 - PostgreSQL configured through FRAUDLENS_DATABASE_URL using sslmode=verify-full and a trusted sslrootcert path.
 - A dedicated migration login and a separate DML-only runtime login. Neither may be SUPERUSER or BYPASSRLS; only the migration identity owns schema objects.
 - TLS-protected Redis rate-limit storage, for example rediss://redis-host:6379/0?ssl_cert_reqs=required.
-- A durable Redis Streams broker configured through FRAUDLENS_BROKER_URL using TLS (rediss://...ssl_cert_reqs=required). It can be a separate Redis/Valkey instance from rate-limit storage.
+- A durable Redis Streams broker using verified TLS and authenticated Redis ACLs. Use either a direct `FRAUDLENS_BROKER_URL` with a stable managed failover endpoint, or native Sentinel mode using three or more `FRAUDLENS_BROKER_SENTINEL_URLS`, `FRAUDLENS_BROKER_SENTINEL_MASTER_NAME`, and a separate `FRAUDLENS_BROKER_SENTINEL_DATA_URL`. Sentinel control-plane and Redis data-node credentials are independent. It can be a separate Redis/Valkey instance from rate-limit storage.
 - FRAUDLENS_MAX_PENDING_OUTBOX_EVENTS sets the per-tenant pending + processing outbox high-water mark (default 10000); ingestion fails closed with HTTP 503 while the queue is saturated or its state cannot be checked.
 - The migration URL must exist only in the one-shot migration job; production web/worker startup rejects it when present.
 - Production CSV batch scoring is disabled until a signed/trusted batch-source adapter is implemented. Use authenticated producers plus the trusted feature-provider contract.
@@ -394,6 +394,21 @@ Production requires:
 - An installed trusted feature-provider adapter configured through FRAUDLENS_FEATURE_PROVIDER=module:factory; for the bundled signed issuer connector, configure the issuer service token, mTLS certificate/key, CA, Ed25519 response public key/key ID and JSON field map.
 - An HTTPS OIDC provider configured through FRAUDLENS_OIDC_ISSUER, FRAUDLENS_OIDC_CLIENT_ID, FRAUDLENS_OIDC_CLIENT_SECRET and FRAUDLENS_OIDC_REDIRECT_URI. Link each existing investigator account with fraudlens link-oidc-user; local-password login is disabled when OIDC is active.
 - Individually issued producer client credentials. Production producers exchange the client secret for scoped OAuth2 access tokens; FRAUDLENS_PRODUCER_TOKEN is only for a development simulator.
+
+### Direct Redis endpoint versus Sentinel-managed broker
+
+The publisher, consumer and DLQ replay commands construct their broker through \`fraudlens.broker_client.create_broker_client\`. With only \`FRAUDLENS_BROKER_URL\`, FraudLens keeps the direct Redis connection path. For Sentinel, leave that variable unset and configure:
+
+- \`FRAUDLENS_BROKER_SENTINEL_URLS\`: three or more comma-separated Sentinel URLs. Production URLs must be \`rediss://\`, verify certificates and hostnames, and carry the Sentinel-control-plane ACL password. All Sentinel members in this list must use the same ACL/TLS options.
+- \`FRAUDLENS_BROKER_SENTINEL_MASTER_NAME\`: the exact service name configured by \`sentinel monitor\`.
+- \`FRAUDLENS_BROKER_SENTINEL_DATA_URL\`: a Redis data-node URL carrying the Redis ACL identity, DB number and verified TLS options. Its host and port are seed placeholders; the Sentinel connection pool replaces them with the primary address returned by Sentinel. The Redis data-node ACL and Sentinel ACL must be independently provisioned.
+- \`FRAUDLENS_BROKER_SENTINEL_MIN_OTHER_SENTINELS\`: minimum peer count advertised by the Sentinel queried by redis-py. The default of 1 permits a 2-of-3 topology to continue discovering the master with one peer down.
+
+Use separate least-privilege ACL users: one allowed only the Sentinel commands required on Sentinel endpoints, and one allowed the required Streams commands on Redis data nodes. Do not grant \`+@all\` as a convenience. Both control-plane and data-plane URLs must use \`ssl_cert_reqs=required\`; keep hostname verification enabled and supply the appropriate CA bundle through \`ssl_ca_certs\`.
+
+The application uses redis-py's \`Sentinel.master_for\` client, not a static primary connection. It discovers the current master when the connection pool establishes new connections and disconnects cached old-master connections when the advertised address changes. An in-flight command can still fail during transition; the outbox, idempotent consumers and operator verification remain necessary because publishing is at-least-once.
+
+CI's real-primary test constructs the managed client through the same broker factory used by the CLI workers. The CI topology itself is disposable and unauthenticated; production configuration requires independent Sentinel/data ACL identities and TLS verification.
 
 ### Migration and runtime role separation
 
