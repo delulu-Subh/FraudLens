@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -692,9 +693,72 @@ def test_feature_population_drift_is_separate_from_labelled_performance(tmp_path
     assert {item["code"] for item in report["alerts"]} == {
         "FEATURE_DISTRIBUTION_DRIFT"
     }
+    # The monitoring report is strict-JSON safe for PostgreSQL JSONB persistence.
+    json.dumps(report, allow_nan=False)
     # Raw transaction values are never copied into the monitoring result.
     assert "1001.0" not in str(report)
     assert "1002.0" not in str(report)
+
+
+def test_feature_missingness_shift_is_reported_when_psi_has_too_few_values(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    evaluated_at = datetime(2027, 1, 2, 12, tzinfo=UTC)
+    latest_end = (evaluated_at - timedelta(hours=24)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    first_start = latest_end - timedelta(days=28)
+    index = 5000
+
+    for cohort_index in range(4):
+        created_at = first_start + timedelta(days=cohort_index * 7 + 2)
+        for row_index in range(30):
+            is_fraud = row_index < 15
+            label_code = "CONFIRMED_FRAUD" if is_fraud else "FALSE_POSITIVE"
+            amount = (
+                None
+                if cohort_index == 3 and row_index < 20
+                else float(row_index + 1)
+            )
+            score = 0.9 if is_fraud else 0.1
+            _insert_realtime_case(
+                sessions,
+                ids=ids,
+                champion=champion,
+                challenger=challenger,
+                index=index,
+                label_code=label_code,
+                created_at=created_at,
+                shadow_score=score,
+                champion_score=score,
+                payload={"amount": amount, "velocity": float(row_index % 7)},
+            )
+            index += 1
+
+    report = evaluate_matured_label_drift(
+        sessions,
+        tenant_id=ids["tenant"],
+        environment="testing",
+        cohort_count=4,
+        cohort_days=7,
+        baseline_cohorts=3,
+        maturation_hours=24,
+        minimum_labeled_events=30,
+        minimum_class_count=15,
+        minimum_feature_events=30,
+        evaluated_at=evaluated_at,
+    )
+
+    amount = next(
+        item for item in report["feature_drift"]["features"]
+        if item["feature"] == "amount"
+    )
+    assert report["feature_drift"]["status"] == "DRIFT_PRESENT"
+    assert amount["psi"] is None
+    assert amount["current_valid_count"] == 10
+    assert amount["current_missing_rate"] == pytest.approx(20 / 30)
+    assert amount["missing_rate_delta"] == pytest.approx(20 / 30)
+    assert amount["status"] == "drift"
+    json.dumps(report, allow_nan=False)
 
 
 def test_feature_schema_mismatch_suppresses_psi_and_emits_contract_alert(tmp_path):
