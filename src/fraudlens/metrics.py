@@ -286,7 +286,7 @@ def time_block_bootstrap_metric_intervals(
     """
     y = np.asarray(y_true, dtype=int)
     values = np.asarray(scores, dtype=float)
-    times = pd.Series(time_groups)
+    times = pd.Series(time_groups).reset_index(drop=True)
     if y.ndim != 1 or values.ndim != 1 or len(y) != len(values) or len(y) == 0:
         raise ValueError("y_true and scores must be one-dimensional arrays of equal, non-zero length.")
     if times.ndim != 1 or len(times) != len(y):
