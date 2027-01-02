@@ -111,6 +111,11 @@ def test_real_redis_sentinel_promotes_replica_and_application_breaker_recovers(
             timeout=20,
             description="Redis replica synchronization",
         )
+        _wait_until(
+            lambda: sentinel_manager.sentinels[0].sentinel_replicas(MASTER_NAME),
+            timeout=20,
+            description="Sentinel discovery of the replica candidate",
+        )
 
         primary.set(marker_key, marker_value)
         _wait_until(
@@ -151,10 +156,18 @@ def test_real_redis_sentinel_promotes_replica_and_application_breaker_recovers(
 
         # Sentinel must report the replica as the new writable primary before the
         # half-open application probe is allowed to run.
+        def promoted_address():
+            # Sentinel may temporarily return no address during leader election.
+            # Compare the advertised IP, not a Docker DNS alias that disappears
+            # when the old primary container exits.
+            return sentinel_manager.discover_master(MASTER_NAME) == (
+                replica_host,
+                REDIS_PORT,
+            )
+
         _wait_until(
-            lambda: sentinel_manager.discover_master(MASTER_NAME)
-            == (replica_host, REDIS_PORT),
-            timeout=35,
+            promoted_address,
+            timeout=60,
             description="Sentinel promotion of the replica",
         )
 
