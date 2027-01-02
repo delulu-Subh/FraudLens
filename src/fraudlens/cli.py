@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from getpass import getpass
 from pathlib import Path
 
@@ -17,7 +18,6 @@ from fraudlens.scoring import load_bundle, score_dataframe
 from fraudlens.simulator import run_simulator
 
 
-
 def parse_cost_sensitivity_ratios(value: str) -> list[float]:
     """Parse a comma-separated list of positive false-negative/false-positive cost ratios."""
     raw_items = [item.strip() for item in value.split(",")]
@@ -27,8 +27,6 @@ def parse_cost_sensitivity_ratios(value: str) -> list[float]:
         ratios = [float(item) for item in raw_items]
     except ValueError as exc:
         raise argparse.ArgumentTypeError("Cost sensitivity ratios must be numeric.") from exc
-    import math
-
     if not ratios or any(not math.isfinite(item) or item <= 0 for item in ratios):
         raise argparse.ArgumentTypeError("Supply one or more positive finite cost ratios.")
     if len(set(ratios)) != len(ratios):
