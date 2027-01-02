@@ -74,7 +74,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Bounded consumer-group pending-age sampling (messages idle for at least five minutes) and security-admin alert codes for outbox saturation, dead rows, broker failure, DLQ growth and stalled consumers.
 - [x] Guarded single-record replay from publisher and consumer DLQs, with envelope and persisted-outbox validation.
 - [x] Real Redis 7.4 CI integration for consumer-group pending/reclaim/ACK semantics, forced client-socket disconnect and reconnect through a half-open breaker, and outbox-to-consumer duplicate-delivery idempotency.
-- [ ] Three-Sentinel quorum CI integration: the test topology is implemented with quorum two and one Sentinel stopped before primary loss; mark complete only after the current CI run proves the remaining two members promote the replica and recover application writes.
+- [x] Three-Sentinel quorum CI integration: CI #936 starts three Redis 7.4 Sentinel peers with quorum two, confirms peer discovery, stops one Sentinel, then shuts down the primary; the remaining two elect a leader, promote the replica and recover application writes through FraudLens's shared breaker. [CI evidence](https://github.com/delulu-Subh/FraudLens/actions/runs/53264698633).
 - [ ] Production broker failover/retention automation, Sentinel quorum across independent failure domains, network-partition testing, persistence recovery, and deployment-specific RTO/RPO evidence.
 - [x] Reference monitoring webhook receiver with freshness-bounded HMAC verification, bounded JSON parsing, durable PostgreSQL/SQLite idempotency receipts and replay/conflict handling.
 - [ ] Provision the production monitoring schedule, webhook receiver and on-call routing; validate delivery, deduplication and response procedures.
@@ -99,7 +99,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Engineering threat model with explicit trust boundaries, implemented controls and residual-risk register.
 - [x] CI container image build, CycloneDX SBOM generation and Trivy HIGH/CRITICAL scanning with retained artifacts.
 - [x] Synthetic issuer-adapter concurrency benchmark: 192 signed responses across 12 threads, per-thread session verification, and p50/p95/p99/throughput reporting; does not substitute for partner or production-network load evidence.
-- [x] Latest CI checkpoint (#934): production container build, non-root smoke test, SBOM generation and Trivy HIGH/CRITICAL scan gate passed. Re-run against every release candidate; this is not a substitute for ongoing image/dependency maintenance. [CI evidence](https://github.com/delulu-Subh/FraudLens/actions/runs/53263615492).
+- [x] Latest CI checkpoint (#936): production container build, non-root smoke test, SBOM generation and Trivy HIGH/CRITICAL scan gate passed. Re-run against every release candidate; this is not a substitute for ongoing image/dependency maintenance. [CI evidence](https://github.com/delulu-Subh/FraudLens/actions/runs/53264698633).
 - [ ] Independent penetration test and deployment-specific security review.
 
 ## Portfolio acceptance criteria
