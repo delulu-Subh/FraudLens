@@ -1413,7 +1413,7 @@ def issue_producer_access_token(
         session.commit()
     return {
         "access_token": access_token,
-        "token_type": "Bearer",  # nosec B105 - OAuth2 protocol value, not a credential
+        "token_type": "Bearer",
         "expires_in": lifetime_seconds,
         "scope": " ".join(scopes),
     }
