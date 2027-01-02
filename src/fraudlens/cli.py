@@ -217,6 +217,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated Gaussian-noise standard deviations in feature-IQR units",
     )
     robustness.add_argument("--max-feature-ablations", type=int, default=20)
+    robustness.add_argument(
+        "--evasion-budget-iqr",
+        type=float,
+        default=0.05,
+        help="Per-feature coordinate-search budget in training-reference IQR units (0, 0.5]",
+    )
+    robustness.add_argument("--max-evasion-rows", type=int, default=1000)
+    robustness.add_argument("--max-evasion-features", type=int, default=10)
+    robustness.add_argument("--evasion-passes", type=int, default=2, choices=[1, 2, 3])
     robustness.add_argument("--random-seed", type=int, default=42)
     robustness.add_argument("--output", default="reports/robustness_report.json")
 
@@ -821,6 +830,10 @@ def main() -> None:
             random_state=args.random_seed,
             noise_levels=args.noise_levels,
             max_feature_ablations=args.max_feature_ablations,
+            evasion_budget_iqr=args.evasion_budget_iqr,
+            max_evasion_rows=args.max_evasion_rows,
+            max_evasion_features=args.max_evasion_features,
+            evasion_passes=args.evasion_passes,
         )
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
