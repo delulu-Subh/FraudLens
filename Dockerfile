@@ -1,6 +1,6 @@
 # Build with the Chainguard development variant; ship only the minimal,
-# non-root runtime variant. Both OCI manifest digests were resolved by the successful
-# CI #952 image build. Refresh them only through a reviewed digest update and CI scan.
+# non-root runtime variant. Both OCI manifest digests were rebuilt and verified in
+# successful CI run #978. Refresh them only through a reviewed digest update and CI scan.
 FROM cgr.dev/chainguard/python:latest-dev@sha256:ddadf277d6c6b976870f996a390e1fc912e3a7f685d83a75182f42a739027f89 AS builder
 
 USER root
