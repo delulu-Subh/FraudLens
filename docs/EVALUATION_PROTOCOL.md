@@ -6,13 +6,28 @@ Fraud detection is a rare-event decision problem with a finite investigator capa
 
 ## Data partitioning
 
-The pipeline uses chronological splits when `Time` is present:
+The pipeline uses four disjoint chronological partitions when `Time` is present:
 
-- 60% earliest rows: training.
-- Next 20%: validation and threshold selection.
+- 50% earliest rows: estimator training.
+- Next 10%: probability calibration.
+- Next 20%: validation and operating-threshold selection.
 - Latest 20%: final test evaluation.
 
-For datasets without a time field, a stratified random split is used and clearly labelled as a fallback. A production evaluation should use entity-aware and time-aware backtesting, preserve label-maturation windows, and prevent the same card/account/customer from leaking across partitions where applicable.
+Each timestamp group remains wholly inside one partition. The estimator is fitted only on training rows. A per-model Platt-style sigmoid calibrator is fitted on the independent calibration partition without class reweighting. The validation partition selects the operating threshold using calibrated probabilities. The final test period is not used to fit the estimator, calibrator or threshold.
+
+For datasets without a time field, a stratified four-way random split is used and clearly labelled as a fallback. This is a research fallback, not a substitute for production time/entity holdouts. A production evaluation should use entity-aware and time-aware backtesting, preserve label-maturation windows, and prevent the same card/account/customer from leaking across partitions where applicable.
+
+### Optional entity-disjoint chronological holdout
+
+For datasets with both a stable entity identifier and a chronological field, use `--entity-column` together with `--entity-disjoint`:
+
+```bash
+fraudlens train --data data/raw/transactions.csv --target-column is_fraud --entity-column account_id --entity-disjoint --bootstrap-replicates 1000
+```
+
+This mode requires the configured time column (default `Time`) and does not fall back to random splitting. It first establishes the chronological train/calibration/validation/test cutoffs, then assigns an entity to a partition only when all of its observed rows fall inside that one period. Any entity with observations spanning a boundary is purged from every partition. The training manifest records source, retained and purged row/entity counts, time cutoffs and per-partition row/entity totals; raw entity values are not written to the manifest.
+
+Purging can materially change effective partition proportions and can make a dataset unusable when entities span long periods. The pipeline rejects a partition that lacks either class instead of weakening the split or silently reverting to a random split. Inspect the recorded purge counts before interpreting metrics. This is a stronger leakage control for observed entities, but it does not provide a second independent issuer/time period, correct label-maturation bias, or account for temporal dependence between different entities. Combine it with longer-period external validation and time-aware uncertainty estimates.
 
 ## Primary and secondary measures
 
@@ -25,6 +40,22 @@ For datasets without a time field, a stratified random split is used and clearly
 - **Precision@K / Recall@K:** capture quality at fixed alert budgets (0.1%, 0.25%, 0.5%, 1%, and 2% of scored transactions).
 - **TP / FP / TN / FN:** expose the operational error types.
 - **Estimated cost:** `FP × false_positive_cost + FN × false_negative_cost`.
+
+## Uncertainty estimation and entity-aware resampling
+
+The default final-test uncertainty calculation uses a stratified row percentile bootstrap. It resamples negative and positive test rows separately, so the bootstrap conditions on the observed test class counts. This is a row-level sampling assumption; it does not account for repeated transactions from the same card, account or customer.
+
+When the dataset has a stable entity identifier, training can use `--entity-column <column>` to calculate entity-cluster percentile intervals:
+
+```bash
+fraudlens train --data data/raw/transactions.csv --target-column is_fraud --entity-column account_id --bootstrap-replicates 1000
+```
+
+The entity identifier is validated and carried only as split metadata. It is removed from every estimator/calibrator feature matrix and is not included in the model feature contract. The final-test bootstrap samples whole entities with replacement within three observed cluster-composition strata: negative-only, positive-only and mixed-label entities. The number of clusters in each stratum is held constant across replicates. Report metadata records the resampling unit, the cluster counts in each stratum, the number of test entities, and that the interval is conditional on the observed cluster-composition strata. At least ten distinct entities are required.
+
+This option accounts for within-entity dependence in the held-out test sample. It does **not** make the training, calibration, validation and test partitions entity-disjoint; the same entity can still occur in more than one partition. It also does not account for temporal dependence between entities or solve time-varying entity behaviour. Do not describe these intervals as fully cluster-independent or time-independent confidence bounds. A stronger production/model-risk protocol still needs entity-disjoint and time-block holdouts, longer observation periods, label-maturation controls and independent validation.
+
+When no entity column is supplied, the existing stratified row bootstrap remains unchanged. The training manifest records the chosen method, seed, replicate count, entity column (if provided), test entity count and limitations. Entity values themselves are not copied into the manifest or bootstrap output.
 
 ## Threshold optimization
 
@@ -43,6 +74,25 @@ The supplied costs are assumptions, not empirically estimated loss. Run a sensit
 | Capacity constraint | Fixed alert budgets | All score models | Recall at top 0.1%, 0.25%, 0.5%, 1% |
 | Drift stress | Shifted features | Champion | PSI, score distribution, alerts, later labelled performance |
 
+
+## Matured-label cohort monitoring
+
+The monitoring path evaluates the active champion on non-overlapping, complete UTC cohorts rather than treating one rolling 90-day aggregate as a trend. The default report uses eight seven-day cohorts, excludes the configured maturation interval (24 hours by default), and compares the newest complete cohort with the immediately preceding three cohorts. Event inclusion uses the persisted transaction-event creation timestamp; this is an operational cohort clock, not a claim that issuer event-time semantics have been validated.
+
+For each cohort, the report uses only the latest append-only adjudication revision and reports event count, label coverage, score coverage, class counts, AP, ROC-AUC, operating-point metrics, and calibrated Brier/log-loss where score semantics permit. A cohort is eligible for a metric comparison only when it has at least 100 scored labelled events, at least 10 positives, at least 10 negatives, and a defined AP. A truncated sample (20,000 events) suppresses all drift comparisons rather than issuing alerts from a biased partial sample. Insufficient baseline or current-cohort evidence is reported explicitly; missing evidence is not interpreted as stable performance.
+
+The initial advisory signals are:
+
+- AVERAGE_PRECISION_DEGRADATION: latest-cohort AP is at least 0.05 below the median AP of the preceding three eligible cohorts.
+- BRIER_SCORE_DEGRADATION: calibrated latest-cohort Brier score is at least 0.02 worse than the median calibrated baseline. This alert is suppressed unless all baseline cohorts and the current cohort have calibrated probabilities.
+- LABEL_PREVALENCE_SHIFT: current matured-label prevalence is below half or above twice the median baseline prevalence.
+- LABEL_COVERAGE_LOW: fewer than 80% of events in a sufficiently large latest cohort have an adjudicated label.
+- SCORED_LABEL_COVERAGE_LOW: fewer than 99% of adjudicated events have a valid finite champion score.
+
+These thresholds are starting operational heuristics, not statistically validated control limits, confidence bounds, or production approval criteria. Alerts require investigator/model-risk review of data quality, label policy, cohort mix, and feature/provider changes. They do not modify thresholds, labels, cases, model assignments, or deployments. They do not replace the stricter 500-paired-label, 25-per-class, 95%-coverage promotion evidence gate.
+
+Authenticated platform model-governance operators can inspect the tenant-scoped report at GET /api/models/monitoring/delayed-label-drift. A trusted scheduled job can run fraudlens monitor-label-drift --tenant-id <id> --output reports/matured_label_drift.json. Recurring scheduling and external alert delivery are deployment responsibilities; the CLI does not send notifications or automatically promote a model.
+
 ## Reporting rules
 
 1. Report fraud prevalence in each partition.
@@ -52,3 +102,10 @@ The supplied costs are assumptions, not empirically estimated loss. Run a sensit
 5. Never state raw anomaly outputs are calibrated probabilities.
 6. Record random seeds, feature list, library versions, data hash, and split boundaries for reproducibility.
 7. Do not promote the best test score after trying many configurations; use validation for model choice and reserve test data for a final estimate.
+
+
+## Probability calibration
+
+Every supervised and anomaly baseline receives a per-model sigmoid score calibrator. The calibrator learns a one-dimensional mapping from the model's raw score to an estimated fraud probability using only the dedicated calibration partition. Calibration preserves the observed calibration prevalence; it does not use class weights or rebalance the calibration sample. The estimator is not refitted using calibration rows.
+
+Report Brier score and log loss as proper scoring rules, plus expected and maximum absolute calibration error across equal-width probability bins. Reliability-bin counts, mean predicted probability and observed fraud rate are retained in the training report. Evaluate calibration quality on the final test partition only after calibration and threshold selection are frozen. Reassess it when prevalence, feature distributions or label-maturation patterns change. A probability estimate is not a guarantee of fraud and must not be treated as authorization to decline a transaction.

@@ -1,0 +1,31 @@
+[Unit]
+Description=FraudLens matured-label notification dispatcher
+Documentation=https://github.com/delulu-Subh/FraudLens
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=fraudlens
+Group=fraudlens
+WorkingDirectory=/opt/fraudlens
+EnvironmentFile=/etc/fraudlens/monitoring.env
+Environment=PYTHONUNBUFFERED=1
+UMask=0077
+ExecStart=/opt/fraudlens/.venv/bin/fraudlens dispatch-monitoring-notifications --all-active-tenants --batch-size 25
+TimeoutStartSec=2min
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fraudlens-monitoring-dispatch

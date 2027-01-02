@@ -1,0 +1,11 @@
+[Unit]
+Description=Run FraudLens matured-label monitoring daily
+
+[Timer]
+OnCalendar=*-*-* 02:15:00
+Persistent=true
+AccuracySec=1min
+Unit=fraudlens-monitoring-evaluate.service
+
+[Install]
+WantedBy=timers.target

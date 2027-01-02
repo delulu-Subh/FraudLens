@@ -3,13 +3,26 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
   <title>{% block title %}FraudLens{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="{{ url_for('dashboard') }}"><span class="brand-mark">F</span> FraudLens</a>
+    <div class="topbar-brand-group">
+      <a class="brand" href="{{ url_for('dashboard') if current_user.is_authenticated else url_for('login') }}"><span class="brand-mark">F</span> FraudLens</a>
+      {% if current_user.is_authenticated and current_user.role in ['platform_ml_engineer', 'platform_security_admin'] %}
+        <a class="topbar-nav-link" href="{{ url_for('model_monitoring_dashboard') }}">Model monitoring</a>
+      {% endif %}
+    </div>
     <span class="topbar-note">Transaction risk & investigation workspace</span>
+    {% if current_user.is_authenticated %}
+      <span class="topbar-note">{{ current_user.username }} · {{ current_user.role.replace('_', ' ') }}</span>
+      <form action="{{ url_for('logout') }}" method="post" style="display:inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit">Sign out</button>
+      </form>
+    {% endif %}
   </header>
   <main class="container">
     {% with messages = get_flashed_messages(with_categories=true) %}

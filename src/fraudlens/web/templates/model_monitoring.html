@@ -1,0 +1,370 @@
+{% extends "base.html" %}
+{% block title %}FraudLens · Model monitoring{% endblock %}
+{% block content %}
+  <section class="page-heading compact">
+    <div>
+      <p class="eyebrow">MODEL GOVERNANCE / OPERATIONS</p>
+      <h1>Model monitoring</h1>
+      <p class="muted">Review matured-label drift incidents, inspect immutable monitoring reports, and record operator decisions.</p>
+    </div>
+    <div class="monitoring-heading-actions">
+      <a class="back-link" href="{{ url_for('dashboard') }}">← Live fraud operations</a>
+      <button id="monitoring-refresh" type="button">Refresh</button>
+    </div>
+  </section>
+
+  <div class="monitoring-notice">
+    <strong>Read and manage only.</strong>
+    <span>Reports are persisted by the scheduled <code>fraudlens monitor-label-drift</code> job. This page does not run an evaluation or take automated fraud actions.</span>
+  </div>
+
+  <section class="metrics-grid metrics-grid-four monitoring-metrics" aria-label="Monitoring summary">
+    <article class="metric"><span>Open incidents</span><strong id="monitoring-open-count">—</strong><small>Within latest 200 incidents</small></article>
+    <article class="metric"><span>Acknowledged</span><strong id="monitoring-ack-count">—</strong><small>Within latest 200 incidents</small></article>
+    <article class="metric"><span>Resolved</span><strong id="monitoring-resolved-count">—</strong><small>Within latest 200 incidents</small></article>
+    <article class="metric"><span>Stored reports</span><strong id="monitoring-run-count">—</strong><small>Latest 100 tenant-scoped reports</small></article>
+  </section>
+
+  <div id="monitoring-error" class="flash error" role="alert" hidden></div>
+  <div id="monitoring-status" class="muted monitoring-status" role="status" aria-live="polite">Loading monitoring history…</div>
+
+  <section class="monitoring-layout">
+    <article class="panel">
+      <div class="panel-heading">
+        <div><h2>Drift incidents</h2><p class="muted">Select an incident to inspect its details and lifecycle evidence.</p></div>
+        <label class="monitoring-filter-label" for="monitoring-status-filter">Status
+          <select id="monitoring-status-filter">
+            <option value="ALL">All</option>
+            <option value="OPEN">Open</option>
+            <option value="ACKNOWLEDGED">Acknowledged</option>
+            <option value="RESOLVED">Resolved</option>
+          </select>
+        </label>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Incident</th><th>Severity</th><th>Status</th><th>Occurrences</th><th>Last seen</th></tr></thead>
+          <tbody id="monitoring-alerts-body">
+            <tr><td colspan="5" class="empty-row">Loading incidents…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading"><div><h2>Monitoring reports</h2><p class="muted">Immutable report snapshots with SHA-256 integrity checks.</p></div></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Evaluated</th><th>Status</th><th>Alerts</th><th>Integrity reference</th></tr></thead>
+          <tbody id="monitoring-runs-body">
+            <tr><td colspan="4" class="empty-row">Loading reports…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </article>
+  </section>
+
+  <section class="panel monitoring-detail-panel" aria-labelledby="monitoring-detail-title">
+    <div class="panel-heading">
+      <div><h2 id="monitoring-detail-title">Incident details</h2><p id="monitoring-detail-subtitle" class="muted">Choose an incident from the list above.</p></div>
+      <span id="monitoring-detail-status" class="pill">No selection</span>
+    </div>
+    <div id="monitoring-detail-empty" class="empty-state"><strong>No incident selected</strong><p>Incident metadata, operator history and permitted actions will appear here.</p></div>
+    <div id="monitoring-detail-content" hidden>
+      <div class="monitoring-detail-grid">
+        <div>
+          <h3>Incident metadata</h3>
+          <dl id="monitoring-alert-metadata" class="monitoring-metadata-grid"></dl>
+          <h3>Alert evidence</h3>
+          <pre id="monitoring-alert-evidence" class="monitoring-json"></pre>
+        </div>
+        <div>
+          <h3>Lifecycle history</h3>
+          <ol id="monitoring-alert-timeline" class="monitoring-timeline"></ol>
+          <div id="monitoring-transition-area" class="monitoring-transition" hidden>
+            <label for="monitoring-rationale">Operator rationale <span class="muted">(20–500 characters)</span></label>
+            <textarea id="monitoring-rationale" rows="4" minlength="20" maxlength="500" placeholder="Document what was reviewed, the evidence considered, and the next operational decision."></textarea>
+            <button id="monitoring-transition-button" type="button">Acknowledge incident</button>
+            <p class="muted">The rationale is recorded in the append-only incident event history.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel monitoring-detail-panel">
+    <div class="panel-heading">
+      <div><h2 id="monitoring-report-title">Report inspection</h2><p id="monitoring-report-subtitle" class="muted">Select a report to verify its stored digest and inspect its cohort evidence.</p></div>
+      <span id="monitoring-report-integrity" class="pill">No report selected</span>
+    </div>
+    <pre id="monitoring-report-content" class="monitoring-json monitoring-report-json">No report selected.</pre>
+  </section>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || "";
+      const alertBody = document.getElementById("monitoring-alerts-body");
+      const runBody = document.getElementById("monitoring-runs-body");
+      const errorBox = document.getElementById("monitoring-error");
+      const statusLine = document.getElementById("monitoring-status");
+      const statusFilter = document.getElementById("monitoring-status-filter");
+      const selected = { alertId: null, alert: null, runId: null };
+      let alerts = [];
+      let runs = [];
+
+      const text = (value) => value === null || value === undefined || value === "" ? "—" : String(value);
+      const date = (value) => {
+        if (!value) return "—";
+        const parsed = new Date(value);
+        return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toLocaleString();
+      };
+      const cleanLabel = (value) => text(value).replaceAll("_", " ");
+      const node = (tag, className, value) => {
+        const element = document.createElement(tag);
+        if (className) element.className = className;
+        if (value !== undefined) element.textContent = text(value);
+        return element;
+      };
+      const cell = (row, value, className) => row.appendChild(node("td", className || "", value));
+      const setError = (message) => {
+        errorBox.textContent = message || "";
+        errorBox.hidden = !message;
+      };
+      const requestJson = async (url, options, allowIntegrityMismatch) => {
+        const config = Object.assign({
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "Accept": "application/json" }
+        }, options || {});
+        config.headers = Object.assign({ "Accept": "application/json" }, config.headers || {});
+        const response = await fetch(url, config);
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok && !(allowIntegrityMismatch && response.status === 409 && payload.integrity_valid === false)) throw new Error(payload.error || ("Request failed with HTTP " + response.status));
+        return payload;
+      };
+      const statePill = (value) => {
+        const allowed = ["OPEN", "ACKNOWLEDGED", "RESOLVED", "OK", "ALERTS_PRESENT", "INSUFFICIENT_BASELINE_COHORTS", "INSUFFICIENT_LATEST_COHORT", "COHORT_TRUNCATED"];
+        const state = allowed.includes(value) ? value : "UNKNOWN";
+        return node("span", "monitoring-state monitoring-state-" + state.toLowerCase(), cleanLabel(value));
+      };
+      const countBy = (value) => alerts.filter((item) => item.status === value).length;
+
+      const renderAlerts = () => {
+        alertBody.replaceChildren();
+        const filter = statusFilter.value;
+        const visible = filter === "ALL" ? alerts : alerts.filter((item) => item.status === filter);
+        if (!visible.length) {
+          const row = node("tr");
+          const empty = node("td", "empty-row", "No incidents match this filter.");
+          empty.colSpan = 5;
+          row.appendChild(empty);
+          alertBody.appendChild(row);
+          return;
+        }
+        visible.forEach((alert) => {
+          const row = node("tr", selected.alertId === alert.id ? "is-selected" : "");
+          const incidentCell = node("td");
+          const open = node("button", "monitoring-row-button", alert.code);
+          open.type = "button";
+          open.dataset.alertId = String(alert.id);
+          incidentCell.appendChild(open);
+          const sub = node("small", "monitoring-table-subtext", alert.environment + " · " + (alert.champion_model_version || "No champion"));
+          incidentCell.appendChild(sub);
+          row.appendChild(incidentCell);
+          const severityCell = node("td");
+          const severity = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"].includes(alert.severity) ? alert.severity : "INFO";
+          severityCell.appendChild(node("span", "monitoring-severity monitoring-severity-" + severity.toLowerCase(), severity));
+          row.appendChild(severityCell);
+          const statusCell = node("td");
+          statusCell.appendChild(statePill(alert.status));
+          row.appendChild(statusCell);
+          cell(row, alert.occurrence_count, "mono");
+          cell(row, date(alert.last_seen_at));
+          alertBody.appendChild(row);
+        });
+      };
+
+      const renderRuns = () => {
+        runBody.replaceChildren();
+        if (!runs.length) {
+          const row = node("tr");
+          const empty = node("td", "empty-row", "No persisted monitoring reports yet. Run the scheduled matured-label evaluation job.");
+          empty.colSpan = 4;
+          row.appendChild(empty);
+          runBody.appendChild(row);
+          return;
+        }
+        runs.forEach((run) => {
+          const row = node("tr", selected.runId === run.run_id ? "is-selected" : "");
+          const evaluatedCell = node("td");
+          const open = node("button", "monitoring-row-button", date(run.evaluated_at));
+          open.type = "button";
+          open.dataset.runId = String(run.run_id);
+          evaluatedCell.appendChild(open);
+          evaluatedCell.appendChild(node("small", "monitoring-table-subtext", text(run.environment)));
+          row.appendChild(evaluatedCell);
+          const statusCell = node("td");
+          statusCell.appendChild(statePill(run.status));
+          row.appendChild(statusCell);
+          cell(row, Array.isArray(run.alert_codes) ? run.alert_codes.length : 0, "mono");
+          cell(row, String(run.report_sha256 || "").slice(0, 12) || "—", "mono");
+          runBody.appendChild(row);
+        });
+      };
+
+      const renderCounts = () => {
+        document.getElementById("monitoring-open-count").textContent = countBy("OPEN").toLocaleString();
+        document.getElementById("monitoring-ack-count").textContent = countBy("ACKNOWLEDGED").toLocaleString();
+        document.getElementById("monitoring-resolved-count").textContent = countBy("RESOLVED").toLocaleString();
+        document.getElementById("monitoring-run-count").textContent = runs.length.toLocaleString();
+      };
+
+      const renderAlertDetail = async (alertId) => {
+        const alert = alerts.find((item) => String(item.id) === String(alertId));
+        if (!alert) return;
+        selected.alertId = alert.id;
+        selected.alert = alert;
+        renderAlerts();
+        document.getElementById("monitoring-detail-empty").hidden = true;
+        document.getElementById("monitoring-detail-content").hidden = false;
+        document.getElementById("monitoring-detail-title").textContent = alert.code;
+        document.getElementById("monitoring-detail-subtitle").textContent = "Incident #" + alert.id + " · " + alert.environment + " · " + (alert.champion_model_version || "No champion");
+        const detailStatus = document.getElementById("monitoring-detail-status");
+        detailStatus.replaceChildren(statePill(alert.status));
+
+        const metadata = document.getElementById("monitoring-alert-metadata");
+        metadata.replaceChildren();
+        [
+          ["Severity", alert.severity],
+          ["Status", alert.status],
+          ["First seen", date(alert.first_seen_at)],
+          ["Last seen", date(alert.last_seen_at)],
+          ["Occurrences", alert.occurrence_count],
+          ["Latest report", alert.latest_run_id]
+        ].forEach((pair) => {
+          const wrapper = node("div");
+          wrapper.appendChild(node("dt", "", pair[0]));
+          wrapper.appendChild(node("dd", "", pair[1]));
+          metadata.appendChild(wrapper);
+        });
+        document.getElementById("monitoring-alert-evidence").textContent = JSON.stringify(alert.details || {}, null, 2);
+
+        const transitionArea = document.getElementById("monitoring-transition-area");
+        const transitionButton = document.getElementById("monitoring-transition-button");
+        const rationale = document.getElementById("monitoring-rationale");
+        transitionArea.hidden = alert.status === "RESOLVED";
+        transitionButton.dataset.action = alert.status === "OPEN" ? "acknowledge" : "resolve";
+        transitionButton.textContent = alert.status === "OPEN" ? "Acknowledge incident" : "Resolve incident";
+        rationale.value = "";
+
+        const timeline = document.getElementById("monitoring-alert-timeline");
+        timeline.replaceChildren();
+        const history = await requestJson("/api/models/monitoring/alerts/" + encodeURIComponent(alert.id) + "/events");
+        if (!history.events.length) {
+          timeline.appendChild(node("li", "monitoring-timeline-empty", "No lifecycle events recorded."));
+        }
+        history.events.forEach((event) => {
+          const item = node("li", "monitoring-timeline-item");
+          item.appendChild(node("strong", "", cleanLabel(event.action)));
+          item.appendChild(node("small", "", date(event.created_at)));
+          if (event.actor_user_id) item.appendChild(node("p", "", "Operator user ID: " + event.actor_user_id));
+          if (event.rationale) item.appendChild(node("p", "", event.rationale));
+          if (event.run_id) item.appendChild(node("p", "muted", "Report: " + event.run_id));
+          timeline.appendChild(item);
+        });
+        statusLine.textContent = "Incident history loaded.";
+      };
+
+      const renderReport = async (runId) => {
+        selected.runId = runId;
+        renderRuns();
+        const payload = await requestJson("/api/models/monitoring/runs/" + encodeURIComponent(runId), null, true);
+        document.getElementById("monitoring-report-title").textContent = "Report " + payload.run_id;
+        document.getElementById("monitoring-report-subtitle").textContent = "Evaluated " + date(payload.evaluated_at) + " · Environment " + payload.environment + " · SHA-256 " + payload.report_sha256;
+        const integrity = document.getElementById("monitoring-report-integrity");
+        integrity.textContent = payload.integrity_valid ? "Digest verified" : "Digest mismatch";
+        integrity.className = "pill " + (payload.integrity_valid ? "monitoring-integrity-valid" : "monitoring-integrity-invalid");
+        document.getElementById("monitoring-report-content").textContent = JSON.stringify(payload.report || {}, null, 2);
+        statusLine.textContent = payload.integrity_valid ? "Report loaded; stored SHA-256 digest verified." : "WARNING: report digest verification failed.";
+      };
+
+      const refresh = async () => {
+        setError("");
+        statusLine.textContent = "Refreshing tenant monitoring history…";
+        try {
+          const responses = await Promise.all([
+            requestJson("/api/models/monitoring/alerts?limit=200"),
+            requestJson("/api/models/monitoring/runs?limit=100")
+          ]);
+          alerts = responses[0].alerts || [];
+          runs = responses[1].runs || [];
+          renderCounts();
+          renderAlerts();
+          renderRuns();
+          statusLine.textContent = "Loaded " + alerts.length + " incidents and " + runs.length + " persisted reports.";
+          if (selected.alertId !== null) {
+            const stillPresent = alerts.some((item) => item.id === selected.alertId);
+            if (stillPresent) await renderAlertDetail(selected.alertId);
+            else {
+              selected.alertId = null;
+              selected.alert = null;
+            }
+          }
+          if (selected.runId !== null && runs.some((item) => item.run_id === selected.runId)) {
+            await renderReport(selected.runId);
+          }
+        } catch (error) {
+          setError(error.message || "Monitoring history could not be loaded.");
+          statusLine.textContent = "Monitoring data unavailable.";
+        }
+      };
+
+      alertBody.addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-alert-id]");
+        if (!button) return;
+        renderAlertDetail(button.dataset.alertId).catch((error) => setError(error.message));
+      });
+      runBody.addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-run-id]");
+        if (!button) return;
+        renderReport(button.dataset.runId).catch((error) => setError(error.message));
+      });
+      statusFilter.addEventListener("change", renderAlerts);
+      document.getElementById("monitoring-refresh").addEventListener("click", refresh);
+
+      document.getElementById("monitoring-transition-button").addEventListener("click", async (event) => {
+        const button = event.currentTarget;
+        if (!selected.alertId) return;
+        const rationale = document.getElementById("monitoring-rationale").value.trim();
+        if (rationale.length < 20 || rationale.length > 500) {
+          setError("Enter an operator rationale between 20 and 500 characters.");
+          return;
+        }
+        button.disabled = true;
+        setError("");
+        try {
+          const action = button.dataset.action;
+          const result = await requestJson(
+            "/api/models/monitoring/alerts/" + encodeURIComponent(selected.alertId) + "/" + action,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken, "Accept": "application/json" },
+              body: JSON.stringify({ rationale: rationale })
+            }
+          );
+          selected.alert = result.alert;
+          await refresh();
+          statusLine.textContent = "Incident " + action + "d; operator rationale recorded.";
+        } catch (error) {
+          setError(error.message || "The incident transition failed.");
+        } finally {
+          button.disabled = false;
+        }
+      });
+
+      refresh();
+    })();
+  </script>
+{% endblock %}

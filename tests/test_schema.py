@@ -48,3 +48,21 @@ def test_schema_rejects_more_than_two_classes():
     frame = pd.DataFrame({"x": range(30), "Class": [0] * 10 + [1] * 10 + [2] * 10})
     with pytest.raises(ValueError, match="binary"):
         validate_binary_dataset(frame)
+
+
+@pytest.mark.parametrize("sensitive_name", [
+    "card_number",
+    "primary_account_number",
+    "CVV",
+    "security-code",
+    "pin",
+    "track_2",
+])
+def test_schema_rejects_prohibited_payment_authentication_fields(sensitive_name):
+    frame = pd.DataFrame({
+        "Amount": range(40),
+        sensitive_name: range(40),
+        "Class": [0] * 30 + [1] * 10,
+    })
+    with pytest.raises(ValueError, match="prohibited payment/authentication"):
+        validate_binary_dataset(frame)

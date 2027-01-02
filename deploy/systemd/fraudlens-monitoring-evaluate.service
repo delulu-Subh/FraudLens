@@ -1,0 +1,34 @@
+[Unit]
+Description=FraudLens matured-label monitoring evaluation
+Documentation=https://github.com/delulu-Subh/FraudLens
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=fraudlens
+Group=fraudlens
+WorkingDirectory=/opt/fraudlens
+EnvironmentFile=/etc/fraudlens/monitoring.env
+Environment=PYTHONUNBUFFERED=1
+UMask=0077
+StateDirectory=fraudlens
+StateDirectoryMode=0750
+ExecStart=/opt/fraudlens/.venv/bin/fraudlens monitor-label-drift --all-active-tenants --cohort-count 8 --cohort-days 7 --maturation-hours 24 --output /var/lib/fraudlens/matured_label_drift.json
+TimeoutStartSec=15min
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/fraudlens
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fraudlens-monitoring-evaluate

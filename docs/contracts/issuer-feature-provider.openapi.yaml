@@ -1,0 +1,192 @@
+openapi: 3.1.0
+info:
+  title: FraudLens Signed Issuer Feature Adapter
+  version: 1.0.0
+  description: >
+    Partner-facing contract for the read-only issuer/processor lookup used by
+    FraudLens. This is an application-defined integration contract; it is not
+    an assertion that any bank or processor already implements this API.
+servers:
+  - url: https://issuer-adapter.example
+    description: Replace with the issuer or processor sandbox base URL.
+paths:
+  /v1/tenants/{tenant_id}/producers/{producer_id}/transactions/{transaction_id}:
+    get:
+      operationId: getSignedTransactionFeatures
+      summary: Retrieve signed, source-of-truth transaction features
+      description: >
+        Return the canonical issuer facts for one known transaction. The
+        response must be signed with the registered Ed25519 key. The event
+        timestamp and schema version must match the query parameters exactly.
+        The endpoint must not mutate transaction or payment state.
+      security:
+        - IssuerBearerToken: []
+          IssuerMutualTLS: []
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: producer_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: transaction_id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+        - name: event_time
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+          description: Canonical event timestamp, including a timezone.
+        - name: schema_version
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 80
+      responses:
+        "200":
+          description: Signed issuer feature record.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              description: Must be no-store.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignedIssuerFeatureEnvelope"
+        "400":
+          description: Invalid request timestamp or schema version.
+        "401":
+          description: Missing or invalid bearer service token.
+        "403":
+          description: Caller is not authorized for the tenant or producer.
+        "404":
+          description: No canonical source record exists for this transaction.
+        "409":
+          description: Source record is not consistent with the requested event.
+        "429":
+          description: Caller is rate limited.
+        "500":
+          description: Internal issuer adapter error.
+        "503":
+          description: Issuer source temporarily unavailable.
+components:
+  securitySchemes:
+    IssuerBearerToken:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+      description: High-entropy service token; never a user or producer credential.
+    IssuerMutualTLS:
+      type: mutualTLS
+      description: Issuer validates the FraudLens client certificate.
+  schemas:
+    SignedIssuerFeatureEnvelope:
+      type: object
+      additionalProperties: false
+      required:
+        - key_id
+        - source_system
+        - record_id
+        - record_version
+        - tenant_id
+        - producer_id
+        - transaction_id
+        - event_time
+        - schema_version
+        - signed_at
+        - facts
+        - signature
+      properties:
+        key_id:
+          type: string
+          minLength: 1
+          maxLength: 80
+        source_system:
+          type: string
+          minLength: 1
+          maxLength: 80
+        record_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+        record_version:
+          type: string
+          minLength: 1
+          maxLength: 80
+        tenant_id:
+          type: integer
+          minimum: 1
+        producer_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        transaction_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+        event_time:
+          type: string
+          format: date-time
+        schema_version:
+          type: string
+          minLength: 1
+          maxLength: 80
+        signed_at:
+          type: string
+          format: date-time
+        facts:
+          type: object
+          maxProperties: 128
+          description: >
+            Only approved, non-sensitive fields. Values mapped into model
+            features must be finite numeric values. Nested objects are allowed
+            for dotted feature-map paths under facts.
+          additionalProperties: true
+        signature:
+          type: string
+          contentEncoding: base64
+          description: Ed25519 signature over the canonical payload defined below.
+x-fraudlens-signature-contract:
+  algorithm: Ed25519
+  encoding: Base64
+  signed-fields: All top-level response fields except signature.
+  canonicalization:
+    encoding: UTF-8
+    json-key-order: lexicographic
+    separators: compact
+    unicode: preserve
+    non-finite-numbers: reject
+    duplicate-json-keys: reject
+  freshness:
+    maximum-age-seconds: 300
+    maximum-future-skew-seconds: 60
+  limits:
+    maximum-response-bytes: 1048576
+    maximum-facts-properties: 128
+    maximum-nesting-depth: 32
+  response-identity:
+    must-match-request:
+      - tenant_id
+      - producer_id
+      - transaction_id
+      - event_time
+      - schema_version
+  cache:
+    response-header: Cache-Control
+    required-value: no-store

@@ -2,20 +2,49 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
 
+from fraudlens.artifact_security import read_verified_model_artifact
+from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
+from fraudlens.models.calibration import apply_score_calibrator
 
-def load_bundle(path: str | Path) -> dict:
+
+def load_bundle(
+    path: str | Path,
+    *,
+    public_key_file: str | Path | None = None,
+    require_signature: bool = False,
+) -> dict:
     file_path = Path(path)
     if not file_path.exists():
-        raise FileNotFoundError(f"Model bundle not found: {file_path}. Run `fraudlens train` first.")
-    bundle = joblib.load(file_path)
-    if bundle.get("format_version") != 1:
+        raise FileNotFoundError(f"Model bundle not found: {file_path}. Run fraudlens train first.")
+    if require_signature:
+        if public_key_file is None:
+            raise ValueError("Model verification key is required.")
+        verified_bytes = read_verified_model_artifact(file_path, public_key_file)
+        # Deserialize the same immutable in-memory bytes that passed signature verification.
+        bundle = joblib.load(io.BytesIO(verified_bytes))  # nosec B301 - verified Ed25519 bytes only.
+    else:
+        # Local research artifacts are trusted workspace files, not user uploads.
+        bundle = joblib.load(file_path)  # nosec B301 - local development artifact path only.
+    if not isinstance(bundle, dict) or bundle.get("format_version") != 1:
         raise ValueError("Unsupported or invalid model bundle format.")
+    required = {"champion", "models", "feature_columns", "thresholds", "validation_scores"}
+    if not required.issubset(bundle):
+        raise ValueError("Model bundle is missing required fields.")
+    features = bundle["feature_columns"]
+    if not isinstance(features, (list, tuple)) or not features:
+        raise ValueError("Model bundle must declare a non-empty feature schema.")
+    if not all(isinstance(name, str) and name for name in features):
+        raise ValueError("Model bundle feature names must be non-empty strings.")
+    reject_prohibited_sensitive_columns(features)
+    if bundle["champion"] not in bundle["models"]:
+        raise ValueError("Model bundle champion is not present in the model registry.")
     return bundle
 
 
@@ -32,6 +61,8 @@ def score_dataframe(
     bundle: dict,
     model_name: str | None = None,
 ) -> pd.DataFrame:
+    reject_prohibited_sensitive_columns(frame.columns)
+    reject_prohibited_sensitive_columns(bundle["feature_columns"])
     chosen = model_name or bundle["champion"]
     if chosen not in bundle["models"]:
         raise ValueError(f"Unknown model {chosen!r}. Available: {list(bundle['models'])}")
@@ -45,7 +76,9 @@ def score_dataframe(
     if X.isna().any().any() or not np.isfinite(X.to_numpy(dtype=float)).all():
         raise ValueError("Scoring features contain missing, non-numeric, or infinite values.")
 
-    scores = _raw_scores(bundle["models"][chosen], chosen, X)
+    raw_scores = _raw_scores(bundle["models"][chosen], chosen, X)
+    calibrator = bundle.get("calibrators", {}).get(chosen)
+    scores = apply_score_calibrator(calibrator, raw_scores) if calibrator is not None else raw_scores
     reference = np.sort(np.asarray(bundle["validation_scores"][chosen], dtype=float))
     percentile = np.searchsorted(reference, scores, side="right") / max(len(reference), 1) * 100
     threshold = float(bundle["thresholds"][chosen])
@@ -55,6 +88,12 @@ def score_dataframe(
     result = frame.drop(columns=[target_column], errors="ignore").copy() if target_column else frame.copy()
     result["model_name"] = chosen
     result["model_score"] = scores
+    result["raw_model_score"] = raw_scores
+    result["score_kind"] = (
+        "calibrated_fraud_probability" if calibrator is not None else "uncalibrated_model_score"
+    )
+    if calibrator is not None:
+        result["fraud_probability"] = scores
     result["risk_percentile"] = np.round(percentile, 2)
     result["risk_tier"] = tiers
     result["decision_threshold"] = threshold

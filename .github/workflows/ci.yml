@@ -1,0 +1,756 @@
+name: CI and security gates
+
+concurrency:
+  group: fraudlens-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-scan:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install project
+        run: python -m pip install --upgrade pip "setuptools>=84.1.0" && pip install -e ".[dev,web]"
+      - name: Run tests
+        run: pytest
+      - name: Lint
+        run: ruff check src tests scripts
+      - name: Static security analysis
+        run: bandit -q -r src
+      - name: Dependency vulnerability audit
+        run: pip-audit --skip-editable
+
+  postgres-migrations-rls-backup:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install project and PostgreSQL 16 client
+        run: |
+          python -m pip install --upgrade pip "setuptools>=84.1.0"
+          pip install -e ".[dev,web]"
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/pg_dump --version
+          /usr/lib/postgresql/16/bin/pg_restore --version
+      - name: Create distinct migration and runtime identities
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE fraudlens_migrator LOGIN PASSWORD 'migrator_test' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE fraudlens_app LOGIN PASSWORD 'runtime_test' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE fraudlens_test OWNER fraudlens_migrator"
+      - name: Apply Alembic migrations as the migration role
+        env:
+          FRAUDLENS_ENV: testing
+          FRAUDLENS_DATABASE_URL: postgresql+psycopg://fraudlens_app:runtime_test@127.0.0.1:5432/fraudlens_test
+          FRAUDLENS_MIGRATION_DATABASE_URL: postgresql+psycopg://fraudlens_migrator:migrator_test@127.0.0.1:5432/fraudlens_test
+        run: fraudlens db-upgrade
+      - name: Grant runtime DML without schema ownership
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d fraudlens_test -v ON_ERROR_STOP=1 <<'SQL'
+          GRANT CONNECT ON DATABASE fraudlens_test TO fraudlens_app;
+          GRANT USAGE ON SCHEMA public TO fraudlens_app;
+          GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO fraudlens_app;
+          GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO fraudlens_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE fraudlens_migrator IN SCHEMA public
+            GRANT SELECT, INSERT, UPDATE ON TABLES TO fraudlens_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE fraudlens_migrator IN SCHEMA public
+            GRANT USAGE, SELECT ON SEQUENCES TO fraudlens_app;
+          SQL
+      - name: Verify restricted-role PostgreSQL RLS and schema privileges
+        env:
+          FRAUDLENS_TEST_POSTGRES_URL: postgresql+psycopg://fraudlens_app:runtime_test@127.0.0.1:5432/fraudlens_test
+        run: pytest -q tests/test_postgres_tenant_rls.py
+      - name: Back up and restore the migrated database
+        env:
+          PGPASSWORD: postgres
+        run: |
+          pg_dump -Fc -h 127.0.0.1 -U postgres -d fraudlens_test -f "$RUNNER_TEMP/fraudlens.dump"
+          createdb -h 127.0.0.1 -U postgres -O postgres fraudlens_restore_test
+          pg_restore --no-owner -h 127.0.0.1 -U postgres -d fraudlens_restore_test "$RUNNER_TEMP/fraudlens.dump"
+      - name: Verify tenant isolation after restore
+        env:
+          FRAUDLENS_TEST_POSTGRES_URL: postgresql+psycopg://fraudlens_app:runtime_test@127.0.0.1:5432/fraudlens_restore_test
+        run: pytest -q tests/test_postgres_tenant_rls.py
+      - name: Lint
+        run: ruff check src tests scripts
+
+  postgres-pitr-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Validate PostgreSQL PITR harness syntax
+        run: bash -n scripts/postgres_pitr_smoke.sh
+      - name: Run physical base-backup and archived-WAL PITR recovery
+        run: bash scripts/postgres_pitr_smoke.sh
+      - name: Upload PITR failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fraudlens-postgres-pitr-diagnostics
+          path: ${{ runner.temp }}/fraudlens-pitr-*-diagnostics.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  redis-streams-integration:
+    runs-on: ubuntu-24.04
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install project
+        run: python -m pip install --upgrade pip "setuptools>=84.1.0" && pip install -e ".[dev,web]"
+      - name: Verify Redis service
+        env:
+          FRAUDLENS_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+        run: python -c "import os, redis; client=redis.Redis.from_url(os.environ['FRAUDLENS_TEST_REDIS_URL']); assert client.ping() is True; print('Redis 7.4 integration service ready')"
+      - name: Exercise Redis Streams delivery, reclaim and recovery
+        env:
+          FRAUDLENS_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+        run: pytest -q tests/integration/test_redis_streams.py
+      - name: Lint integration tests
+        run: ruff check tests/integration
+
+
+  redis-sentinel-failover:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Start Redis primary, replica and three Sentinel peers
+        run: |
+          set -eu
+          docker network create fraudlens-sentinel-itg
+          docker run -d --name fraudlens-redis-primary \
+            --network fraudlens-sentinel-itg --network-alias redis-primary \
+            redis:7.4-alpine redis-server --protected-mode no
+          PRIMARY_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' fraudlens-redis-primary)"
+          test -n "$PRIMARY_IP"
+          docker run -d --name fraudlens-redis-replica \
+            --network fraudlens-sentinel-itg --network-alias redis-replica \
+            redis:7.4-alpine redis-server --protected-mode no \
+            --replicaof "$PRIMARY_IP" 6379 --replica-priority 100
+          REPLICA_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' fraudlens-redis-replica)"
+          test -n "$REPLICA_IP"
+          echo "FRAUDLENS_TEST_REDIS_PRIMARY_HOST=$PRIMARY_IP" >> "$GITHUB_ENV"
+          echo "FRAUDLENS_TEST_REDIS_REPLICA_HOST=$REPLICA_IP" >> "$GITHUB_ENV"
+          for index in 1 2 3; do
+            SENTINEL_DIR="$RUNNER_TEMP/fraudlens-sentinel-$index"
+            mkdir -p "$SENTINEL_DIR"
+            cat > "$SENTINEL_DIR/sentinel.conf" <<SENTINEL
+          port 26379
+          bind 0.0.0.0
+          protected-mode no
+          sentinel monitor fraudlens-master $PRIMARY_IP 6379 2
+          sentinel down-after-milliseconds fraudlens-master 10000
+          sentinel failover-timeout fraudlens-master 90000
+          sentinel parallel-syncs fraudlens-master 1
+          SENTINEL
+            chmod 777 "$SENTINEL_DIR"
+            chmod 666 "$SENTINEL_DIR/sentinel.conf"
+            docker run -d --name "fraudlens-redis-sentinel-$index" \
+              --network fraudlens-sentinel-itg --network-alias "redis-sentinel-$index" \
+              -v "$SENTINEL_DIR:/data/sentinel" \
+              redis:7.4-alpine redis-server /data/sentinel/sentinel.conf --sentinel
+          done
+          all_ready=0
+          for attempt in $(seq 1 60); do
+            all_ready=1
+            for index in 1 2 3; do
+              sentinel_name="fraudlens-redis-sentinel-$index"
+              if ! docker exec "$sentinel_name" redis-cli -p 26379 sentinel get-master-addr-by-name fraudlens-master >/dev/null 2>&1; then
+                all_ready=0
+                break
+              fi
+              peer_count="$(docker exec "$sentinel_name" redis-cli --raw -p 26379 sentinel master fraudlens-master | awk 'previous == "num-other-sentinels" { print; exit } { previous = $0 }' || true)"
+              if [ "$peer_count" != "2" ]; then
+                all_ready=0
+                break
+              fi
+            done
+            if [ "$all_ready" -eq 1 ]; then
+              break
+            fi
+            sleep 1
+          done
+          if [ "$all_ready" -ne 1 ]; then
+            docker logs fraudlens-redis-primary || true
+            docker logs fraudlens-redis-replica || true
+            for index in 1 2 3; do
+              docker logs "fraudlens-redis-sentinel-$index" || true
+            done
+            exit 1
+          fi
+          # Exercise 2-of-3 quorum tolerance: one Sentinel is unavailable
+          # before the actual primary loss is injected by the test.
+          docker stop fraudlens-redis-sentinel-3
+      - name: Prove quorum-based promotion and application recovery
+        run: |
+          docker run --rm --network fraudlens-sentinel-itg \
+            -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
+            -e FRAUDLENS_TEST_REDIS_SENTINEL_URLS=redis://redis-sentinel-1:26379/0,redis://redis-sentinel-2:26379/0,redis://redis-sentinel-3:26379/0 \
+            -e FRAUDLENS_TEST_REDIS_PRIMARY_HOST="$FRAUDLENS_TEST_REDIS_PRIMARY_HOST" \
+            -e FRAUDLENS_TEST_REDIS_REPLICA_HOST="$FRAUDLENS_TEST_REDIS_REPLICA_HOST" \
+            python:3.12-slim sh -euxc '
+              python -m pip install --disable-pip-version-check -e ".[dev,web]"
+              python -m pytest -q tests/integration/test_redis_sentinel_failover.py
+              ruff check tests/integration
+            '
+      - name: Rejoin failed primary and verify replica synchronization
+        run: |
+          set -eu
+          docker start fraudlens-redis-primary
+          rejoined=0
+          for attempt in $(seq 1 90); do
+            replication="$(docker exec fraudlens-redis-primary redis-cli --raw info replication 2>/dev/null || true)"
+            role="$(printf '%s\n' "$replication" | awk -F: '$1 == "role" { gsub("\r", "", $2); print $2 }')"
+            master_host="$(printf '%s\n' "$replication" | awk -F: '$1 == "master_host" { gsub("\r", "", $2); print $2 }')"
+            link_status="$(printf '%s\n' "$replication" | awk -F: '$1 == "master_link_status" { gsub("\r", "", $2); print $2 }')"
+            if [ "$role" = "slave" ] && \
+               [ "$master_host" = "$FRAUDLENS_TEST_REDIS_REPLICA_HOST" ] && \
+               [ "$link_status" = "up" ]; then
+              rejoined=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$rejoined" -ne 1 ]; then
+            echo "Former primary did not rejoin the promoted primary as a synchronized replica."
+            docker exec fraudlens-redis-primary redis-cli info replication || true
+            docker logs fraudlens-redis-primary || true
+            docker logs fraudlens-redis-replica || true
+            exit 1
+          fi
+          REJOIN_KEY="fraudlens:sentinel:rejoin:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          REJOIN_VALUE="rejoined-$GITHUB_SHA"
+          docker exec fraudlens-redis-replica redis-cli SET "$REJOIN_KEY" "$REJOIN_VALUE"
+          replicated=0
+          for attempt in $(seq 1 30); do
+            observed="$(docker exec fraudlens-redis-primary redis-cli --raw GET "$REJOIN_KEY" 2>/dev/null || true)"
+            if [ "$observed" = "$REJOIN_VALUE" ]; then
+              replicated=1
+              break
+            fi
+            sleep 1
+          done
+          docker exec fraudlens-redis-replica redis-cli DEL "$REJOIN_KEY" >/dev/null || true
+          if [ "$replicated" -ne 1 ]; then
+            echo "New primary data did not replicate to the rejoined former primary."
+            docker exec fraudlens-redis-primary redis-cli info replication || true
+            docker logs fraudlens-redis-primary || true
+            docker logs fraudlens-redis-replica || true
+            exit 1
+          fi
+      - name: Capture Redis Sentinel quorum and failover state
+        if: failure()
+        run: |
+          for index in 1 2 3; do
+            docker exec "fraudlens-redis-sentinel-$index" redis-cli -p 26379 sentinel master fraudlens-master || true
+            docker exec "fraudlens-redis-sentinel-$index" redis-cli -p 26379 sentinel replicas fraudlens-master || true
+            docker exec "fraudlens-redis-sentinel-$index" redis-cli -p 26379 sentinel sentinels fraudlens-master || true
+            docker exec "fraudlens-redis-sentinel-$index" redis-cli -p 26379 info sentinel || true
+            docker logs "fraudlens-redis-sentinel-$index" || true
+          done
+          docker logs fraudlens-redis-replica || true
+          docker logs fraudlens-redis-primary || true
+      - name: Stop isolated Redis HA topology
+        if: always()
+        run: |
+          docker rm -f fraudlens-redis-sentinel-1 fraudlens-redis-sentinel-2 fraudlens-redis-sentinel-3 fraudlens-redis-replica fraudlens-redis-primary || true
+          docker network rm fraudlens-sentinel-itg || true
+
+  redis-sentinel-tls-auth:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Generate disposable CA and Redis/Sentinel server certificate
+        run: |
+          set -eu
+          TLS_DIR="$RUNNER_TEMP/fraudlens-redis-tls"
+          mkdir -p "$TLS_DIR"
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$TLS_DIR/ca.key" -out "$TLS_DIR/ca.crt" \
+            -days 2 -subj "/CN=FraudLens disposable Redis CI CA"
+          openssl req -newkey rsa:2048 -nodes \
+            -keyout "$TLS_DIR/server.key" -out "$TLS_DIR/server.csr" \
+            -subj "/CN=redis-primary"
+          cat > "$TLS_DIR/server.ext" <<'CERT'
+          basicConstraints=critical,CA:FALSE
+          keyUsage=critical,digitalSignature,keyEncipherment
+          extendedKeyUsage=serverAuth
+          subjectAltName=DNS:redis-primary,DNS:redis-replica,DNS:sentinel-1,DNS:sentinel-2,DNS:sentinel-3
+          CERT
+          openssl x509 -req -in "$TLS_DIR/server.csr" \
+            -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" \
+            -CAcreateserial -out "$TLS_DIR/server.crt" \
+            -days 2 -sha256 -extfile "$TLS_DIR/server.ext"
+          chmod 644 "$TLS_DIR/ca.crt" "$TLS_DIR/server.crt" "$TLS_DIR/server.key"
+          echo "FRAUDLENS_TEST_REDIS_TLS_DIR=$TLS_DIR" >> "$GITHUB_ENV"
+      - name: Create isolated Redis and Sentinel ACL profiles
+        run: |
+          set -eu
+          DATA_DIR="$RUNNER_TEMP/fraudlens-redis-acl"
+          mkdir -p "$DATA_DIR"
+          cat > "$DATA_DIR/redis-users.acl" <<'ACL'
+          user default off
+          user fraudlens on >fraudlens-data-ci-password ~fraudlens:* &* -@all +ping +set +get +del +xadd +xrange +client|setinfo
+          user sentinel-node on >sentinel-node-ci-password resetchannels &__sentinel__:hello +multi +slaveof +ping +exec +subscribe +config|rewrite +role +publish +info +client|setname +client|kill +client|setinfo +script|kill +psync +replconf
+          ACL
+          cat > "$DATA_DIR/sentinel-users.acl" <<'ACL'
+          user default off
+          user sentinel-app on >sentinel-app-ci-password ~* &* -@all +auth +client|getname +client|id +client|setname +client|setinfo +command +hello +ping +role +sentinel|get-master-addr-by-name +sentinel|master +sentinel|myid +sentinel|replicas +sentinel|sentinels +sentinel|masters
+          user sentinel-peer on >sentinel-peer-ci-password allchannels +@all
+          ACL
+          chmod 644 "$DATA_DIR/redis-users.acl" "$DATA_DIR/sentinel-users.acl"
+          echo "FRAUDLENS_TEST_REDIS_ACL_DIR=$DATA_DIR" >> "$GITHUB_ENV"
+      - name: Start TLS-only ACL-protected Redis primary and replica
+        run: |
+          set -eu
+          docker network create fraudlens-sentinel-tls-itg
+          for node in primary replica; do
+            NODE_DIR="$FRAUDLENS_TEST_REDIS_ACL_DIR/$node"
+            mkdir -p "$NODE_DIR"
+            cp "$FRAUDLENS_TEST_REDIS_ACL_DIR/redis-users.acl" "$NODE_DIR/users.acl"
+            chmod 777 "$NODE_DIR"
+            if [ "$node" = "primary" ]; then
+              NODE_ALIAS=redis-primary
+              EXTRA_ARGS=""
+            else
+              NODE_ALIAS=redis-replica
+              EXTRA_ARGS="--replicaof redis-primary 6379 --masteruser sentinel-node --masterauth sentinel-node-ci-password --replica-announce-ip redis-replica"
+            fi
+            # shellcheck disable=SC2086
+            docker run -d --name "fraudlens-tls-$node" \
+              --network fraudlens-sentinel-tls-itg --network-alias "$NODE_ALIAS" \
+              -v "$FRAUDLENS_TEST_REDIS_TLS_DIR:/tls:ro" \
+              -v "$NODE_DIR:/data" \
+              redis:7.4-alpine redis-server \
+              --port 0 --tls-port 6379 \
+              --tls-cert-file /tls/server.crt \
+              --tls-key-file /tls/server.key \
+              --tls-ca-cert-file /tls/ca.crt \
+              --tls-auth-clients no --tls-replication yes \
+              --aclfile /data/users.acl --dir /data --save "" --appendonly no \
+              --protected-mode no $EXTRA_ARGS
+          done
+          replica_ready=0
+          for attempt in $(seq 1 60); do
+            if docker exec fraudlens-tls-replica redis-cli \
+              --tls --cacert /tls/ca.crt \
+              --user fraudlens --pass fraudlens-data-ci-password \
+              -h redis-replica -p 6379 ping >/dev/null 2>&1; then
+              link="$(docker exec fraudlens-tls-replica redis-cli \
+                --tls --cacert /tls/ca.crt \
+                --user sentinel-node --pass sentinel-node-ci-password \
+                -h redis-replica -p 6379 --raw info replication \
+                | awk -F: '$1 == "master_link_status" { gsub("\r", "", $2); print $2 }')"
+              if [ "$link" = "up" ]; then
+                replica_ready=1
+                break
+              fi
+            fi
+            sleep 1
+          done
+          if [ "$replica_ready" -ne 1 ]; then
+            docker logs fraudlens-tls-primary || true
+            docker logs fraudlens-tls-replica || true
+            exit 1
+          fi
+      - name: Start three TLS Sentinel peers with independent ACL users
+        run: |
+          set -eu
+          for index in 1 2 3; do
+            SENTINEL_DIR="$RUNNER_TEMP/fraudlens-sentinel-tls-$index"
+            mkdir -p "$SENTINEL_DIR"
+            cp "$FRAUDLENS_TEST_REDIS_ACL_DIR/sentinel-users.acl" "$SENTINEL_DIR/users.acl"
+            cat > "$SENTINEL_DIR/sentinel.conf" <<SENTINEL
+          port 0
+          tls-port 26379
+          bind 0.0.0.0
+          protected-mode no
+          tls-cert-file /tls/server.crt
+          tls-key-file /tls/server.key
+          tls-ca-cert-file /tls/ca.crt
+          tls-auth-clients no
+          tls-replication yes
+          aclfile /data/users.acl
+          sentinel resolve-hostnames yes
+          sentinel announce-hostnames yes
+          sentinel announce-ip sentinel-$index
+          sentinel monitor fraudlens-master redis-primary 6379 2
+          sentinel down-after-milliseconds fraudlens-master 10000
+          sentinel failover-timeout fraudlens-master 90000
+          sentinel parallel-syncs fraudlens-master 1
+          sentinel auth-user fraudlens-master sentinel-node
+          sentinel auth-pass fraudlens-master sentinel-node-ci-password
+          sentinel sentinel-user sentinel-peer
+          sentinel sentinel-pass sentinel-peer-ci-password
+          SENTINEL
+            chmod 777 "$SENTINEL_DIR"
+            chmod 666 "$SENTINEL_DIR/sentinel.conf" "$SENTINEL_DIR/users.acl"
+            docker run -d --name "fraudlens-tls-sentinel-$index" \
+              --network fraudlens-sentinel-tls-itg --network-alias "sentinel-$index" \
+              -v "$FRAUDLENS_TEST_REDIS_TLS_DIR:/tls:ro" \
+              -v "$SENTINEL_DIR:/data" \
+              redis:7.4-alpine redis-server /data/sentinel.conf --sentinel
+          done
+          ready=0
+          for attempt in $(seq 1 90); do
+            ready=1
+            for index in 1 2 3; do
+              master="$(docker exec "fraudlens-tls-sentinel-$index" redis-cli \
+                --tls --cacert /tls/ca.crt \
+                --user sentinel-app --pass sentinel-app-ci-password \
+                -h "sentinel-$index" -p 26379 --raw \
+                sentinel get-master-addr-by-name fraudlens-master 2>/dev/null | head -n 1 || true)"
+              peer_count="$(docker exec "fraudlens-tls-sentinel-$index" redis-cli \
+                --tls --cacert /tls/ca.crt \
+                --user sentinel-app --pass sentinel-app-ci-password \
+                -h "sentinel-$index" -p 26379 --raw \
+                sentinel master fraudlens-master 2>/dev/null \
+                | awk 'previous == "num-other-sentinels" { print; exit } { previous = $0 }' || true)"
+              if [ "$master" != "redis-primary" ] || [ "$peer_count" != "2" ]; then
+                ready=0
+                break
+              fi
+            done
+            if [ "$ready" -eq 1 ]; then
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            for name in fraudlens-tls-primary fraudlens-tls-replica fraudlens-tls-sentinel-1 fraudlens-tls-sentinel-2 fraudlens-tls-sentinel-3; do
+              docker logs "$name" || true
+            done
+            exit 1
+          fi
+      - name: Prove live TLS, hostname verification, separate ACLs and worker broker access
+        run: |
+          docker run --rm --network fraudlens-sentinel-tls-itg \
+            -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
+            -v "$FRAUDLENS_TEST_REDIS_TLS_DIR:/tls:ro" \
+            -e FRAUDLENS_BROKER_SENTINEL_URLS="rediss://sentinel-app:sentinel-app-ci-password@sentinel-1:26379/0?ssl_cert_reqs=required&ssl_check_hostname=true&ssl_ca_certs=/tls/ca.crt,rediss://sentinel-app:sentinel-app-ci-password@sentinel-2:26379/0?ssl_cert_reqs=required&ssl_check_hostname=true&ssl_ca_certs=/tls/ca.crt,rediss://sentinel-app:sentinel-app-ci-password@sentinel-3:26379/0?ssl_cert_reqs=required&ssl_check_hostname=true&ssl_ca_certs=/tls/ca.crt" \
+            -e FRAUDLENS_BROKER_SENTINEL_MASTER_NAME=fraudlens-master \
+            -e FRAUDLENS_BROKER_SENTINEL_DATA_URL="rediss://fraudlens:fraudlens-data-ci-password@unused-seed:6379/0?ssl_cert_reqs=required&ssl_check_hostname=true&ssl_ca_certs=/tls/ca.crt" \
+            -e FRAUDLENS_BROKER_SENTINEL_MIN_OTHER_SENTINELS=1 \
+            python:3.12-slim sh -euxc '
+              python -m pip install --disable-pip-version-check -e ".[dev,web]"
+              python -m pytest -q tests/integration/test_redis_sentinel_tls_auth.py
+              ruff check tests/integration
+            '
+      - name: Capture TLS Redis and Sentinel state
+        if: failure()
+        run: |
+          for index in 1 2 3; do
+            docker exec "fraudlens-tls-sentinel-$index" redis-cli \
+              --tls --cacert /tls/ca.crt \
+              --user sentinel-app --pass sentinel-app-ci-password \
+              -h "sentinel-$index" -p 26379 sentinel master fraudlens-master || true
+            docker logs "fraudlens-tls-sentinel-$index" || true
+          done
+          docker logs fraudlens-tls-primary || true
+          docker logs fraudlens-tls-replica || true
+      - name: Stop TLS Sentinel topology
+        if: always()
+        run: |
+          docker rm -f fraudlens-tls-sentinel-1 fraudlens-tls-sentinel-2 fraudlens-tls-sentinel-3 fraudlens-tls-replica fraudlens-tls-primary || true
+          docker network rm fraudlens-sentinel-tls-itg || true
+
+  redis-sentinel-network-partition:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install integration test dependencies
+        run: |
+          python -m pip install --upgrade pip "setuptools>=84.1.0"
+          pip install -e ".[dev,web]"
+      - name: Start a live Redis primary with replica write fencing
+        run: |
+          set -eu
+          docker network create fraudlens-sentinel-partition
+          docker run -d --name fraudlens-redis-partition-primary \
+            --cap-add NET_ADMIN --network fraudlens-sentinel-partition \
+            --network-alias redis-primary -p 127.0.0.1:6379:6379 \
+            redis:7.4-alpine redis-server --protected-mode no \
+            --min-replicas-to-write 1 --min-replicas-max-lag 5
+          docker exec -u root fraudlens-redis-partition-primary apk add --no-cache iptables
+          PRIMARY_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' fraudlens-redis-partition-primary)"
+          test -n "$PRIMARY_IP"
+          docker run -d --name fraudlens-redis-partition-replica \
+            --network fraudlens-sentinel-partition --network-alias redis-replica \
+            redis:7.4-alpine redis-server --protected-mode no \
+            --replicaof "$PRIMARY_IP" 6379 --replica-priority 100
+          REPLICA_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' fraudlens-redis-partition-replica)"
+          test -n "$REPLICA_IP"
+          echo "FRAUDLENS_TEST_REDIS_PRIMARY_HOST=$PRIMARY_IP" >> "$GITHUB_ENV"
+          echo "FRAUDLENS_TEST_REDIS_REPLICA_HOST=$REPLICA_IP" >> "$GITHUB_ENV"
+          echo "FRAUDLENS_TEST_REDIS_PRIMARY_URL=redis://127.0.0.1:6379/0" >> "$GITHUB_ENV"
+          echo "FRAUDLENS_TEST_REDIS_PRIMARY_CONTAINER=fraudlens-redis-partition-primary" >> "$GITHUB_ENV"
+          SENTINEL_IPS=""
+          for index in 1 2 3; do
+            host_port=$((26380 + index))
+            SENTINEL_DIR="$RUNNER_TEMP/fraudlens-partition-sentinel-$index"
+            mkdir -p "$SENTINEL_DIR"
+            cat > "$SENTINEL_DIR/sentinel.conf" <<SENTINEL
+          port 26379
+          bind 0.0.0.0
+          protected-mode no
+          sentinel monitor fraudlens-master $PRIMARY_IP 6379 2
+          sentinel down-after-milliseconds fraudlens-master 10000
+          sentinel failover-timeout fraudlens-master 90000
+          sentinel parallel-syncs fraudlens-master 1
+          SENTINEL
+            chmod 777 "$SENTINEL_DIR"
+            chmod 666 "$SENTINEL_DIR/sentinel.conf"
+            docker run -d --name "fraudlens-redis-partition-sentinel-$index" \
+              --network fraudlens-sentinel-partition --network-alias "partition-sentinel-$index" \
+              --publish "127.0.0.1:$host_port:26379" \
+              -v "$SENTINEL_DIR:/data/sentinel" \
+              redis:7.4-alpine redis-server /data/sentinel/sentinel.conf --sentinel
+            SENTINEL_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "fraudlens-redis-partition-sentinel-$index")"
+            test -n "$SENTINEL_IP"
+            if [ -n "$SENTINEL_IPS" ]; then SENTINEL_IPS="$SENTINEL_IPS,$SENTINEL_IP"; else SENTINEL_IPS="$SENTINEL_IP"; fi
+          done
+          echo "FRAUDLENS_TEST_REDIS_PARTITION_PEERS=$REPLICA_IP,$SENTINEL_IPS" >> "$GITHUB_ENV"
+          echo "FRAUDLENS_TEST_REDIS_SENTINEL_URLS=redis://127.0.0.1:26381/0,redis://127.0.0.1:26382/0,redis://127.0.0.1:26383/0" >> "$GITHUB_ENV"
+          ready=0
+          for attempt in $(seq 1 60); do
+            primary_ready="$(docker exec fraudlens-redis-partition-primary redis-cli ping 2>/dev/null || true)"
+            replica_link="$(docker exec fraudlens-redis-partition-replica redis-cli --raw info replication 2>/dev/null | awk -F: '$1 == "master_link_status" { gsub("\\r", "", $2); print $2 }' || true)"
+            all_sentinels_ready=1
+            for index in 1 2 3; do
+              sentinel_name="fraudlens-redis-partition-sentinel-$index"
+              master_ip="$(docker exec "$sentinel_name" redis-cli --raw -p 26379 sentinel get-master-addr-by-name fraudlens-master 2>/dev/null | head -n 1 || true)"
+              peer_count="$(docker exec "$sentinel_name" redis-cli --raw -p 26379 sentinel master fraudlens-master 2>/dev/null | awk 'previous == "num-other-sentinels" { print; exit } { previous = $0 }' || true)"
+              if [ "$master_ip" != "$PRIMARY_IP" ] || [ "$peer_count" != "2" ]; then all_sentinels_ready=0; fi
+            done
+            if [ "$primary_ready" = "PONG" ] && [ "$replica_link" = "up" ] && [ "$all_sentinels_ready" -eq 1 ]; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          docker exec fraudlens-redis-partition-primary iptables --version
+          if [ "$ready" -ne 1 ]; then
+            docker exec fraudlens-redis-partition-primary redis-cli info replication || true
+            docker exec fraudlens-redis-partition-replica redis-cli info replication || true
+            for index in 1 2 3; do docker exec "fraudlens-redis-partition-sentinel-$index" redis-cli -p 26379 sentinel master fraudlens-master || true; done
+            exit 1
+          fi
+      - name: Exercise live-primary partition, stale-writer fencing and Sentinel recovery
+        run: pytest -q tests/integration/test_redis_network_partition.py
+      - name: Lint network-partition and broker-client tests
+        run: ruff check tests/integration/test_redis_network_partition.py tests/test_broker_client.py
+      - name: Capture network-partition diagnostics
+        if: failure()
+        run: |
+          docker exec fraudlens-redis-partition-primary redis-cli info replication || true
+          docker exec fraudlens-redis-partition-primary iptables -S || true
+          docker exec fraudlens-redis-partition-replica redis-cli info replication || true
+          for index in 1 2 3; do
+            docker exec "fraudlens-redis-partition-sentinel-$index" redis-cli -p 26379 sentinel master fraudlens-master || true
+            docker logs "fraudlens-redis-partition-sentinel-$index" || true
+          done
+      - name: Stop isolated network-partition topology
+        if: always()
+        run: |
+          docker rm -f fraudlens-redis-partition-sentinel-1 fraudlens-redis-partition-sentinel-2 fraudlens-redis-partition-sentinel-3 fraudlens-redis-partition-replica fraudlens-redis-partition-primary || true
+          docker network rm fraudlens-sentinel-partition || true
+
+  redis-aof-persistence-recovery:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install integration test dependencies
+        run: |
+          python -m pip install --upgrade pip "setuptools>=84.1.0"
+          pip install -e ".[dev,web]"
+      - name: Start Redis with durable AOF configuration
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/fraudlens-redis-aof"
+          docker run -d --name fraudlens-redis-aof \
+            -p 6379:6379 \
+            -v "$RUNNER_TEMP/fraudlens-redis-aof:/data" \
+            redis:7.4-alpine redis-server \
+            --appendonly yes --appendfsync always --dir /data --save ""
+          ready=0
+          for attempt in $(seq 1 45); do
+            if docker exec fraudlens-redis-aof redis-cli ping 2>/dev/null | grep -qx PONG; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" -eq 1
+      - name: Persist an unacknowledged consumer-group delivery
+        env:
+          FRAUDLENS_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+          FRAUDLENS_TEST_REDIS_PERSISTENCE_PHASE: seed
+        run: pytest -q tests/integration/test_redis_persistence.py
+      - name: Crash Redis and restart with the same durable data volume
+        run: |
+          set -eu
+          docker kill --signal=KILL fraudlens-redis-aof
+          docker start fraudlens-redis-aof
+          ready=0
+          for attempt in $(seq 1 45); do
+            if docker exec fraudlens-redis-aof redis-cli ping 2>/dev/null | grep -qx PONG; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs fraudlens-redis-aof || true
+            exit 1
+          fi
+      - name: Verify AOF recovery of stream, group and pending delivery
+        env:
+          FRAUDLENS_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+          FRAUDLENS_TEST_REDIS_PERSISTENCE_PHASE: verify
+        run: pytest -q tests/integration/test_redis_persistence.py
+      - name: Lint persistence integration test
+        run: ruff check tests/integration/test_redis_persistence.py
+      - name: Capture Redis persistence diagnostics
+        if: failure()
+        run: |
+          docker exec fraudlens-redis-aof redis-cli info persistence || true
+          docker exec fraudlens-redis-aof redis-cli info replication || true
+          docker logs fraudlens-redis-aof || true
+      - name: Stop isolated Redis persistence service
+        if: always()
+        run: docker rm -f fraudlens-redis-aof || true
+
+  container-security-sbom:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Enforce immutable production base-image digests
+        run: |
+          grep -Eq '^FROM cgr[.]dev/chainguard/python:latest-dev@sha256:[0-9a-f]{64} AS builder$' Dockerfile
+          grep -Eq '^FROM cgr[.]dev/chainguard/python:latest@sha256:[0-9a-f]{64} AS runtime$' Dockerfile
+      - name: Build production container image
+        run: docker build --pull --tag fraudlens:ci .
+      - name: Smoke-test minimal runtime dependencies and non-root identity
+        run: |
+          docker run --rm --entrypoint /app/.venv/bin/python fraudlens:ci -c \
+            "import os, numpy, pandas, scipy, sklearn, sqlalchemy, alembic, cryptography, psycopg, flask, authlib, gunicorn, fraudlens.monitoring_receiver; assert os.geteuid() != 0, 'container must run as non-root'; print('runtime imports and non-root identity passed')"
+      - name: Generate CycloneDX SBOM
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP:/out" \
+            anchore/syft:v1.58.0 \
+            fraudlens:ci -o cyclonedx-json=/out/fraudlens-sbom.cdx.json
+          test -s "$RUNNER_TEMP/fraudlens-sbom.cdx.json"
+      - name: Scan container for HIGH and CRITICAL vulnerabilities
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP:/out" \
+            aquasec/trivy:0.77.0 \
+            image --format json --output /out/fraudlens-trivy.json \
+            --severity HIGH,CRITICAL --exit-code 1 fraudlens:ci
+      - name: Attest CycloneDX SBOM file provenance
+        id: sbom_attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/fraudlens-sbom.cdx.json
+      - name: Upload SBOM provenance bundle
+        if: steps.sbom_attestation.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fraudlens-sbom-provenance
+          path: ${{ steps.sbom_attestation.outputs.bundle-path }}
+          if-no-files-found: error
+          retention-days: 90
+      - name: Upload container security reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fraudlens-container-security
+          path: |
+            ${{ runner.temp }}/fraudlens-sbom.cdx.json
+            ${{ runner.temp }}/fraudlens-trivy.json
+          if-no-files-found: warn
+          retention-days: 90

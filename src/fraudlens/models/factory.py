@@ -7,8 +7,10 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from fraudlens.models.compat import logistic_regularization_kwargs
 
-def build_supervised_models(y_train) -> dict[str, object]:
+
+def build_supervised_models(y_train, random_state: int = 42) -> dict[str, object]:
     negative = int((y_train == 0).sum())
     positive = int((y_train == 1).sum())
     if positive == 0:
@@ -20,10 +22,11 @@ def build_supervised_models(y_train) -> dict[str, object]:
                 (
                     "classifier",
                     LogisticRegression(
+                        **logistic_regularization_kwargs(1.0),
                         class_weight="balanced",
                         max_iter=2_000,
                         solver="liblinear",
-                        random_state=42,
+                        random_state=random_state,
                     ),
                 ),
             ]
@@ -34,7 +37,7 @@ def build_supervised_models(y_train) -> dict[str, object]:
             min_samples_leaf=2,
             class_weight="balanced_subsample",
             n_jobs=-1,
-            random_state=42,
+            random_state=random_state,
         ),
     }
     try:
@@ -53,20 +56,22 @@ def build_supervised_models(y_train) -> dict[str, object]:
             eval_metric="aucpr",
             tree_method="hist",
             n_jobs=-1,
-            random_state=42,
+            random_state=random_state,
         )
     except ImportError:
         pass
     return models
 
 
-def build_isolation_forest(contamination: float = 0.002) -> IsolationForest:
+def build_isolation_forest(
+    contamination: float = 0.002, random_state: int = 42
+) -> IsolationForest:
     return IsolationForest(
         n_estimators=300,
         contamination=contamination,
         max_samples="auto",
         n_jobs=-1,
-        random_state=42,
+        random_state=random_state,
     )
 
 
@@ -109,6 +114,6 @@ class ReconstructionAutoencoder:
         return self.scaler.inverse_transform(reconstructed)
 
 
-def build_reconstruction_model():
+def build_reconstruction_model(random_state: int = 42):
     """Build an MLP autoencoder trained on legitimate transactions only."""
-    return ReconstructionAutoencoder()
+    return ReconstructionAutoencoder(random_state=random_state)

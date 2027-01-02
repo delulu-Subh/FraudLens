@@ -5,8 +5,10 @@ from __future__ import annotations
 import numpy as np
 from sklearn.metrics import (
     average_precision_score,
+    brier_score_loss,
     confusion_matrix,
     f1_score,
+    log_loss,
     precision_score,
     recall_score,
     roc_auc_score,
@@ -27,11 +29,24 @@ def evaluate_scores(
 ) -> dict[str, float | int]:
     y = np.asarray(y_true, dtype=int)
     values = np.asarray(scores, dtype=float)
+    if y.ndim != 1 or values.ndim != 1 or len(y) != len(values) or len(y) == 0:
+        raise ValueError("y_true and scores must be one-dimensional arrays of equal, non-zero length.")
+    if not np.isfinite(values).all():
+        raise ValueError("Scores must be finite.")
+    if not set(np.unique(y)).issubset({0, 1}) or len(np.unique(y)) != 2:
+        raise ValueError("y_true must contain both binary classes 0 and 1.")
+    if not np.isfinite(threshold):
+        raise ValueError("threshold must be finite.")
+    if false_positive_cost < 0 or false_negative_cost < 0:
+        raise ValueError("Misclassification costs must be non-negative.")
+
     pred = (values >= threshold).astype(int)
     tn, fp, fn, tp = _confusion(y, pred)
     total_cost = fp * false_positive_cost + fn * false_negative_cost
     ordered = np.argsort(values, kind="mergesort")[::-1]
-    topk_metrics: dict[str, float] = {}
+    topk_metrics: dict[str, float | int] = {}
+
+    # Percentage budgets make results comparable across differently sized test windows.
     for fraction in (0.001, 0.0025, 0.005, 0.01, 0.02):
         count = max(1, int(np.ceil(len(y) * fraction)))
         selected = ordered[:count]
@@ -39,6 +54,17 @@ def evaluate_scores(
         key = str(fraction * 100).replace(".", "_")
         topk_metrics[f"precision_at_{key}pct"] = float(capture / count)
         topk_metrics[f"recall_at_{key}pct"] = float(capture / max(int(y.sum()), 1))
+
+    # Absolute alert budgets are directly interpretable as investigator workload.
+    for budget in (10, 25, 50, 100, 250, 500):
+        count = min(budget, len(y))
+        selected = ordered[:count]
+        captured = int(y[selected].sum())
+        topk_metrics[f"alerts_at_{budget}"] = int(count)
+        topk_metrics[f"frauds_captured_at_{budget}"] = captured
+        topk_metrics[f"precision_at_{budget}"] = float(captured / count)
+        topk_metrics[f"recall_at_{budget}"] = float(captured / max(int(y.sum()), 1))
+
     return {
         "average_precision": float(average_precision_score(y, values)),
         "roc_auc": float(roc_auc_score(y, values)),
@@ -58,6 +84,180 @@ def evaluate_scores(
     }
 
 
+def bootstrap_metric_intervals(
+    y_true,
+    scores,
+    threshold: float,
+    false_positive_cost: float = 5.0,
+    false_negative_cost: float = 500.0,
+    *,
+    n_bootstrap: int = 200,
+    random_state: int = 42,
+    confidence_level: float = 0.95,
+    groups=None,
+) -> dict[str, dict[str, float | int | bool | str | dict[str, int]]]:
+    """Estimate percentile intervals on a held-out test set.
+
+    Without groups, this is a stratified row bootstrap that conditions on the
+    observed class counts. With groups, whole entities are sampled within
+    negative-only, positive-only and mixed-label entity strata. This preserves
+    every sampled entity's rows and conditions on the observed number of entity
+    clusters in each label-composition stratum.
+
+    Entity-cluster intervals account for within-entity dependence in the test
+    sample. They do not create entity-disjoint train/test partitions or account
+    for temporal dependence between observations.
+    """
+    y = np.asarray(y_true, dtype=int)
+    values = np.asarray(scores, dtype=float)
+    if y.ndim != 1 or values.ndim != 1 or len(y) != len(values) or len(y) == 0:
+        raise ValueError("y_true and scores must be one-dimensional arrays of equal, non-zero length.")
+    if not np.isfinite(values).all():
+        raise ValueError("Scores must be finite.")
+    if not set(np.unique(y)).issubset({0, 1}) or len(np.unique(y)) != 2:
+        raise ValueError("Bootstrap requires both binary classes 0 and 1.")
+    if isinstance(n_bootstrap, bool) or not isinstance(n_bootstrap, (int, np.integer)) or n_bootstrap < 1:
+        raise ValueError("n_bootstrap must be an integer of at least 1.")
+    if not np.isfinite(threshold):
+        raise ValueError("threshold must be finite.")
+    if (
+        not np.isfinite(false_positive_cost)
+        or not np.isfinite(false_negative_cost)
+        or false_positive_cost < 0
+        or false_negative_cost < 0
+    ):
+        raise ValueError("Misclassification costs must be finite and non-negative.")
+    if not np.isfinite(confidence_level) or not 0 < confidence_level < 1:
+        raise ValueError("confidence_level must be between 0 and 1.")
+
+    entity_clusters: list[list[int]] | None = None
+    cluster_strata: dict[str, int] = {}
+    if groups is not None:
+        group_values = np.asarray(groups, dtype=object)
+        if group_values.ndim != 1 or len(group_values) != len(y):
+            raise ValueError("groups must be a one-dimensional array matching y_true.")
+        grouped_rows: dict[tuple[str, object], list[int]] = {}
+        for row_index, raw_value in enumerate(group_values):
+            value = raw_value.item() if isinstance(raw_value, np.generic) else raw_value
+            if isinstance(value, bool) or value is None:
+                raise ValueError("Entity group IDs must be non-empty strings or finite numeric values.")
+            if isinstance(value, str):
+                if not value.strip():
+                    raise ValueError("Entity group IDs must be non-empty strings or finite numeric values.")
+            elif isinstance(value, (int, float)):
+                if not np.isfinite(value):
+                    raise ValueError("Entity group IDs must be non-empty strings or finite numeric values.")
+            else:
+                raise ValueError("Entity group IDs must be non-empty strings or finite numeric values.")
+            key = (type(value).__name__, value)
+            grouped_rows.setdefault(key, []).append(row_index)
+
+        if len(grouped_rows) < 10:
+            raise ValueError("Entity-cluster bootstrap requires at least 10 distinct entities.")
+        strata: dict[str, list[list[int]]] = {
+            "negative_only": [],
+            "positive_only": [],
+            "mixed": [],
+        }
+        for indices in grouped_rows.values():
+            cluster_labels = y[np.asarray(indices, dtype=int)]
+            has_negative = bool(np.any(cluster_labels == 0))
+            has_positive = bool(np.any(cluster_labels == 1))
+            stratum = "mixed" if has_negative and has_positive else (
+                "positive_only" if has_positive else "negative_only"
+            )
+            strata[stratum].append(indices)
+        cluster_strata = {name: len(items) for name, items in strata.items()}
+        entity_clusters = [
+            cluster
+            for stratum_clusters in strata.values()
+            for cluster in stratum_clusters
+        ]
+
+    negative_indices = np.flatnonzero(y == 0)
+    positive_indices = np.flatnonzero(y == 1)
+    rng = np.random.default_rng(random_state)
+    metric_names = (
+        "average_precision",
+        "precision",
+        "recall",
+        "estimated_operating_cost",
+        "precision_at_1_0pct",
+        "recall_at_1_0pct",
+    )
+    samples = {name: np.empty(n_bootstrap, dtype=float) for name in metric_names}
+
+    for replicate in range(n_bootstrap):
+        if entity_clusters is None:
+            sampled_indices = np.concatenate(
+                [
+                    rng.choice(negative_indices, size=len(negative_indices), replace=True),
+                    rng.choice(positive_indices, size=len(positive_indices), replace=True),
+                ]
+            )
+        else:
+            sampled_parts = []
+            offset = 0
+            for stratum_count in cluster_strata.values():
+                current_clusters = entity_clusters[offset : offset + stratum_count]
+                offset += stratum_count
+                if not current_clusters:
+                    continue
+                selected = rng.integers(0, len(current_clusters), size=len(current_clusters))
+                sampled_parts.extend(current_clusters[int(index)] for index in selected)
+            sampled_indices = np.asarray(
+                [index for cluster in sampled_parts for index in cluster],
+                dtype=int,
+            )
+        rng.shuffle(sampled_indices)
+        sampled_y = y[sampled_indices]
+        sampled_scores = values[sampled_indices]
+        predicted = sampled_scores >= threshold
+        true_positives = int(np.sum(predicted & (sampled_y == 1)))
+        false_positives = int(np.sum(predicted & (sampled_y == 0)))
+        false_negatives = int(np.sum(~predicted & (sampled_y == 1)))
+        positive_count = int(np.sum(sampled_y == 1))
+        precision = true_positives / max(true_positives + false_positives, 1)
+        recall = true_positives / max(positive_count, 1)
+        ranked = np.argsort(sampled_scores, kind="mergesort")[::-1]
+        top_count = max(1, int(np.ceil(len(sampled_y) * 0.01)))
+        top_capture = int(sampled_y[ranked[:top_count]].sum())
+        metrics = {
+            "average_precision": float(average_precision_score(sampled_y, sampled_scores)),
+            "precision": precision,
+            "recall": recall,
+            "estimated_operating_cost": (
+                false_positives * false_positive_cost + false_negatives * false_negative_cost
+            ),
+            "precision_at_1_0pct": top_capture / top_count,
+            "recall_at_1_0pct": top_capture / max(positive_count, 1),
+        }
+        for name in metric_names:
+            samples[name][replicate] = float(metrics[name])
+
+    point = evaluate_scores(y, values, threshold, false_positive_cost, false_negative_cost)
+    alpha = (1.0 - confidence_level) / 2.0
+    intervals: dict[str, dict[str, float | int | bool | str | dict[str, int]]] = {}
+    for name, observations in samples.items():
+        lower, upper = np.quantile(observations, [alpha, 1.0 - alpha])
+        interval: dict[str, float | int | bool | str | dict[str, int]] = {
+            "estimate": float(point[name]),
+            "lower": float(lower),
+            "upper": float(upper),
+            "replicates": int(n_bootstrap),
+            "confidence_level": float(confidence_level),
+            "resampling_unit": "entity_cluster" if entity_clusters is not None else "row",
+        }
+        if entity_clusters is not None:
+            interval["entity_clusters"] = len(entity_clusters)
+            interval["cluster_strata"] = cluster_strata
+            interval["conditional_on_cluster_class_composition"] = True
+        else:
+            interval["conditional_on_test_class_counts"] = True
+        intervals[name] = interval
+    return intervals
+
+
 def choose_cost_threshold(
     y_true,
     scores,
@@ -74,8 +274,8 @@ def choose_cost_threshold(
         raise ValueError("y_true and scores must have equal, non-zero length.")
     if not np.isfinite(values).all():
         raise ValueError("Scores must be finite.")
-    if not set(np.unique(y)).issubset({0, 1}):
-        raise ValueError("y_true must contain binary labels 0 and 1.")
+    if not set(np.unique(y)).issubset({0, 1}) or len(np.unique(y)) != 2:
+        raise ValueError("y_true must contain both binary classes 0 and 1.")
 
     order = np.argsort(values)[::-1]
     sorted_scores = values[order]
@@ -117,3 +317,49 @@ def choose_cost_threshold(
         false_negative_cost,
     )
     return threshold, metrics
+
+
+def evaluate_calibration(y_true, probabilities, *, n_bins: int = 10) -> dict:
+    """Report proper scoring rules and equal-width reliability-bin diagnostics."""
+    y = np.asarray(y_true, dtype=int)
+    values = np.asarray(probabilities, dtype=float)
+    if y.ndim != 1 or values.ndim != 1 or len(y) != len(values) or len(y) == 0:
+        raise ValueError("Calibration labels and probabilities must be equal-length non-empty vectors.")
+    if not np.isin(y, [0, 1]).all() or len(np.unique(y)) != 2:
+        raise ValueError("Calibration evaluation requires both binary classes 0 and 1.")
+    if not np.isfinite(values).all() or np.any(values < 0.0) or np.any(values > 1.0):
+        raise ValueError("Calibration probabilities must be finite and within [0, 1].")
+    if not isinstance(n_bins, int) or n_bins < 2 or n_bins > 100:
+        raise ValueError("n_bins must be an integer between 2 and 100.")
+
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    assignments = np.clip(np.searchsorted(edges, values, side="right") - 1, 0, n_bins - 1)
+    bins = []
+    weighted_error = 0.0
+    maximum_error = 0.0
+    for index in range(n_bins):
+        selected = assignments == index
+        count = int(selected.sum())
+        if count == 0:
+            continue
+        mean_probability = float(values[selected].mean())
+        observed_rate = float(y[selected].mean())
+        absolute_error = abs(mean_probability - observed_rate)
+        weighted_error += count / len(y) * absolute_error
+        maximum_error = max(maximum_error, absolute_error)
+        bins.append({
+            "lower": float(edges[index]),
+            "upper": float(edges[index + 1]),
+            "count": count,
+            "mean_probability": mean_probability,
+            "observed_rate": observed_rate,
+        })
+    return {
+        "brier_score": float(brier_score_loss(y, values)),
+        "log_loss": float(log_loss(y, values, labels=[0, 1])),
+        "expected_calibration_error": float(weighted_error),
+        "max_calibration_error": float(maximum_error),
+        "class_prevalence": float(y.mean()),
+        "n_bins": int(n_bins),
+        "calibration_bins": bins,
+    }
