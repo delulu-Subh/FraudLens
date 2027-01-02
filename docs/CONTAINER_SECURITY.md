@@ -18,29 +18,29 @@ The Python dependency audit (`pip-audit --skip-editable`) is a different control
 
 ## Latest verified scan
 
-The latest fully green container-security job was CI run #978 on feature-branch baseline commit `89b7ec898be679ef2d64a6c4f29dcb8c441858c1`:
+The latest fully green container-security job was CI run #982 on candidate baseline commit `d50510e45b61d1f50055896713a815a36d8be34a`:
 
-https://github.com/delulu-Subh/FraudLens/actions/runs/53303478802
+https://github.com/delulu-Subh/FraudLens/actions/runs/53305833678
 
-- Production image build: passed.
+- Production image build: passed. Docker image ID: `sha256:e7782231e2a21170bac485571035ae67bd58324e9a4e6ef8d44592e970b8100e`.
 - Minimal runtime import smoke test and non-root identity: passed.
 - CycloneDX SBOM generation: passed.
 - Trivy 0.77.0 HIGH/CRITICAL gate: passed with `--exit-code 1` and no finding suppressions. The vulnerability database was downloaded during the run.
 - Sigstore build-provenance attestation for the SBOM file: created, signed by the Public Good Sigstore instance, uploaded to Rekor and published in the repository.
 
-The attestation subject is `fraudlens-sbom.cdx.json@sha256:bfa3357e78acdec1f9f9b96221bd335988c0aa1c4a24e32d4a12da0986ec5b1e`.
+The attestation subject is `fraudlens-sbom.cdx.json@sha256:79224c0be3b0f81b5f06a4fe6386fd66d40f915b15b6e2849dd748a09f326964`.
 
-- [Repository attestation](https://github.com/delulu-Subh/FraudLens/attestations/90111231)
-- [Sigstore Rekor entry](https://search.sigstore.dev?logIndex=4701649203)
-- SBOM attestation artifact: `fraudlens-sbom-provenance`, ID `18467732824`, 6,542 bytes, ZIP SHA-256 `c7f74e1ff48b0957bec773a8c7ff074f59cf84be46784531c12661c6bec4124f`.
-- Container report artifact: `fraudlens-container-security`, ID `18467298952`, 201,386 bytes, ZIP SHA-256 `5b7790c979ecd429b412c425c6019e2adf480664e44ff297c5ae4442d5b7de22`.
-- Both artifacts expire **2027-04-02 13:24:30 UTC**. Download and archive them before expiry.
+- [Repository attestation](https://github.com/delulu-Subh/FraudLens/attestations/90116489)
+- [Sigstore Rekor entry](https://search.sigstore.dev?logIndex=4701680619)
+- SBOM attestation artifact: `fraudlens-sbom-provenance`, ID `18469352592`, 6,485 bytes, ZIP SHA-256 `sha256:27b35d3832b5392c1d1c3ecc58d03a7c9e1cee7a274f5d43ecd8833a262cf9ee`.
+- Container report artifact: `fraudlens-container-security`, ID `18469765410`, 201,376 bytes, ZIP SHA-256 `sha256:3f7f242f7d10c942cda63aa0686109f3b1fc9604f4e36cb68320dfe118b85800`.
+- Both artifacts expire **2027-04-02 13:46:02 UTC**. Download and archive them before expiry.
 
-The attestation proves the SBOM file's build provenance. It is not an OCI image signature/attestation, does not prove SBOM completeness and is not a production release approval. The uploaded report ZIP digests are not the container image digest. Every release candidate must be built and scanned again; retain the exact image digest, reports and provenance together.
+The attestation proves the SBOM file's build provenance. It is not an OCI image signature/attestation, does not prove SBOM completeness and is not a production release approval. The ZIP digests above are not the container image ID. Every release candidate must be built and scanned again; retain the exact image identity, reports and provenance together.
 
 ## Immutable base-image references
 
-The production Dockerfile pins both Chainguard stages to immutable OCI manifest digests. CI #978 successfully rebuilt the image using these same pinned references:
+The production Dockerfile pins both Chainguard stages to immutable OCI manifest digests. CI #982 successfully rebuilt the image using these same pinned references:
 
 - Builder \`cgr.dev/chainguard/python:latest-dev\`: \`sha256:ddadf277d6c6b976870f996a390e1fc912e3a7f685d83a75182f42a739027f89\`.
 - Runtime \`cgr.dev/chainguard/python:latest\`: \`sha256:07df561794ce9b796f55ec89c29de77550fdf758c666790822d8dd7485aa70f3\`.
@@ -70,4 +70,4 @@ The subsequent switch to the Chainguard/Wolfi image was validated by the success
 5. Any exception must be explicit, time-bounded and approved by the security owner. No blanket exception is approved by this document.
 6. Pin base images by immutable digest for a production release, then schedule controlled digest updates and rebuilds.
 
-The #978 feature-branch image passed the repository's configured CI container-security gate. The SBOM file has a Sigstore build-provenance attestation; image-level signing/attestation, deployment-specific configuration review, secret management, runtime hardening and operational acceptance remain separate release requirements.
+The #982 feature-branch image passed the repository's configured CI container-security gate. The SBOM file has a Sigstore build-provenance attestation; image-level signing/attestation, deployment-specific configuration review, secret management, runtime hardening and operational acceptance remain separate release requirements.

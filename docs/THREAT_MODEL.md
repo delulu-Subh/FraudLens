@@ -85,7 +85,7 @@ The bundled `fraudlens.webhook_handler:create_webhook_event_handler` adapter sig
 
 The production Dockerfile is built in CI; a CycloneDX SBOM is generated with Syft, the image is scanned with Trivy at HIGH and CRITICAL severities, and the runtime smoke test verifies non-root execution. The scanner does not suppress findings without fixed versions. SBOM, raw Trivy JSON and a Sigstore-signed provenance bundle for the SBOM file are retained for 90 days. The provenance subject is the SBOM file; it is not an OCI image attestation or proof of SBOM completeness.
 
-The latest fully green container-security job is CI run #978 on baseline commit `89b7ec898be679ef2d64a6c4f29dcb8c441858c1`: https://github.com/delulu-Subh/FraudLens/actions/runs/53303478802. The SBOM file subject digest is `sha256:bfa3357e78acdec1f9f9b96221bd335988c0aa1c4a24e32d4a12da0986ec5b1e`; the Sigstore Rekor entry is https://search.sigstore.dev?logIndex=4701649203 and the repository attestation is https://github.com/delulu-Subh/FraudLens/attestations/90111231. The `fraudlens-sbom-provenance` artifact is ID `18467732824`, ZIP digest `sha256:c7f74e1ff48b0957bec773a8c7ff074f59cf84be46784531c12661c6bec4124f`. The `fraudlens-container-security` artifact is ID `18467298952`, ZIP digest `sha256:5b7790c979ecd429b412c425c6019e2adf480664e44ff297c5ae4442d5b7de22`. Both expire 2027-04-02T13:24:30Z. See `docs/CONTAINER_SECURITY.md` for verification instructions and complete retention details.
+The latest fully green container-security job is CI run #982 on candidate baseline commit `d50510e45b61d1f50055896713a815a36d8be34a`: https://github.com/delulu-Subh/FraudLens/actions/runs/53305833678. The built Docker image ID is `sha256:e7782231e2a21170bac485571035ae67bd58324e9a4e6ef8d44592e970b8100e`. The SBOM subject digest is `sha256:79224c0be3b0f81b5f06a4fe6386fd66d40f915b15b6e2849dd748a09f326964`; the Sigstore Rekor entry is https://search.sigstore.dev?logIndex=4701680619 and the repository attestation is https://github.com/delulu-Subh/FraudLens/attestations/90116489. The `fraudlens-sbom-provenance` artifact is ID `18469352592`, ZIP digest `sha256:27b35d3832b5392c1d1c3ecc58d03a7c9e1cee7a274f5d43ecd8833a262cf9ee`. The `fraudlens-container-security` artifact is ID `18469765410`, ZIP digest `sha256:3f7f242f7d10c942cda63aa0686109f3b1fc9604f4e36cb68320dfe118b85800`. Both expire 2027-04-02T13:46:02Z. See `docs/CONTAINER_SECURITY.md` for verification instructions and complete retention details.
 
 GitHub Actions in CI and CodeQL are pinned to immutable commit SHAs. CodeQL security-extended scans Python, JavaScript and Actions; SARIF uploads and 90-day report artifacts are produced. These jobs confirm analysis and report processing, not that the alert queue is empty. Findings must be triaged, assigned and resolved or explicitly risk-accepted with justification.
 
@@ -93,22 +93,24 @@ Weekly Dependabot version-update PRs are configured for pip and GitHub Actions. 
 
 ## Verification evidence
 
-Latest full CI checkpoint: run #978 on 2027-01-02, application/workflow baseline commit `89b7ec898be679ef2d64a6c4f29dcb8c441858c1`:
-https://github.com/delulu-Subh/FraudLens/actions/runs/53303478802
+Latest full CI checkpoint: run #982 on 2027-01-02, candidate baseline commit `d50510e45b61d1f50055896713a815a36d8be34a`:
+https://github.com/delulu-Subh/FraudLens/actions/runs/53305833678
 
 All 11 of 11 jobs completed successfully:
 
-- Python 3.11, 3.12 and 3.13: 306 passed and 11 skipped per version. Ruff passed. Bandit completed; its output contains B105 `nosec` annotation notices in `src/fraudlens/storage.py` around lines 1415–1418, which require reviewer confirmation. `pip-audit --skip-editable` reported no known Python-package vulnerabilities in each matrix.
+- Python 3.11, 3.12 and 3.13: 309 passed and 11 skipped per version. Ruff passed. Bandit completed; the narrow B105 suppression marks the OAuth2 `"token_type": "Bearer"` response metadata, not a credential. The opaque access token is generated using a cryptographically secure random source and only its SHA-256 digest is stored. `pip-audit --skip-editable` reported no known Python-package vulnerabilities in each matrix.
 - PostgreSQL 16 migrations/RLS/backup: migration and restricted runtime identities, tenant RLS and privilege-boundary tests, logical backup/restore and restored-database tenant-isolation checks passed.
-- PostgreSQL physical PITR: physical base backup and archived-WAL recovery passed; the pre-target marker was restored once and the post-target marker was excluded. CI-local restore measurement was two seconds, not a production RTO or RPO.
+- PostgreSQL physical PITR: physical base backup and archived-WAL recovery passed; the pre-target marker was restored once and the post-target marker was excluded. CI-local restore measurement was not used as a production RTO or RPO.
 - Redis Streams: publisher/consumer recovery, durable idempotency and both publisher and consumer process-crash windows passed.
 - Redis Sentinel failover: 2-of-3 quorum promotion, application-client recovery and former-primary rejoin/replication passed.
 - Redis Sentinel TLS/ACL: TLS server authentication, hostname verification and distinct ACL identities passed. Mutual-TLS client authentication is not demonstrated.
 - Redis live-primary network partition: `min-replicas-to-write` rejected stale writes with `NOREPLICAS`; Sentinel promoted the replica, the cached Sentinel-managed client recovered, and the former primary rejoined and replicated after healing. Single-host fault injection only.
 - Redis AOF crash recovery: forced process termination and restart with the same durable volume passed.
-- Container security: production image build, non-root runtime import smoke test, CycloneDX SBOM generation and strict Trivy HIGH/CRITICAL scan passed. SBOM-file Sigstore provenance attestation was created and published to Rekor and the repository.
+- Container security: production image build, non-root runtime import smoke test, CycloneDX SBOM generation and strict Trivy HIGH/CRITICAL scan passed. SBOM-file Sigstore build-provenance attestation was signed and published to Rekor and the repository.
 
-CodeQL run #2 completed all three security-extended targets (Python, JavaScript and GitHub Actions) and uploaded SARIF: https://github.com/delulu-Subh/FraudLens/actions/runs/53303478775. The reports are retained as 90-day artifacts. Analysis/upload success is not a clean-alert assertion; reviewers must inspect the CodeQL alert queue and SARIF reports.
+CodeQL run #6 completed all three security-extended targets (Python, JavaScript and GitHub Actions) and uploaded SARIF: https://github.com/delulu-Subh/FraudLens/actions/runs/53305833682. The reports are retained as 90-day artifacts. Analysis/upload success is not a clean-alert assertion; reviewers must inspect the CodeQL alert queue and SARIF reports.
+
+The candidate additionally supports opt-in purged chronological entity-disjoint train/calibration/validation/test partitions. The new tests prove that observed entity IDs do not cross partitions, crossing entities are purged, and counts are persisted in the training manifest. This is not time-block uncertainty estimation or longer-period independent validation.
 
 CI evidence is not equivalent to a production penetration test, issuer security review, performance certification, multi-region failover exercise, or compliance assessment.
 

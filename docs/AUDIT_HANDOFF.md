@@ -3,7 +3,7 @@
 **Evidence date:** 2027-01-02  
 **Repository:** `delulu-Subh/FraudLens`  
 **Review branch:** `feat/p0-security-remediation`  
-**Application/workflow baseline:** `89b7ec898be679ef2d64a6c4f29dcb8c441858c1`  
+**Candidate baseline:** `d50510e45b61d1f50055896713a815a36d8be34a`  
 **Pull request:** [#2 — open, draft, unmerged](https://github.com/delulu-Subh/FraudLens/pull/2)
 
 ## Review status and scope
@@ -12,36 +12,33 @@ This document indexes repository evidence for an independent reviewer. It is not
 
 FraudLens is a prototype/research fraud-scoring and investigation platform. It does not authorize payments, connect to a card network, settle transactions or automatically decline transactions. Human investigation remains required.
 
-The latest verified runtime and workflow baseline is commit `89b7ec898be679ef2d64a6c4f29dcb8c441858c1`. The audit handoff and dependency-update policy are being refreshed in a follow-on documentation/maintenance commit; check the current PR head and its subsequent checks before the review is signed off.
-
 ## Latest automated evidence
 
-[GitHub Actions CI run #978](https://github.com/delulu-Subh/FraudLens/actions/runs/53303478802) ran on baseline commit `89b7ec898be679ef2d64a6c4f29dcb8c441858c1` on 2027-01-02. **All 11 of 11 jobs completed successfully.**
+[GitHub Actions CI run #982](https://github.com/delulu-Subh/FraudLens/actions/runs/53305833678) ran on candidate baseline commit `d50510e45b61d1f50055896713a815a36d8be34a` on 2027-01-02. **All 11 of 11 jobs completed successfully.**
 
 | Area | Verified in CI | Boundary of the evidence |
 |---|---|---|
-| Python test matrix | Python 3.11, 3.12 and 3.13 each: 306 passed, 11 skipped. Ruff passed. Bandit completed. pip-audit reported no known Python-package vulnerabilities. | Skipped tests are not passes. pip-audit does not scan OS packages. Bandit logs B105 `nosec` annotation notices in `src/fraudlens/storage.py` around lines 1415–1418; inspect the annotations and confirm why the scanner suppression is justified. |
+| Python test matrix | Python 3.11, 3.12 and 3.13 each: 309 passed, 11 skipped. Ruff passed. Bandit completed. pip-audit reported no known Python-package vulnerabilities. | Skipped tests are not passes. pip-audit does not scan OS packages. Bandit has one narrowly scoped B105 suppression for the OAuth2 `"token_type": "Bearer"` protocol field; the actual access token is random and persisted only as a SHA-256 hash. |
 | PostgreSQL 16 | Separate migration/runtime identities, Alembic migration execution, RLS/privilege checks, custom-format pg_dump/pg_restore and tenant-isolation checks against the restored database passed. | Does not validate a managed production database, key custody, off-host retention or production failover. |
-| PostgreSQL PITR | Physical `pg_basebackup`, WAL archiving and point-in-time recovery passed. The pre-target marker was restored once; the post-target marker was excluded; the recovered cluster left recovery mode. CI-local restore measurement was two seconds. | One-runner Docker test only. Two seconds is not a production RTO/RPO and does not prove off-host/immutable backup, archive-gap alerting or restore after host/volume loss. |
+| PostgreSQL PITR | Physical `pg_basebackup`, WAL archiving and point-in-time recovery passed. The pre-target marker was restored once; the post-target marker was excluded; the recovered cluster left recovery mode. | One-runner Docker test only. It does not establish a production RTO/RPO or prove off-host/immutable backup, archive-gap alerting or restore after host/volume loss. |
 | Redis Streams | Redis publisher/consumer integration, pending/reclaim/ACK behavior, durable idempotency and publisher/consumer process-crash windows passed. | Delivery is at-least-once. External effects require receiver-side durable idempotency. |
 | Redis Sentinel failover | Three Sentinel peers, 2-of-3 quorum, promotion, application-client recovery and former-primary rejoin/replication passed. | Single Docker host/network; not independent AZ/region quorum or a production SLA. |
 | Redis TLS/ACL | TLS-only Redis/Sentinel endpoints, hostname verification, distinct ACL identities and unauthenticated-client rejection passed. | Server authentication plus ACLs; mutual-TLS client identity is not demonstrated. |
 | Redis network partition | Live former primary isolated from replica/Sentinel peers; `min-replicas-to-write` rejected stale writes with `NOREPLICAS`; Sentinel promoted the replica; cached client recovered; former primary rejoined and replicated after healing. | Single-host firewall fault injection; does not model every asymmetric, multi-host or cross-zone partition. |
 | Redis AOF | Forced process termination and restart against the same persistent volume recovered stream/group/pending state. | Same volume and host; not volume loss, disk loss or off-site recovery. |
-| Container security | Pinned base-image digest guard, production image build, non-root runtime smoke test, CycloneDX SBOM and strict Trivy HIGH/CRITICAL gate passed. A Sigstore build-provenance attestation for the SBOM file was signed and uploaded to Rekor and the repository. | Point-in-time scan of one image. The attestation subject is the SBOM file, not the OCI image, and does not prove SBOM completeness or a clean vulnerability state beyond that scan. |
-| CodeQL SAST | [CodeQL run #2](https://github.com/delulu-Subh/FraudLens/actions/runs/53303478775) completed Python, JavaScript and GitHub Actions security-extended analysis. All three SARIF uploads were processed successfully. | Successful query execution/upload is not a zero-alert statement. The CodeQL alert queue and each SARIF report require reviewer triage. |
+| Container security | Pinned base-image digest guard, production image build, non-root runtime smoke test, CycloneDX SBOM and strict Trivy HIGH/CRITICAL gate passed. A Sigstore build-provenance attestation for the SBOM file was signed and uploaded to Rekor and the repository. | Point-in-time scan of one image. The attestation subject is the SBOM file, not the OCI image, and does not prove SBOM completeness or a clean state beyond that scan. |
+| CodeQL SAST | [CodeQL run #6](https://github.com/delulu-Subh/FraudLens/actions/runs/53305833682) completed Python, JavaScript and GitHub Actions security-extended analysis. All three SARIF uploads were processed successfully. | Successful query execution/upload is not a zero-alert statement. The CodeQL alert queue and each SARIF report require reviewer triage. |
+| Model evaluation leakage control | Optional `--entity-disjoint` mode assigns each entity to one chronological partition and purges entities whose observed rows cross partition boundaries. Direct split and manifest tests pass. | One-dataset observed-entity leakage control; it is not time-block uncertainty estimation, an independent external holdout, or evidence of long-term issuer generalization. |
 
-## Retained security artifacts
+## Retained container and SBOM provenance artifacts
 
-### Container and SBOM provenance
+From [CI run #982](https://github.com/delulu-Subh/FraudLens/actions/runs/53305833678):
 
-From [CI run #978](https://github.com/delulu-Subh/FraudLens/actions/runs/53303478802):
+- `fraudlens-container-security`: artifact ID `18469765410`, 201,376 bytes, ZIP SHA-256 `sha256:3f7f242f7d10c942cda63aa0686109f3b1fc9604f4e36cb68320dfe118b85800`.
+- `fraudlens-sbom-provenance`: artifact ID `18469352592`, 6,485 bytes, ZIP SHA-256 `sha256:27b35d3832b5392c1d1c3ecc58d03a7c9e1cee7a274f5d43ecd8833a262cf9ee`.
+- Both expire **2027-04-02 13:46:02 UTC**.
 
-- `fraudlens-container-security`: artifact ID `18467298952`, 201,386 bytes, ZIP SHA-256 `5b7790c979ecd429b412c425c6019e2adf480664e44ff297c5ae4442d5b7de22`.
-- `fraudlens-sbom-provenance`: artifact ID `18467732824`, 6,542 bytes, ZIP SHA-256 `c7f74e1ff48b0957bec773a8c7ff074f59cf84be46784531c12661c6bec4124f`.
-- Both expire **2027-04-02 13:24:30 UTC**.
-
-The attestation subject is `fraudlens-sbom.cdx.json@sha256:bfa3357e78acdec1f9f9b96221bd335988c0aa1c4a24e32d4a12da0986ec5b1e`. GitHub published the attestation at [repository attestation 90111231](https://github.com/delulu-Subh/FraudLens/attestations/90111231); the transparency-log entry is [Sigstore Rekor index 4701649203](https://search.sigstore.dev?logIndex=4701649203).
+The built Docker image ID is `sha256:e7782231e2a21170bac485571035ae67bd58324e9a4e6ef8d44592e970b8100e`. The SBOM attestation subject is `fraudlens-sbom.cdx.json@sha256:79224c0be3b0f81b5f06a4fe6386fd66d40f915b15b6e2849dd748a09f326964`. GitHub published the attestation at [repository attestation 90116489](https://github.com/delulu-Subh/FraudLens/attestations/90116489); the transparency-log entry is [Sigstore Rekor index 4701680619](https://search.sigstore.dev?logIndex=4701680619).
 
 After downloading the report and provenance artifacts, verify the SBOM file attestation with:
 
@@ -49,25 +46,42 @@ After downloading the report and provenance artifacts, verify the SBOM file atte
 gh attestation verify fraudlens-sbom.cdx.json -R delulu-Subh/FraudLens
 ```
 
-This attestation records build provenance for the SBOM file. It is not an OCI image signature or provenance statement for the container image. The artifact ZIP digests above are not the container image digest. Preserve the actual image digest alongside the downloaded SBOM and Trivy report for any release candidate.
+This attestation records build provenance for the SBOM file. It is not an OCI image signature or provenance statement for the container image. The artifact ZIP digests above are not the container image ID. Preserve the actual image identity alongside the downloaded SBOM and Trivy report for any release candidate.
 
-### CodeQL SARIF reports
+## Retained CodeQL SARIF reports
 
-From [CodeQL run #2](https://github.com/delulu-Subh/FraudLens/actions/runs/53303478775), each report is retained for 90 days, until **2027-04-02 13:24:30 UTC**:
+From [CodeQL run #6](https://github.com/delulu-Subh/FraudLens/actions/runs/53305833682), each report is retained until **2027-04-02 13:46:02 UTC**:
 
 | Language | Artifact ID | Size | Artifact ZIP SHA-256 |
 |---|---:|---:|---|
-| JavaScript | 18468665111 | 82,582 bytes | `b78692cf35f0b71b73c1439d1b6b7bed610101d1e4a071db8a28e8094a52ce70` |
-| GitHub Actions | 18467189384 | 19,382 bytes | `41fc4ea07913b3d2b5f7fab4e6fa5fcd154ab920a0df6e99f75c3e76ed93a078` |
-| Python | 18466609818 | 47,709 bytes | `9afe7a8febeca77a39fdea04b2c6d2c3ccb052d1e7a8e8972d988cd03dd2249e` |
+| JavaScript | 18469535005 | 83,165 bytes | `sha256:3bc3639617fd5bd7653c7e6eb440e9cd4df718a0d8b17a1b87e7ce505e05e8ef` |
+| Python | 18468796664 | 47,163 bytes | `sha256:ff221e1cab1a6464ff43bc1e008cdef71b69e3a25805bcd13445a94208c9cfdd` |
+| GitHub Actions | 18467854041 | 19,383 bytes | `sha256:b626c89d5c0ddffaf0de87882575cbcb8f4994427db3f6f5dd90daa9d1a0230a` |
 
 Download and archive the SARIF files before expiry. Inspect the CodeQL alert queue, assign owners and record whether each finding is fixed, not applicable or accepted as a time-bounded risk. Do not infer a clean scan from successful report upload.
+
+## Model evaluation protocol
+
+Default training retains its existing chronological split when the `Time` field is available. For a stable entity key, the optional mode is:
+
+```bash
+fraudlens train --data data/raw/transactions.csv --target-column is_fraud --entity-column account_id --entity-disjoint --bootstrap-replicates 1000
+```
+
+The entity-disjoint mode:
+- derives chronological cutoffs for train/calibration/validation/test;
+- places an entity in one partition only if all its observed rows fall inside that period;
+- purges every entity that spans a partition boundary;
+- records source, retained and purged row/entity counts, cutoffs and per-partition totals in the training manifest; and
+- refuses to fall back to a random split if the requested time column or class support is unavailable.
+
+The purge can materially change partition proportions. Inspect the recorded counts and class support before interpreting metrics. The option does not provide time-block bootstrap confidence intervals, a second independent issuer/time period, label-maturation correction, or independence between different entities over time.
 
 ## Repository control map
 
 | Review topic | Primary evidence |
 |---|---|
-| Tenant isolation, RLS and role separation | `src/fraudlens/storage.py`, `migrations/`, `tests/test_postgres_tenant_rls.py`, PostgreSQL jobs in CI #978 |
+| Tenant isolation, RLS and role separation | `src/fraudlens/storage.py`, `migrations/`, `tests/test_postgres_tenant_rls.py`, PostgreSQL jobs in CI #982 |
 | Producer/investigator identity | `src/fraudlens/security.py`, `src/fraudlens/web/`, OIDC and OAuth2 tests |
 | Trusted source provenance | `src/fraudlens/feature_provider.py`, `docs/contracts/issuer-feature-provider.openapi.yaml`, `docs/ISSUER_SANDBOX_INTEGRATION.md` |
 | Signed model registry/governance | Model registry/governance modules, migrations, governance tests and model governance docs |
@@ -76,7 +90,7 @@ Download and archive the SARIF files before expiry. Inspect the CodeQL alert que
 | Threat model and residual risks | `docs/THREAT_MODEL.md`, `SECURITY.md` |
 | Build, SAST and dependency automation | `Dockerfile`, `.github/workflows/ci.yml`, `.github/workflows/codeql.yml`, `.github/dependabot.yml`, `docs/CONTAINER_SECURITY.md` |
 
-The workflow action dependencies in CI and CodeQL are pinned to immutable commit SHAs. Dependabot version-update schedules are configured weekly for pip and GitHub Actions. This does not itself enable repository-level Dependabot security alerts, secret scanning, push protection or dependency graph.
+All GitHub Actions dependencies in CI and CodeQL are pinned to immutable commit SHAs. Dependabot version-update schedules are configured weekly for pip and GitHub Actions. This does not itself enable repository-level Dependabot security alerts, secret scanning, push protection or dependency graph.
 
 ## Owner-side repository settings to verify
 
@@ -88,7 +102,7 @@ Before accepting the review candidate, a repository administrator should verify 
 4. Confirm CODEOWNERS or an equivalent review ownership policy for security-sensitive paths.
 5. Review the CodeQL alerts and any Dependabot alerts; record remediation or approved exceptions.
 
-No repository rulesets were returned by the repository Rulesets API when this evidence was collected. Classic branch-protection settings were not visible through the available review connection and must be verified directly by the repository owner. Do not assume that branch protections exist.
+No repository rulesets were returned by the repository Rulesets API when this evidence was collected. Classic branch-protection settings were not visible through the available review connection and must be verified directly by the repository owner. Do not assume branch protections exist.
 
 ## External validation required before production use
 
@@ -96,12 +110,12 @@ These items cannot be truthfully closed by repository-only CI:
 
 1. **Issuer/processor integration:** obtain real sandbox access, credentials, client certificates, CA chain and signing keys; validate provider identity, field semantics, schema parity, key rotation/revocation, freshness and replay behavior using provider-issued synthetic test records.
 2. **Identity provider:** configure a real OIDC tenant and validate redirect URI restrictions, MFA/conditional access, signing-key rollover, session/logout policy, account lifecycle and deprovisioning.
-3. **Downstream business handling:** install a domain-specific handler and receiver; verify HMAC, stable event-ID idempotency and durable deduplication before every external side effect. Exercise retries and duplicates in the receiver's actual environment.
+3. **Downstream business handling:** install a domain-specific handler and receiver; verify HMAC, stable event-ID idempotency and durable deduplication before every external side effect. Exercise retries and duplicate delivery in the receiver's actual environment.
 4. **Secrets and key custody:** validate production secret-manager integration, rotation, revocation, access review, recovery and separation of duties for database, Redis, OIDC, issuer and model-signing keys.
-5. **Production database recovery:** provision encrypted off-host/immutable base backups and continuous WAL archives, monitor gaps, protect archive credentials, and run scheduled restore drills on real storage. Set and demonstrate approved RPO/RTO.
+5. **Production database recovery:** provision encrypted off-host/immutable base backups and continuous WAL archives, monitor gaps, protect archive credentials, and run scheduled restore drills on the real storage topology. Set and demonstrate approved RPO/RTO.
 6. **Production broker resilience:** place Sentinel quorum across independent failure domains, validate network policy and split-brain behavior on the deployed topology, define persistence/retention and DLQ operations, and measure detection/promotion/client-recovery times.
 7. **Operations:** deploy the monitoring schedule and notification receiver, route alerts to an owned on-call process, test escalation and incident acknowledgement, and set queue/backlog/latency capacity limits.
-8. **Data and model risk:** the candidate now supports an opt-in purged chronological entity-disjoint train/calibration/validation/test split (`fraudlens train --entity-column <id> --entity-disjoint`); the manifest records cutoffs and purge counts, and tests assert no entity overlap. Review the effective retained sample sizes. This is one-dataset holdout leakage control, not time-block bootstrap, multi-period independent validation or issuer-data evidence. Validate representative issuer data, longer-period temporal holdouts, calibration under prevalence shift, label quality/delay, fairness/privacy obligations and human-review effectiveness.
+8. **Data and model risk:** validate representative issuer data, longer-period temporal holdouts, time-block uncertainty estimates, calibration under prevalence shift, label quality/delay, fairness/privacy obligations and human-review effectiveness. Review the retained entity-disjoint holdout methodology and purge ratios for each candidate dataset.
 9. **Independent assurance:** complete source review, penetration testing, threat-model challenge, dependency/container review, privacy and applicable regulatory assessment. Record findings, severity, owners, remediation, retest evidence and accepted residual risks.
 
 ## Reviewer questions
