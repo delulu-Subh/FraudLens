@@ -181,7 +181,7 @@ def test_walk_forward_reports_separate_time_block_and_entity_uncertainty(monkeyp
         time_block_size=5,
     )
 
-    assert report["schema_version"] == 5
+    assert report["schema_version"] == 6
     assert report["configuration"]["entity_column"] == "account_id"
     assert report["configuration"]["bootstrap_replicates"] == 40
     assert report["configuration"]["time_block_size"] == 5
@@ -209,6 +209,110 @@ def test_walk_forward_reports_separate_time_block_and_entity_uncertainty(monkeyp
         assert joint_intervals["train_test_entity_disjointness_checked"] is False
         assert joint_intervals["valid_replicates"] >= 32
         assert "average_precision" in joint_intervals["intervals"]
+
+
+def make_entity_local_temporal_frame():
+    frame = make_large_temporal_frame()
+    frame["account_id"] = [f"acct-{value:03d}" for value in frame["Time"]]
+    crossing_pairs = [
+        (299, 300, "cross-train-calibration"),
+        (349, 350, "cross-calibration-validation"),
+        (399, 400, "cross-validation-test"),
+    ]
+    for left_group, right_group, entity_id in crossing_pairs:
+        frame.loc[frame["Time"].isin([left_group, right_group]), "account_id"] = entity_id
+    return frame
+
+
+def test_rolling_origin_entity_disjoint_mode_purges_cross_partition_entities():
+    frame = make_entity_local_temporal_frame()
+    folds = rolling_origin_splits(
+        frame,
+        ["signal", "amount"],
+        "Class",
+        n_splits=2,
+        min_train_fraction=0.50,
+        entity_column="account_id",
+        entity_disjoint=True,
+    )
+
+    assert len(folds) == 2
+    for fold_index, fold in enumerate(folds):
+        metadata = fold.split_metadata
+        assert metadata["mode"] == "purged_walk_forward_entity_disjoint"
+        assert metadata["entity_disjoint"] is True
+        assert metadata["fold"] == fold_index + 1
+        assert all(value == 0 for value in metadata["partition_entity_overlaps"].values())
+        assert "cross-train-calibration" not in str(metadata)
+        assert "cross-calibration-validation" not in str(metadata)
+        assert "cross-validation-test" not in str(metadata)
+        assert fold.entity_test is not None
+        assert len(fold.entity_test) == len(fold.y_test)
+        assert fold.y_train.nunique() == 2
+        assert fold.y_calibration.nunique() == 2
+        assert fold.y_valid.nunique() == 2
+        assert fold.y_test.nunique() == 2
+        assert "account_id" not in fold.X_train.columns
+
+    assert folds[0].split_metadata["purged_entities"] == 3
+    assert folds[0].split_metadata["purged_rows"] == 120
+    assert folds[1].split_metadata["purged_entities"] == 0
+
+
+def test_rolling_origin_entity_disjoint_mode_requires_entity_column():
+    frame = make_large_temporal_frame()
+    with pytest.raises(ValueError, match="requires entity_column"):
+        rolling_origin_splits(
+            frame,
+            ["signal", "amount"],
+            "Class",
+            n_splits=2,
+            entity_disjoint=True,
+        )
+
+
+def test_walk_forward_entity_disjoint_mode_persists_fold_purge_diagnostics(monkeypatch):
+    monkeypatch.setattr(
+        backtest_module,
+        "build_supervised_models",
+        lambda y, random_state=42: {"logistic_regression": TinyProbabilityModel()},
+    )
+    report = backtest_module.run_walk_forward_backtest(
+        make_entity_local_temporal_frame(),
+        target_column="Class",
+        model_names=["logistic_regression"],
+        n_splits=2,
+        min_train_fraction=0.50,
+        random_state=83,
+        entity_column="account_id",
+        entity_disjoint=True,
+        bootstrap_replicates=0,
+    )
+
+    assert report["schema_version"] == 6
+    assert report["configuration"]["entity_disjoint"] is True
+    assert "account_id" not in report["dataset_profile"]["feature_columns"]
+    assert "cross-train-calibration" not in str(report)
+    for fold in report["fold_results"]:
+        metadata = fold["split_metadata"]
+        assert metadata["entity_disjoint"] is True
+        assert all(value == 0 for value in metadata["partition_entity_overlaps"].values())
+        assert fold["test_uncertainty"]["joint_time_entity_bootstrap"][
+            "train_test_entity_disjointness_checked"
+        ] is True
+        assert fold["test_uncertainty"]["joint_time_entity_bootstrap"]["status"] == "disabled"
+
+
+def test_walk_forward_entity_disjoint_mode_requires_entity_column():
+    with pytest.raises(ValueError, match="entity_disjoint requires entity_column"):
+        backtest_module.run_walk_forward_backtest(
+            make_large_temporal_frame(),
+            target_column="Class",
+            model_names=["logistic_regression"],
+            n_splits=2,
+            entity_disjoint=True,
+            bootstrap_replicates=0,
+        )
 
 
 def test_walk_forward_uncertainty_can_be_disabled(monkeypatch):
