@@ -173,9 +173,10 @@ Run controlled synthetic perturbation diagnostics on a separate labelled holdout
 
 ```powershell
 fraudlens robustness --data data/evaluation/holdout.csv --bundle artifacts/model_bundle.joblib --target-column Class --random-seed 42
+fraudlens robustness --data data/evaluation/holdout.csv --bundle artifacts/model_bundle.joblib --evasion-budget-iqr 0.05 --max-evasion-rows 1000 --max-evasion-features 10 --evasion-passes 2
 ```
 
-The audit tests small IQR-scaled feature noise, training-reference tail clipping, independent feature permutation and per-feature median ablation. Labels are held fixed for sensitivity analysis; transformations are not claimed to preserve the real transaction meaning. Supply a genuinely separate holdout and independently verify its row lineage. The report does not prove adversarial robustness or authorize automated declines. See [the robustness evaluation protocol](docs/ADVERSARIAL_ROBUSTNESS.md).
+The audit tests small IQR-scaled feature noise, training-reference tail clipping, independent feature permutation and per-feature median ablation. It also performs a bounded score-query coordinate search on baseline-alerted holdout rows to estimate whether small feature-space changes can suppress alerts; the output separates fraud alert evasion from legitimate alert suppression. Labels are held fixed for sensitivity analysis; transformations are not claimed to preserve the real transaction meaning. Supply a genuinely separate holdout and independently verify its row lineage. The report does not prove adversarial robustness or authorize automated declines. See [the robustness evaluation protocol](docs/ADVERSARIAL_ROBUSTNESS.md).
 
 ## 7. Signed model governance
 
