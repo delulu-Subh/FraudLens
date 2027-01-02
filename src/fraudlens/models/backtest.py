@@ -17,6 +17,7 @@ from fraudlens.metrics import (
     choose_cost_threshold,
     evaluate_calibration,
     evaluate_scores,
+    joint_time_entity_bootstrap_metric_intervals,
     time_block_bootstrap_metric_intervals,
 )
 from fraudlens.models.calibration import apply_score_calibrator, fit_score_calibrator
@@ -544,13 +545,47 @@ def run_walk_forward_backtest(
                             "minimum_entity_count": 10,
                             "intervals": {},
                         }
+            if bootstrap_replicates == 0:
+                joint_uncertainty = {
+                    "status": "disabled",
+                    "method": "crossed_moving_time_block_entity_cluster_product_weight_bootstrap",
+                    "intervals": {},
+                }
+            elif entity_column is None:
+                joint_uncertainty = {
+                    "status": "not_requested",
+                    "method": "crossed_moving_time_block_entity_cluster_product_weight_bootstrap",
+                    "intervals": {},
+                }
+            elif split.time_test is None:
+                joint_uncertainty = {
+                    "status": "unavailable_no_test_timestamps",
+                    "method": "crossed_moving_time_block_entity_cluster_product_weight_bootstrap",
+                    "intervals": {},
+                }
+            elif split.entity_test is None:
+                joint_uncertainty = {
+                    "status": "unavailable_no_test_entity_ids",
+                    "method": "crossed_moving_time_block_entity_cluster_product_weight_bootstrap",
+                    "intervals": {},
+                }
+            else:
+                joint_uncertainty = joint_time_entity_bootstrap_metric_intervals(
+                    split.y_test,
+                    test_scores,
+                    threshold,
+                    split.time_test,
+                    split.entity_test,
+                    false_positive_cost,
+                    false_negative_cost,
+                    n_bootstrap=bootstrap_replicates,
+                    random_state=random_state + 13000 + fold_index * 1000 + model_index,
+                    block_size=time_block_size,
+                )
             test_uncertainty = {
                 "time_block_bootstrap": time_block_uncertainty,
                 "entity_cluster_bootstrap": entity_uncertainty,
-                "joint_time_entity_bootstrap": {
-                    "status": "not_estimated",
-                    "reason": "Separate marginal resampling diagnostics are reported; no joint two-way time/entity resampling estimator is implemented.",
-                },
+                "joint_time_entity_bootstrap": joint_uncertainty,
             }
             calibration_metrics = evaluate_calibration(split.y_test, test_scores)
             available_model_names.add(model_name)
@@ -608,7 +643,7 @@ def run_walk_forward_backtest(
     validation_leaderboard = _validation_leaderboard(summaries)
     cost_sensitivity = _cost_sensitivity_report(cost_sensitivity_rows)
     return {
-        "schema_version": 4,
+        "schema_version": 5,
         "created_at": datetime.now(UTC).isoformat(),
         "dataset_sha256": canonical_hash,
         "dataset_profile": profile.__dict__,
