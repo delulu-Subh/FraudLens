@@ -54,7 +54,11 @@ def _client_connection_kwargs(Redis, url: str) -> dict[str, Any]:
         raise RuntimeError("Redis connection URL must be an absolute redis:// or rediss:// URL.")
     client = Redis.from_url(url, decode_responses=True)
     try:
-        kwargs = dict(client.connection_pool.connection_kwargs)
+        pool = client.connection_pool
+        kwargs = dict(pool.connection_kwargs)
+        # redis-py stores the connection class separately from connection_kwargs.
+        # Preserve it so rediss:// URLs remain SSL connections in Sentinel mode.
+        kwargs["connection_class"] = pool.connection_class
     finally:
         client.close()
     kwargs["decode_responses"] = True
