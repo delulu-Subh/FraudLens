@@ -4,7 +4,6 @@ import ipaddress
 import os
 import subprocess
 import time
-import urllib.parse
 import uuid
 
 import pytest
@@ -75,11 +74,21 @@ def test_live_primary_network_partition_fences_stale_writes_and_recovers_sentine
     expected_peers = {str(ipaddress.ip_address(replica_host))}
     parsed_sentinel_urls = []
     for value in sentinel_urls.split(","):
-        parsed = urllib.parse.urlsplit(value.strip())
-        if parsed.scheme != "redis" or not parsed.hostname or not parsed.port:
+        raw_url = value.strip()
+        if not raw_url.startswith("redis://"):
             pytest.fail("Partition test Sentinel endpoints must be absolute redis://host:port URLs.")
-        parsed_sentinel_urls.append((parsed.hostname, parsed.port))
-        if parsed.hostname != "127.0.0.1":
+        authority, separator, database = raw_url.removeprefix("redis://").partition("/")
+        hostname, colon, raw_port = authority.rpartition(":")
+        if not separator or database != "0" or not colon or not hostname:
+            pytest.fail("Partition test Sentinel endpoints must use a host, port and database 0.")
+        try:
+            port = int(raw_port)
+        except ValueError:
+            pytest.fail("Partition test Sentinel endpoint port must be numeric.")
+        if not 1 <= port <= 65535:
+            pytest.fail("Partition test Sentinel endpoint port is out of range.")
+        parsed_sentinel_urls.append((hostname, port))
+        if hostname != "127.0.0.1":
             pytest.fail("Partition test Sentinel endpoints must use the host-published loopback ports.")
     if len(parsed_sentinel_urls) != 3 or len(set(parsed_sentinel_urls)) != 3:
         pytest.fail("Partition test requires three unique published Sentinel endpoints.")
