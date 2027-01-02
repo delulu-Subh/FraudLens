@@ -130,7 +130,11 @@ def create_broker_client(settings: Settings):
     )
     node_kwargs.pop("host", None)
     node_kwargs.pop("port", None)
-    node_kwargs["connection_class"] = node_connection_class
+    if node_connection_class.__name__ == "SSLConnection":
+        # SentinelConnectionPool maps ssl=True to SentinelManagedSSLConnection.
+        node_kwargs["ssl"] = True
+    elif node_connection_class.__name__ != "Connection":
+        raise RuntimeError("Unsupported Redis data-node connection class.")
     node_kwargs.setdefault("socket_connect_timeout", 5)
     node_kwargs.setdefault("socket_timeout", 5)
 

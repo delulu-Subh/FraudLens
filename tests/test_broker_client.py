@@ -45,12 +45,14 @@ def test_sentinel_client_uses_separate_tls_acl_credentials():
     assert manager.min_other_sentinels == 1
     assert manager.sentinel_kwargs["username"] == "sentinel-app"
     assert manager.sentinel_kwargs["password"] == "sentinel-secret"
-    assert manager.sentinel_kwargs["connection_class"] is SSLConnection
+    assert manager.sentinel_kwargs["ssl"] is True
+    assert all(node.connection_pool.connection_class is SSLConnection for node in manager.sentinels)
     assert manager.sentinel_kwargs["ssl_cert_reqs"] == "required"
     assert manager.sentinel_kwargs["ssl_ca_certs"] == "/run/secrets/redis-ca.pem"
     assert manager.connection_kwargs["username"] == "fraudlens"
     assert manager.connection_kwargs["password"] == "node-secret"
-    assert manager.connection_kwargs["connection_class"] is SSLConnection
+    assert manager.connection_kwargs["ssl"] is True
+    assert client.managed_client.connection_pool.connection_class.__name__ == "SentinelManagedSSLConnection"
     assert manager.connection_kwargs["ssl_cert_reqs"] == "required"
     assert manager.connection_kwargs["ssl_ca_certs"] == "/run/secrets/redis-ca.pem"
     assert manager.connection_kwargs["db"] == 2
