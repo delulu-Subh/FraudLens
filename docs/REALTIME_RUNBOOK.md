@@ -408,7 +408,7 @@ Use separate least-privilege ACL users: one allowed only the Sentinel commands r
 
 The application uses redis-py's \`Sentinel.master_for\` client, not a static primary connection. It discovers the current master when the connection pool establishes new connections and disconnects cached old-master connections when the advertised address changes. An in-flight command can still fail during transition; the outbox, idempotent consumers and operator verification remain necessary because publishing is at-least-once.
 
-CI's real-primary test constructs the managed client through the same broker factory used by the CLI workers. The CI topology itself is disposable and unauthenticated; production configuration requires independent Sentinel/data ACL identities and TLS verification.
+CI #947's real-primary test constructs the managed client through the same broker factory used by publisher, consumer and DLQ replay CLI workers. The CI topology itself is disposable and unauthenticated; production configuration requires independent Sentinel/data ACL identities and TLS verification, followed by a live authenticated TLS integration test against the actual deployment endpoints.
 
 ### Migration and runtime role separation
 
