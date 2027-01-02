@@ -203,8 +203,8 @@ def upgrade() -> None:
                     OR NEW.subject_type IS DISTINCT FROM OLD.subject_type
                     OR NEW.subject_ref IS DISTINCT FROM OLD.subject_ref
                     OR NEW.description IS DISTINCT FROM OLD.description
-                    OR NEW.transaction_refs IS DISTINCT FROM OLD.transaction_refs
-                    OR NEW.evidence IS DISTINCT FROM OLD.evidence
+                    OR NEW.transaction_refs::text IS DISTINCT FROM OLD.transaction_refs::text
+                    OR NEW.evidence::text IS DISTINCT FROM OLD.evidence::text
                     OR NEW.priority_score IS DISTINCT FROM OLD.priority_score
                     OR NEW.priority_band IS DISTINCT FROM OLD.priority_band
                     OR NEW.created_at IS DISTINCT FROM OLD.created_at
