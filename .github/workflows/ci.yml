@@ -498,6 +498,119 @@ jobs:
           docker rm -f fraudlens-tls-sentinel-1 fraudlens-tls-sentinel-2 fraudlens-tls-sentinel-3 fraudlens-tls-replica fraudlens-tls-primary || true
           docker network rm fraudlens-sentinel-tls-itg || true
 
+  redis-sentinel-network-partition:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install integration test dependencies
+        run: |
+          python -m pip install --upgrade pip "setuptools>=84.1.0"
+          pip install -e ".[dev,web]"
+      - name: Start a live Redis primary with replica write fencing
+        run: |
+          set -eu
+          docker network create fraudlens-sentinel-partition
+          docker run -d --name fraudlens-redis-partition-primary \
+            --cap-add NET_ADMIN --network fraudlens-sentinel-partition \
+            --network-alias redis-primary -p 127.0.0.1:6379:6379 \
+            redis:7.4-alpine sh -c \
+            'apk add --no-cache iptables >/dev/null && exec redis-server --protected-mode no --min-replicas-to-write 1 --min-replicas-max-lag 5'
+          PRIMARY_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' fraudlens-redis-partition-primary)"
+          test -n "$PRIMARY_IP"
+          docker run -d --name fraudlens-redis-partition-replica \
+            --network fraudlens-sentinel-partition --network-alias redis-replica \
+            redis:7.4-alpine redis-server --protected-mode no \
+            --replicaof "$PRIMARY_IP" 6379 --replica-priority 100
+          REPLICA_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' fraudlens-redis-partition-replica)"
+          test -n "$REPLICA_IP"
+          echo "FRAUDLENS_TEST_REDIS_PRIMARY_HOST=$PRIMARY_IP" >> "$GITHUB_ENV"
+          echo "FRAUDLENS_TEST_REDIS_REPLICA_HOST=$REPLICA_IP" >> "$GITHUB_ENV"
+          echo "FRAUDLENS_TEST_REDIS_PRIMARY_URL=redis://127.0.0.1:6379/0" >> "$GITHUB_ENV"
+          echo "FRAUDLENS_TEST_REDIS_PRIMARY_CONTAINER=fraudlens-redis-partition-primary" >> "$GITHUB_ENV"
+          SENTINEL_IPS=""
+          for index in 1 2 3; do
+            host_port=$((26380 + index))
+            SENTINEL_DIR="$RUNNER_TEMP/fraudlens-partition-sentinel-$index"
+            mkdir -p "$SENTINEL_DIR"
+            cat > "$SENTINEL_DIR/sentinel.conf" <<SENTINEL
+          port 26379
+          bind 0.0.0.0
+          protected-mode no
+          sentinel monitor fraudlens-master $PRIMARY_IP 6379 2
+          sentinel down-after-milliseconds fraudlens-master 10000
+          sentinel failover-timeout fraudlens-master 90000
+          sentinel parallel-syncs fraudlens-master 1
+          SENTINEL
+            chmod 777 "$SENTINEL_DIR"
+            chmod 666 "$SENTINEL_DIR/sentinel.conf"
+            docker run -d --name "fraudlens-redis-partition-sentinel-$index" \
+              --network fraudlens-sentinel-partition --network-alias "partition-sentinel-$index" \
+              --publish "127.0.0.1:$host_port:26379" \
+              -v "$SENTINEL_DIR:/data/sentinel" \
+              redis:7.4-alpine redis-server /data/sentinel/sentinel.conf --sentinel
+            SENTINEL_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "fraudlens-redis-partition-sentinel-$index")"
+            test -n "$SENTINEL_IP"
+            if [ -n "$SENTINEL_IPS" ]; then SENTINEL_IPS="$SENTINEL_IPS,$SENTINEL_IP"; else SENTINEL_IPS="$SENTINEL_IP"; fi
+          done
+          echo "FRAUDLENS_TEST_REDIS_PARTITION_PEERS=$REPLICA_IP,$SENTINEL_IPS" >> "$GITHUB_ENV"
+          echo "FRAUDLENS_TEST_REDIS_SENTINEL_URLS=redis://127.0.0.1:26381/0,redis://127.0.0.1:26382/0,redis://127.0.0.1:26383/0" >> "$GITHUB_ENV"
+          ready=0
+          for attempt in $(seq 1 60); do
+            primary_ready="$(docker exec fraudlens-redis-partition-primary redis-cli ping 2>/dev/null || true)"
+            replica_link="$(docker exec fraudlens-redis-partition-replica redis-cli --raw info replication 2>/dev/null | awk -F: '$1 == "master_link_status" { gsub("\\r", "", $2); print $2 }' || true)"
+            all_sentinels_ready=1
+            for index in 1 2 3; do
+              sentinel_name="fraudlens-redis-partition-sentinel-$index"
+              master_ip="$(docker exec "$sentinel_name" redis-cli --raw -p 26379 sentinel get-master-addr-by-name fraudlens-master 2>/dev/null | head -n 1 || true)"
+              peer_count="$(docker exec "$sentinel_name" redis-cli --raw -p 26379 sentinel master fraudlens-master 2>/dev/null | awk 'previous == "num-other-sentinels" { print; exit } { previous = $0 }' || true)"
+              if [ "$master_ip" != "$PRIMARY_IP" ] || [ "$peer_count" != "2" ]; then all_sentinels_ready=0; fi
+            done
+            if [ "$primary_ready" = "PONG" ] && [ "$replica_link" = "up" ] && [ "$all_sentinels_ready" -eq 1 ]; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          docker exec fraudlens-redis-partition-primary iptables --version
+          if [ "$ready" -ne 1 ]; then
+            docker exec fraudlens-redis-partition-primary redis-cli info replication || true
+            docker exec fraudlens-redis-partition-replica redis-cli info replication || true
+            for index in 1 2 3; do docker exec "fraudlens-redis-partition-sentinel-$index" redis-cli -p 26379 sentinel master fraudlens-master || true; done
+            exit 1
+          fi
+      - name: Exercise live-primary partition, stale-writer fencing and Sentinel recovery
+        env:
+          FRAUDLENS_TEST_REDIS_SENTINEL_URLS: ${{ env.FRAUDLENS_TEST_REDIS_SENTINEL_URLS }}
+          FRAUDLENS_TEST_REDIS_PRIMARY_URL: ${{ env.FRAUDLENS_TEST_REDIS_PRIMARY_URL }}
+          FRAUDLENS_TEST_REDIS_PRIMARY_HOST: ${{ env.FRAUDLENS_TEST_REDIS_PRIMARY_HOST }}
+          FRAUDLENS_TEST_REDIS_REPLICA_HOST: ${{ env.FRAUDLENS_TEST_REDIS_REPLICA_HOST }}
+          FRAUDLENS_TEST_REDIS_PARTITION_PEERS: ${{ env.FRAUDLENS_TEST_REDIS_PARTITION_PEERS }}
+          FRAUDLENS_TEST_REDIS_PRIMARY_CONTAINER: ${{ env.FRAUDLENS_TEST_REDIS_PRIMARY_CONTAINER }}
+        run: pytest -q tests/integration/test_redis_network_partition.py
+      - name: Lint network-partition and broker-client tests
+        run: ruff check tests/integration/test_redis_network_partition.py tests/test_broker_client.py
+      - name: Capture network-partition diagnostics
+        if: failure()
+        run: |
+          docker exec fraudlens-redis-partition-primary redis-cli info replication || true
+          docker exec fraudlens-redis-partition-primary iptables -S || true
+          docker exec fraudlens-redis-partition-replica redis-cli info replication || true
+          for index in 1 2 3; do
+            docker exec "fraudlens-redis-partition-sentinel-$index" redis-cli -p 26379 sentinel master fraudlens-master || true
+            docker logs "fraudlens-redis-partition-sentinel-$index" || true
+          done
+      - name: Stop isolated network-partition topology
+        if: always()
+        run: |
+          docker rm -f fraudlens-redis-partition-sentinel-1 fraudlens-redis-partition-sentinel-2 fraudlens-redis-partition-sentinel-3 fraudlens-redis-partition-replica fraudlens-redis-partition-primary || true
+          docker network rm fraudlens-sentinel-partition || true
+
   redis-aof-persistence-recovery:
     runs-on: ubuntu-24.04
     steps:
