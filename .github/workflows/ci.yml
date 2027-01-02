@@ -179,6 +179,7 @@ jobs:
           sentinel failover-timeout fraudlens-master 20000
           sentinel parallel-syncs fraudlens-master 1
           SENTINEL
+          chmod 666 "$RUNNER_TEMP/fraudlens-sentinel.conf"
           docker run -d --name fraudlens-redis-sentinel \
             --network fraudlens-sentinel-itg --network-alias redis-sentinel \
             -v "$RUNNER_TEMP/fraudlens-sentinel.conf:/etc/redis/sentinel.conf" \

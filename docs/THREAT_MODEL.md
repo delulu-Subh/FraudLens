@@ -85,15 +85,15 @@ The bundled `fraudlens.webhook_handler:create_webhook_event_handler` adapter sig
 
 The production Dockerfile is built in CI, a CycloneDX SBOM is generated with Syft, and the image is scanned with Trivy at HIGH and CRITICAL severities. The scanner does not suppress findings without fixed versions, and the raw SBOM and Trivy JSON are retained as workflow artifacts.
 
-The current scan of the Debian 13.8-based image reported 17 distinct HIGH CVEs (54 package-level records), zero CRITICAL CVEs, and no fixed version for those 17 findings in the scanned package set. The build and SBOM generation succeeded; the strict Trivy step failed intentionally. See [docs/CONTAINER_SECURITY.md](CONTAINER_SECURITY.md) for the exact inventory, artifact reference and release disposition.
+The latest completed container-security checkpoint, CI run #925 on commit `8baded955611eab40faf002f576112fdbef9599d`, passed the production image build, non-root runtime smoke test, CycloneDX SBOM generation and strict Trivy HIGH/CRITICAL gate. The current Wolfi image scan produced no HIGH or CRITICAL gate-blocking findings. The retained `fraudlens-container-security` artifact contains the SBOM and raw Trivy JSON; see [docs/CONTAINER_SECURITY.md](CONTAINER_SECURITY.md) for its artifact ID and digest.
 
-The Trivy severity must be assessed against vendor package status and the deployed attack surface. This finding set has not been accepted as safe and blocks production image approval. Do not add blanket ignore rules or treat `--ignore-unfixed` as a clean result.
+This supersedes the historical Debian 13.8 scan described below. A clean scan is point-in-time evidence, not proof of absence of unknown vulnerabilities or a production security certification. Keep the strict gate enabled, scan every release candidate, review new findings, and pin the exact base-image digest for production.
 
 ## Verification evidence
 
 The CI workflow for this branch runs the pytest suite under Python 3.11, 3.12 and 3.13, Ruff, Bandit and pip-audit. A PostgreSQL 16 service job applies migrations as a separate migration identity, tests RLS and privilege boundaries under a restricted runtime identity, performs a custom-format backup/restore and repeats tenant-isolation checks against the restored database.
 
-Latest verified workflow: https://github.com/delulu-Subh/FraudLens/actions/runs/53181608287
+Latest fully green CI checkpoint before the Sentinel failover test was introduced: https://github.com/delulu-Subh/FraudLens/actions/runs/53259505994. The Sentinel job is tracked separately and must pass before this branch's next full-green checkpoint.
 
 CI evidence is not equivalent to a production penetration test, issuer security review, performance certification, failover exercise or compliance assessment.
 
@@ -107,6 +107,6 @@ CI evidence is not equivalent to a production penetration test, issuer security 
 - [x] Expose security-admin alert codes for outbox backpressure/dead rows, broker unavailability, publisher/consumer DLQ growth and sampled consumer messages idle for at least five minutes.
 - [ ] Route those alerts, plus auth failures, cross-tenant denials and issuer-provider failures, to an external monitoring/on-call system.
 - [ ] Define Redis persistence/retention, outbox and receipt cleanup, DLQ retention/replay, database backup retention, PITR and restore RPO/RTO.
-- [ ] Resolve or formally accept the currently reported HIGH container CVEs; validate the final base-image digest with a clean/approved Trivy report.
+- [ ] Pin the validated Wolfi base-image digests for a release candidate and retain a fresh Trivy report for that exact image; the current branch checkpoint passed the HIGH/CRITICAL gate.
 - [ ] Run staging concurrency, tail-latency, chaos/failure-recovery and independent penetration tests.
 - [ ] Obtain model-risk, privacy, data-retention and regulatory reviews before any regulated production deployment.

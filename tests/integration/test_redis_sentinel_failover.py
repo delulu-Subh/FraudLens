@@ -7,13 +7,6 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from fraudlens.broker_resilience import (
-    BrokerCircuitBreaker,
-    BrokerCircuitOpen,
-    BrokerCommandError,
-    CircuitBreakingRedis,
-)
-
 
 MASTER_NAME = "fraudlens-master"
 REDIS_PORT = 6379
@@ -41,7 +34,6 @@ def sentinel_manager():
     if not sentinel_url:
         pytest.skip("FRAUDLENS_TEST_REDIS_SENTINEL_URL is required for Sentinel integration tests")
 
-    import redis
     from redis.sentinel import Sentinel
 
     parsed = urlsplit(sentinel_url)
@@ -69,6 +61,13 @@ def test_real_redis_sentinel_promotes_replica_and_application_breaker_recovers(
     sentinel_manager,
 ):
     import redis
+
+    from fraudlens.broker_resilience import (
+        BrokerCircuitBreaker,
+        BrokerCircuitOpen,
+        BrokerCommandError,
+        CircuitBreakingRedis,
+    )
 
     primary_host = os.getenv("FRAUDLENS_TEST_REDIS_PRIMARY_HOST", "redis-primary")
     replica_host = os.getenv("FRAUDLENS_TEST_REDIS_REPLICA_HOST", "redis-replica")
@@ -190,6 +189,7 @@ def test_real_redis_sentinel_promotes_replica_and_application_breaker_recovers(
             "before-failover",
             "after-promotion",
         ]
+        promoted_master.close()
     finally:
         for client in (managed_master, primary, replica):
             try:

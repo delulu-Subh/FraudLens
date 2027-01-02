@@ -18,26 +18,22 @@ The Python dependency audit (`pip-audit --skip-editable`) is a different control
 
 ## Latest verified scan
 
-Workflow run #910, feature-branch commit `507fb4e8a7239e37f677233ee46448c19d33b676`:
+The most recent fully green container-security job at this checkpoint was workflow run #925, on feature-branch commit `8baded955611eab40faf002f576112fdbef9599d`:
 
-https://github.com/delulu-Subh/FraudLens/actions/runs/53253198226
+https://github.com/delulu-Subh/FraudLens/actions/runs/53259505994
 
 - Production image build: passed.
 - Minimal runtime import smoke test: passed.
 - Non-root runtime identity: passed.
 - CycloneDX SBOM generation: passed.
-- Trivy HIGH/CRITICAL gate: passed.
-- Trivy OS target: Wolfi.
-- Trivy Python package target: Python.
-- HIGH findings: 0.
-- CRITICAL findings: 0.
-- SBOM component count: 2,053.
-- SBOM generation timestamp: 2027-01-02T05:22:45Z.
-- Trivy image ID: `sha256:bed6d8930dc6e902bea51f90aaf163f1daaf17df59f2aac11d08d1409de04634`.
+- Trivy HIGH/CRITICAL gate: passed with zero HIGH or CRITICAL gate-blocking findings.
+- The scan used the configured strict gate; no CVE suppression or `--ignore-unfixed` exception is configured.
 
-The retained workflow artifact is `fraudlens-container-security` (artifact ID `18447722872`). It contains `fraudlens-sbom.cdx.json` and `fraudlens-trivy.json`. Artifact digest:
+The retained workflow artifact is `fraudlens-container-security` (artifact ID `18450810536`, size 201,385 bytes, expiry 2027-01-16T06:26:33Z). It contains `fraudlens-sbom.cdx.json` and `fraudlens-trivy.json`. Artifact digest:
 
-`sha256:f805af1a59f6bdf2ea3570a56cc336311352c33c7abcf567034b9bc4327c013b`
+`sha256:ed3930b0ecc096d47c5a42a152883a473edb72b13852e98284d8e9689689e6a3`
+
+This run supersedes the prior #910 checkpoint below; the #910 image metadata is kept as historical context. Every new release candidate must be built and scanned again, and its exact image digest and reports retained.
 
 The image uses a multi-stage Chainguard Python build: `cgr.dev/chainguard/python:latest-dev` for the builder and `cgr.dev/chainguard/python:latest` for the runtime. The runtime image is configured to run as `nonroot`.
 
