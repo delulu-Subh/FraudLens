@@ -643,11 +643,15 @@ def test_issuer_provider_uses_isolated_pooled_http_sessions_per_thread(tmp_path,
 
 
 def test_issuer_provider_instances_keep_independent_breaker_state(tmp_path):
+    worker_one_dir = tmp_path / "worker-one"
+    worker_two_dir = tmp_path / "worker-two"
+    worker_one_dir.mkdir()
+    worker_two_dir.mkdir()
     provider_one, _envelope_one, _signed_one, _calls_one = _signed_provider(
-        tmp_path / "worker-one"
+        worker_one_dir
     )
     provider_two, _envelope_two, _signed_two, _calls_two = _signed_provider(
-        tmp_path / "worker-two"
+        worker_two_dir
     )
     provider_one.circuit_breaker = _IssuerCircuitBreaker(
         failure_threshold=1,
