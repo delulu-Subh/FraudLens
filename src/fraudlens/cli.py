@@ -541,7 +541,7 @@ def main() -> None:
         consumer_name = args.consumer_name or f"consumer-{uuid4().hex[:12]}"
         broker = Redis.from_url(settings.broker_url, decode_responses=True)
         try:
-            broker.ping()
+            # The supervised worker owns broker retries and circuit-breaker recovery.
             run_consumer(
                 init_database(settings.database_url),
                 broker,
@@ -575,7 +575,7 @@ def main() -> None:
 
         broker = Redis.from_url(settings.broker_url, decode_responses=True)
         try:
-            broker.ping()
+            # The supervised worker owns broker retries and circuit-breaker recovery.
             run_worker(
                 init_database(settings.database_url),
                 broker,
