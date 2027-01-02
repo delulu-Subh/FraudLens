@@ -32,6 +32,20 @@ The report's validation_leaderboard summarizes these fold-local ranks. Its overa
 
 This is a model-stability view, not a single champion decision. Mean rank describes relative ordering across the selected folds; it does not establish that the top-ranked model will generalize to a different institution, time period, product or fraud typology.
 
+## Cost-ratio sensitivity
+
+By default the backtest evaluates false-negative / false-positive cost ratios of 10:1, 50:1, 100:1 and 500:1. Set a custom unique positive grid with:
+
+    fraudlens backtest --data data/raw/creditcard.csv --target-column Class --cost-sensitivity-ratios 5,25,100,500
+
+For each ratio, the evaluator normalizes false-positive cost to 1.0 and sets false-negative cost to the ratio. This removes arbitrary currency scale while preserving the relative penalty between missed fraud and false alerts. Each ratio gets a new operating threshold selected from the same calibrated validation scores and the same optional review-capacity constraint. Models are not refitted, and test labels are not used during threshold selection.
+
+Each cost scenario contains fold-level thresholds, validation costs, validation alert volume and rankings. Its leaderboard is built from validation costs, then validation average precision and validation alert count. The report also summarizes model rank stability across all cost scenarios. Test metrics are calculated after each scenario's threshold is frozen; they are included for retrospective reporting only and are not used in any rank.
+
+The output adds walk_forward_backtest_cost_sensitivity.csv with one row per model and ratio. The JSON report includes a cost_sensitivity object with the normalized weights, fold results, per-scenario validation leaderboards and cross-scenario stability summary.
+
+The default grid contains assumptions, not empirically calibrated bank loss functions. A model that ranks well under these ratios is not necessarily optimal under a real institution's fraud-loss, customer-friction, regulatory, recovery and investigator-workload economics. Sensitivity analysis reveals dependence on assumptions; it does not validate the assumptions.
+
 ## Test metrics are reporting-only
 
 Each fold's test rows are scored only after the estimator, calibrator and threshold have been fitted or selected using earlier windows. Held-out metrics include average precision, ROC-AUC, calibrated Brier/log loss, operating-point precision/recall/F1, alert volume, confusion counts, cost and fixed-capacity capture metrics.
@@ -46,6 +60,7 @@ The CLI writes:
 
 - walk_forward_backtest.json: dataset fingerprint, library versions, configuration, fold windows, class counts, validation metrics and ranks, held-out test metrics, model summaries, validation leaderboard and limitations.
 - walk_forward_backtest_summary.csv: one row per model with descriptive test and validation metrics, plus validation rank stability fields.
+- walk_forward_backtest_cost_sensitivity.csv: one row per model and configured false-negative/false-positive cost ratio, with validation ranking and test-reporting summaries.
 
 Useful fields in validation_leaderboard include overall_validation_rank, mean_validation_rank, std_validation_rank, median_validation_rank, validation_top_rank_count, validation_top_2_count, validation_estimated_cost_mean and validation_average_precision_mean.
 
