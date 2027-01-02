@@ -174,7 +174,9 @@ jobs:
           test -n "$REPLICA_IP"
           echo "FRAUDLENS_TEST_REDIS_PRIMARY_HOST=$PRIMARY_IP" >> "$GITHUB_ENV"
           echo "FRAUDLENS_TEST_REDIS_REPLICA_HOST=$REPLICA_IP" >> "$GITHUB_ENV"
-          cat > "$RUNNER_TEMP/fraudlens-sentinel.conf" <<SENTINEL
+          SENTINEL_DIR="$RUNNER_TEMP/fraudlens-sentinel"
+          mkdir -p "$SENTINEL_DIR"
+          cat > "$SENTINEL_DIR/sentinel.conf" <<SENTINEL
           port 26379
           bind 0.0.0.0
           protected-mode no
@@ -183,11 +185,12 @@ jobs:
           sentinel failover-timeout fraudlens-master 60000
           sentinel parallel-syncs fraudlens-master 1
           SENTINEL
-          chmod 666 "$RUNNER_TEMP/fraudlens-sentinel.conf"
+          chmod 777 "$SENTINEL_DIR"
+          chmod 666 "$SENTINEL_DIR/sentinel.conf"
           docker run -d --name fraudlens-redis-sentinel \
             --network fraudlens-sentinel-itg --network-alias redis-sentinel \
-            -v "$RUNNER_TEMP/fraudlens-sentinel.conf:/data/sentinel.conf" \
-            redis:7.4-alpine redis-server /data/sentinel.conf --sentinel
+            -v "$SENTINEL_DIR:/data/sentinel" \
+            redis:7.4-alpine redis-server /data/sentinel/sentinel.conf --sentinel
           for attempt in $(seq 1 30); do
             if docker exec fraudlens-redis-sentinel \
               redis-cli -p 26379 sentinel get-master-addr-by-name fraudlens-master >/dev/null 2>&1; then

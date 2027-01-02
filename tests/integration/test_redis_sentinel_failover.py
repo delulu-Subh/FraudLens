@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import time
-import urllib.parse
 import uuid
 
 import pytest
@@ -35,6 +34,8 @@ def sentinel_manager():
         pytest.skip("FRAUDLENS_TEST_REDIS_SENTINEL_URL is required for Sentinel integration tests")
 
     from redis.sentinel import Sentinel
+
+    import urllib.parse
 
     parsed = urllib.parse.urlsplit(sentinel_url)
     if parsed.scheme != "redis" or not parsed.hostname:
@@ -112,7 +113,7 @@ def test_real_redis_sentinel_promotes_replica_and_application_breaker_recovers(
             description="Redis replica synchronization",
         )
         _wait_until(
-            lambda: sentinel_manager.sentinels[0].sentinel_replicas(MASTER_NAME),
+            lambda: sentinel_manager.discover_slaves(MASTER_NAME),
             timeout=20,
             description="Sentinel discovery of the replica candidate",
         )
