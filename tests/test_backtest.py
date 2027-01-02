@@ -221,6 +221,9 @@ def make_entity_local_temporal_frame():
     ]
     for left_group, right_group, entity_id in crossing_pairs:
         frame.loc[frame["Time"].isin([left_group, right_group]), "account_id"] = entity_id
+    # This entity recurs after fold 1's test cutoff. That future observation must
+    # not cause its earlier in-window training row to be purged from fold 1.
+    frame.loc[frame["Time"].isin([50, 599]), "account_id"] = "future-window-recurrence"
     return frame
 
 
@@ -256,7 +259,11 @@ def test_rolling_origin_entity_disjoint_mode_purges_cross_partition_entities():
 
     assert folds[0].split_metadata["purged_entities"] == 3
     assert folds[0].split_metadata["purged_rows"] == 120
-    assert folds[1].split_metadata["purged_entities"] == 0
+    fold_one_train_entities = set(
+        frame.loc[folds[0].X_train.index, "account_id"].astype(str)
+    )
+    assert "future-window-recurrence" in fold_one_train_entities
+    assert folds[1].split_metadata["purged_entities"] == 1
 
 
 def test_rolling_origin_entity_disjoint_mode_requires_entity_column():
