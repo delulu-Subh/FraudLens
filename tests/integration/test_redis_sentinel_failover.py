@@ -101,7 +101,10 @@ def test_real_redis_sentinel_promotes_replica_and_application_breaker_recovers(
         reset_timeout_seconds=1,
         clock=lambda: now[0],
     )
-    guarded = CircuitBreakingRedis(managed_master, breaker=breaker)
+    # The direct client proves the old primary is unavailable. The Sentinel-aware
+    # client shares the same breaker and proves recovery after promotion.
+    guarded_primary = CircuitBreakingRedis(primary, breaker=breaker)
+    guarded_master = CircuitBreakingRedis(managed_master, breaker=breaker)
 
     try:
         assert primary.ping() is True
@@ -124,7 +127,7 @@ def test_real_redis_sentinel_promotes_replica_and_application_breaker_recovers(
             description="Replication of the pre-failover marker",
         )
 
-        before_id = guarded.xadd(stream, {"phase": "before-failover"})
+        before_id = guarded_master.xadd(stream, {"phase": "before-failover"})
         _wait_until(
             lambda: bool(replica.xrange(stream, min=before_id, max=before_id)),
             timeout=10,
@@ -148,11 +151,11 @@ def test_real_redis_sentinel_promotes_replica_and_application_breaker_recovers(
         )
 
         with pytest.raises(BrokerCommandError, match="Redis command xadd failed"):
-            guarded.xadd(stream, {"phase": "during-primary-loss"})
+            guarded_primary.xadd(stream, {"phase": "during-primary-loss"})
         assert breaker.is_open_for("xadd") is True
 
         with pytest.raises(BrokerCircuitOpen):
-            guarded.xadd(stream, {"phase": "blocked-by-open-breaker"})
+            guarded_master.xadd(stream, {"phase": "blocked-by-open-breaker"})
 
         # Sentinel must report the replica as the new writable primary before the
         # half-open application probe is allowed to run.
@@ -177,7 +180,7 @@ def test_real_redis_sentinel_promotes_replica_and_application_breaker_recovers(
             if breaker.is_open_for("xadd"):
                 now[0] += 1.1
             try:
-                return guarded.xadd(stream, {"phase": "after-promotion"})
+                return guarded_master.xadd(stream, {"phase": "after-promotion"})
             except (BrokerCommandError, BrokerCircuitOpen):
                 now[0] += 1.1
                 return None
