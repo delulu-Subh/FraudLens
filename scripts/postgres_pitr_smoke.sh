@@ -57,6 +57,7 @@ docker run -d --name "$SOURCE_CONTAINER" --network "$NETWORK" \
     -e POSTGRES_PASSWORD="$PG_PASSWORD" \
     -e POSTGRES_DB="$PG_DATABASE" \
     --volume "$ARCHIVE_VOLUME:/wal-archive" \
+    --volume "$BASEBACKUP_VOLUME:/basebackup" \
     postgres:16 \
     -c wal_level=replica \
     -c max_wal_senders=5 \

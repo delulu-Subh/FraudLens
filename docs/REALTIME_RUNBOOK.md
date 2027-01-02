@@ -574,3 +574,11 @@ The Redis server-side replica-write fence is a deployment requirement, not a Red
 
 The CI topology uses one runner host and one Docker network. It validates the stale-primary fencing code path but does not establish independent failure-domain quorum, arbitrary bidirectional/partial packet-loss behaviour across zones, disk-loss recovery, or production RTO/RPO. Repeat this test in the deployed topology with real network policies and record measured detection, promotion, client recovery and replication-rejoin times.
 
+### PostgreSQL physical base-backup and archived-WAL PITR verification
+
+CI job `postgres-pitr-recovery` runs PostgreSQL 16 with WAL archiving enabled. It creates a pre-target marker, takes a physical base backup using `pg_basebackup` with streamed backup WAL, chooses a UTC recovery target after the backup completes, then commits a second marker strictly after that time and verifies that the WAL segment containing the later transaction reaches the archive. The source is stopped and a separate PostgreSQL instance is started from the physical backup with `restore_command`, `recovery_target_time`, `recovery_target_inclusive = false` and `recovery_target_action = promote`.
+
+The test passes only when the restored server has left recovery, the pre-target marker exists exactly once, and the post-target marker is absent. It records the chosen UTC target, archived WAL segment and CI-local restore duration. It validates the physical backup plus continuous-WAL recovery mechanism, rather than only a logical `pg_dump`/`pg_restore` round trip.
+
+This CI topology uses temporary Docker named volumes on one GitHub-hosted runner. It does not validate production backup encryption, off-host or immutable retention, archive replication, volume/host loss, backup cataloguing, monitoring of WAL gaps, cross-region recovery or a production RTO/RPO. Production operations must continuously preserve every required WAL segment alongside a verified base backup, protect and retain the archive independently of the database host, and perform scheduled restore drills on the actual storage and network topology. The measured CI restore duration is not a production SLA.
+

@@ -55,7 +55,8 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Add Alembic bootstrap migration for fresh and pre-Alembic PostgreSQL databases; PostgreSQL startup performs no DDL.
 - [x] Separate migration and DML-only runtime identities; CI asserts runtime has no schema CREATE or protected-table ownership privileges.
 - [x] Add PostgreSQL 16 CI backup/restore round-trip and rerun tenant RLS integration against the restored database.
-- [ ] Validate backup retention, point-in-time recovery, failover and restore RTO/RPO in the deployment environment.
+- [x] PostgreSQL 16 CI physical base backup plus archived-WAL point-in-time restore; verifies the pre-target/post-target boundary, promotion out of recovery and CI-local restore duration.
+- [ ] Validate production backup encryption, off-host/immutable retention, continuous WAL shipping, restore drills, failover and deployment-specific RTO/RPO.
 
 ## Milestone 5 — Durable event and production operations (partially implemented)
 
