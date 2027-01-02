@@ -6,9 +6,9 @@ concurrency:
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/financial-crime-intelligence-v1]
   pull_request:
-    branches: [main]
+    branches: [main, feat/p0-security-remediation]
   workflow_dispatch:
 
 permissions:
