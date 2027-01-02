@@ -193,6 +193,12 @@ def _bounded_coordinate_evasion(
         original_values + budget_iqr * iqr_values,
         upper,
     )
+    feasible_coordinates = allowed_lower <= allowed_upper
+    infeasible_coordinate_count = int(np.size(feasible_coordinates) - feasible_coordinates.sum())
+    # If a row is so far outside the reference range that the clipping interval
+    # and IQR budget do not intersect, leave that coordinate untouched.
+    allowed_lower = np.where(feasible_coordinates, allowed_lower, original_values)
+    allowed_upper = np.where(feasible_coordinates, allowed_upper, original_values)
 
     score_queries = 0
     passes_completed = 0
@@ -288,6 +294,7 @@ def _bounded_coordinate_evasion(
             else None
         ),
         "evasion_budget_iqr": float(budget_iqr),
+        "infeasible_feature_coordinates_left_unchanged": infeasible_coordinate_count,
         "maximum_observed_feature_delta_iqr": (
             float(np.max(normalized_changes)) if normalized_changes.size else 0.0
         ),
