@@ -79,7 +79,7 @@ def test_walk_forward_backtest_reports_fold_metrics_and_validation_stability(mon
         random_state=29,
     )
 
-    assert report["schema_version"] == 2
+    assert report["schema_version"] == 3
     assert report["configuration"]["method"] == "expanding_window_walk_forward"
     assert report["configuration"]["probability_calibration"] == "platt_sigmoid_on_separate_calibration_block"
     assert report["configuration"]["random_state"] == 29
@@ -142,6 +142,74 @@ def test_validation_ranks_are_fold_local_and_tie_break_deterministically(monkeyp
     ]
     assert leaderboard[0]["mean_validation_rank"] == 1.0
     assert leaderboard[1]["mean_validation_rank"] == 2.0
+
+
+
+def test_cost_sensitivity_is_validation_only_and_reports_test_metrics(monkeypatch):
+    monkeypatch.setattr(
+        backtest_module,
+        "build_supervised_models",
+        lambda y, random_state=42: {"logistic_regression": TinyProbabilityModel()},
+    )
+    ratios = [1.0, 50.0, 500.0]
+    report = backtest_module.run_walk_forward_backtest(
+        make_temporal_frame(),
+        target_column="Class",
+        model_names=["logistic_regression"],
+        n_splits=3,
+        min_train_fraction=0.50,
+        random_state=47,
+        cost_sensitivity_ratios=ratios,
+    )
+
+    sensitivity = report["cost_sensitivity"]
+    assert sensitivity["method"] == "validation_threshold_sensitivity_normalized_false_positive_cost"
+    assert [item["false_negative_to_false_positive_ratio"] for item in sensitivity["scenarios"]] == ratios
+    assert report["configuration"]["cost_sensitivity_ratios"] == ratios
+
+    selected_thresholds = []
+    for scenario in sensitivity["scenarios"]:
+        assert scenario["false_positive_cost"] == 1.0
+        assert scenario["false_negative_cost"] == scenario["false_negative_to_false_positive_ratio"]
+        assert len(scenario["fold_results"]) == 3
+        assert len(scenario["validation_leaderboard"]) == 1
+        assert scenario["validation_leaderboard"][0]["overall_validation_rank"] == 1
+        assert "test_average_precision" not in scenario["validation_leaderboard"][0]
+        for row in scenario["fold_results"]:
+            assert row["validation_rank"] == 1
+            assert row["validation_estimated_cost"] >= 0
+            assert row["test_estimated_operating_cost"] >= 0
+            assert 0.0 <= row["test_alert_rate"] <= 1.0
+        selected_thresholds.append(
+            [row["threshold_selected_on_validation"] for row in scenario["fold_results"]]
+        )
+
+    # Higher relative false-negative cost cannot make the selected validation
+    # threshold stricter under the same scores and review-capacity constraint.
+    for fold_index in range(3):
+        assert selected_thresholds[2][fold_index] <= selected_thresholds[1][fold_index]
+        assert selected_thresholds[1][fold_index] <= selected_thresholds[0][fold_index]
+
+    stability = sensitivity["cross_scenario_model_stability"]
+    assert len(stability) == 1
+    assert stability[0]["model"] == "logistic_regression"
+    assert stability[0]["scenario_fold_observations"] == 9
+
+
+def test_cost_sensitivity_rejects_non_positive_or_duplicate_ratios(monkeypatch):
+    monkeypatch.setattr(
+        backtest_module,
+        "build_supervised_models",
+        lambda y, random_state=42: {"logistic_regression": TinyProbabilityModel()},
+    )
+    for ratios in ([0.0, 10.0], [-1.0], [10.0, 10.0], []):
+        with pytest.raises(ValueError, match="cost_sensitivity_ratios"):
+            backtest_module.run_walk_forward_backtest(
+                make_temporal_frame(),
+                target_column="Class",
+                model_names=["logistic_regression"],
+                cost_sensitivity_ratios=ratios,
+            )
 
 
 def test_backtest_rejects_unavailable_model(monkeypatch):
