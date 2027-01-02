@@ -18,9 +18,9 @@ The Python dependency audit (`pip-audit --skip-editable`) is a different control
 
 ## Latest verified scan
 
-The latest fully green container-security job was CI run #951 on feature-branch commit \`bad9a444fa199640a19f76f7b020ee1856398d4f\`:
+The latest fully green container-security job was CI run #952 on feature-branch commit \`1a683dff2a690288f1e321b6e50ac84e8832dcd2\`:
 
-https://github.com/delulu-Subh/FraudLens/actions/runs/53274406675
+https://github.com/delulu-Subh/FraudLens/actions/runs/53275302926
 
 - Production image build: passed.
 - Minimal runtime import smoke test: passed.
@@ -29,15 +29,24 @@ https://github.com/delulu-Subh/FraudLens/actions/runs/53274406675
 - Trivy HIGH/CRITICAL gate: passed.
 - The scanner targeted the Wolfi OS packages and Python dependencies with the configured strict gate; no suppression or \`--ignore-unfixed\` exception is configured.
 
-The retained workflow artifact is \`fraudlens-container-security\` (artifact ID \`18455843134\`, size 201,401 bytes, expiry 2027-01-16T08:54:08Z). It contains \`fraudlens-sbom.cdx.json\` and \`fraudlens-trivy.json\`. Artifact digest:
+The retained workflow artifact is \`fraudlens-container-security\` (artifact ID \`18456378048\`, size 201,382 bytes, expiry 2027-01-16T09:04:45Z). It contains \`fraudlens-sbom.cdx.json\` and \`fraudlens-trivy.json\`. Artifact digest:
 
-\`sha256:947e1da16b684b8936cfc452fa275439ccce31bbfaa1b4b327597901e2e26893\`
+\`sha256:18b4c2d41dda8c920882d19a8fc94d077ffcc502a5c27b952b96bd032c98b671\`
 
-This run supersedes the prior #947 checkpoint below; the #947 image metadata is kept as historical context. Every new release candidate must be built and scanned again, and its exact image digest and reports retained.
+This run supersedes the prior #951 checkpoint below; the #951 image metadata is kept as historical context. Every new release candidate must be built and scanned again, and its exact image digest and reports retained.
 
-The image uses a multi-stage Chainguard Python build: \`cgr.dev/chainguard/python:latest-dev\` for the builder and \`cgr.dev/chainguard/python:latest\` for the runtime. The runtime image is configured to run as \`nonroot\`.
+## Immutable base-image references
 
-A passed Trivy gate is point-in-time evidence for the scanner version and vulnerability database used in CI. It does not prove absence of unknown vulnerabilities, application-level defects, configuration weaknesses, or vulnerabilities introduced by later base-image updates. The floating \`latest\` tags can resolve to different image contents; each release candidate must be scanned and its exact image digest and reports retained.
+The production Dockerfile pins both Chainguard stages to immutable OCI manifest digests. CI #952's successful BuildKit resolution recorded:
+
+- Builder \`cgr.dev/chainguard/python:latest-dev\`: \`sha256:ddadf277d6c6b976870f996a390e1fc912e3a7f685d83a75182f42a739027f89\`.
+- Runtime \`cgr.dev/chainguard/python:latest\`: \`sha256:07df561794ce9b796f55ec89c29de77550fdf758c666790822d8dd7485aa70f3\`.
+
+The readable tags are retained beside the digest for maintainability, but the digest is the immutable image identity used by Docker. A CI policy step rejects either stage if its digest is missing or malformed. To refresh a base image, resolve the publisher's current manifest digest, review the vendor changelog and vulnerability impact, update both the Dockerfile references in a dedicated commit, and require a full successful build, non-root smoke test, SBOM and strict Trivy scan before accepting the change. Never copy a tag-only reference into a production release.
+
+The image uses a multi-stage Chainguard Python build: the builder uses the \`latest-dev\` variant and the runtime uses the minimal \`latest\` variant. The runtime image is configured to run as \`nonroot\`.
+
+A passed Trivy gate is point-in-time evidence for the scanner version and vulnerability database used in CI. It does not prove absence of unknown vulnerabilities, application-level defects, configuration weaknesses, or vulnerabilities introduced by later dependency updates. Every release candidate must be scanned and its exact image digest and reports retained.
 
 ## Historical scan evidence
 

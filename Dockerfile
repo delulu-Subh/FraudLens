@@ -1,6 +1,7 @@
 # Build with the Chainguard development variant; ship only the minimal,
-# non-root runtime variant. The two tags track the same Python release stream.
-FROM cgr.dev/chainguard/python:latest-dev AS builder
+# non-root runtime variant. Both OCI manifest digests were resolved by the successful
+# CI #952 image build. Refresh them only through a reviewed digest update and CI scan.
+FROM cgr.dev/chainguard/python:latest-dev@sha256:ddadf277d6c6b976870f996a390e1fc912e3a7f685d83a75182f42a739027f89 AS builder
 
 USER root
 WORKDIR /app
@@ -19,7 +20,7 @@ COPY --chown=nonroot:nonroot src ./src
 RUN pip --python /app/.venv/bin/python install --no-cache-dir ".[web]" \
     && mkdir -p data/raw data/processed artifacts reports instance
 
-FROM cgr.dev/chainguard/python:latest AS runtime
+FROM cgr.dev/chainguard/python:latest@sha256:07df561794ce9b796f55ec89c29de77550fdf758c666790822d8dd7485aa70f3 AS runtime
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
