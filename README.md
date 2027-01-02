@@ -167,6 +167,16 @@ Choose a specific model with `--model logistic_regression`, `--model random_fore
 
 For new training bundles, `model_score` and `fraud_probability` are sigmoid-calibrated fraud-risk estimates fitted on the dedicated calibration partition; `raw_model_score` preserves the estimator's original score for audit. Legacy bundles without a calibrator retain their uncalibrated `model_score` and are labelled `uncalibrated_model_score`. `risk_percentile` is the score's empirical percentile against calibrated validation scores. HIGH is at or above the validation-optimized operating threshold; MEDIUM is at/above the 90th validation-score percentile but below the decision threshold; LOW is below that. These bands are for queue ordering, not fraud certainty.
 
+### Adversarial robustness stress evaluation
+
+Run controlled synthetic perturbation diagnostics on a separate labelled holdout dataset. The model, calibration and operating threshold are frozen; the report compares score drift, rank correlation, decision flips, recall and operating-cost changes:
+
+```powershell
+fraudlens robustness --data data/evaluation/holdout.csv --bundle artifacts/model_bundle.joblib --target-column Class --random-seed 42
+```
+
+The audit tests small IQR-scaled feature noise, training-reference tail clipping, independent feature permutation and per-feature median ablation. Labels are held fixed for sensitivity analysis; transformations are not claimed to preserve the real transaction meaning. Supply a genuinely separate holdout and independently verify its row lineage. The report does not prove adversarial robustness or authorize automated declines. See [the robustness evaluation protocol](docs/ADVERSARIAL_ROBUSTNESS.md).
+
 ## 7. Signed model governance
 
 The model registry is global to the serving environment because the application currently serves one configured model across all tenants. It stores content-addressed, immutable copies of signed model bundles under `artifacts/registry/<sha256>/`. Registration verifies the detached Ed25519 manifest before deserializing the bundle and requires a reproducible training manifest.
