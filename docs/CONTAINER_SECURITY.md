@@ -18,9 +18,9 @@ The Python dependency audit (`pip-audit --skip-editable`) is a different control
 
 ## Latest verified scan
 
-The latest fully green container-security job was CI run #936 on feature-branch commit \`328eeeedd6f946d69b1f061096330a2877350789\`:
+The latest fully green container-security job was CI run #937 on feature-branch commit \`83fb1f829924777abf97d175d7b463bb5df9c5e2\`:
 
-https://github.com/delulu-Subh/FraudLens/actions/runs/53264698633
+https://github.com/delulu-Subh/FraudLens/actions/runs/53265505717
 
 - Production image build: passed.
 - Minimal runtime import smoke test: passed.
@@ -29,11 +29,11 @@ https://github.com/delulu-Subh/FraudLens/actions/runs/53264698633
 - Trivy HIGH/CRITICAL gate: passed.
 - The scanner targeted the Wolfi OS packages and Python dependencies with the configured strict gate; no suppression or \`--ignore-unfixed\` exception is configured.
 
-The retained workflow artifact is \`fraudlens-container-security\` (artifact ID \`18451819645\`, size 201,387 bytes, expiry 2027-01-16T07:19:19Z). It contains \`fraudlens-sbom.cdx.json\` and \`fraudlens-trivy.json\`. Artifact digest:
+The retained workflow artifact is \`fraudlens-container-security\` (artifact ID \`18452636523\`, size 201,377 bytes, expiry 2027-01-16T07:24:56Z). It contains \`fraudlens-sbom.cdx.json\` and \`fraudlens-trivy.json\`. Artifact digest:
 
-\`sha256:02a84fbe0e7e9e550bfea97fc59dcdc10c17febac2fa955088d7e041ef56732f\`
+\`sha256:c1fa8ef167440c19a969d2a674057b5d7ea1c766f4b8c0369055220b4cb492ae\`
 
-This run supersedes the prior #934 checkpoint below; the #934 image metadata is kept as historical context. Every new release candidate must be built and scanned again, and its exact image digest and reports retained.
+This run supersedes the prior #936 checkpoint below; the #936 image metadata is kept as historical context. Every new release candidate must be built and scanned again, and its exact image digest and reports retained.
 
 The image uses a multi-stage Chainguard Python build: \`cgr.dev/chainguard/python:latest-dev\` for the builder and \`cgr.dev/chainguard/python:latest\` for the runtime. The runtime image is configured to run as \`nonroot\`.
 

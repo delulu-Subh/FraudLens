@@ -236,6 +236,51 @@ jobs:
               python -m pytest -q tests/integration/test_redis_sentinel_failover.py
               ruff check tests/integration
             '
+      - name: Rejoin failed primary and verify replica synchronization
+        run: |
+          set -eu
+          docker start fraudlens-redis-primary
+          rejoined=0
+          for attempt in $(seq 1 90); do
+            replication="$(docker exec fraudlens-redis-primary redis-cli --raw info replication 2>/dev/null || true)"
+            role="$(printf '%s\n' "$replication" | awk -F: '$1 == "role" { gsub("\r", "", $2); print $2 }')"
+            master_host="$(printf '%s\n' "$replication" | awk -F: '$1 == "master_host" { gsub("\r", "", $2); print $2 }')"
+            link_status="$(printf '%s\n' "$replication" | awk -F: '$1 == "master_link_status" { gsub("\r", "", $2); print $2 }')"
+            if [ "$role" = "slave" ] && \
+               [ "$master_host" = "$FRAUDLENS_TEST_REDIS_REPLICA_HOST" ] && \
+               [ "$link_status" = "up" ]; then
+              rejoined=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$rejoined" -ne 1 ]; then
+            echo "Former primary did not rejoin the promoted primary as a synchronized replica."
+            docker exec fraudlens-redis-primary redis-cli info replication || true
+            docker logs fraudlens-redis-primary || true
+            docker logs fraudlens-redis-replica || true
+            exit 1
+          fi
+          REJOIN_KEY="fraudlens:sentinel:rejoin:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          REJOIN_VALUE="rejoined-$GITHUB_SHA"
+          docker exec fraudlens-redis-replica redis-cli SET "$REJOIN_KEY" "$REJOIN_VALUE"
+          replicated=0
+          for attempt in $(seq 1 30); do
+            observed="$(docker exec fraudlens-redis-primary redis-cli --raw GET "$REJOIN_KEY" 2>/dev/null || true)"
+            if [ "$observed" = "$REJOIN_VALUE" ]; then
+              replicated=1
+              break
+            fi
+            sleep 1
+          done
+          docker exec fraudlens-redis-replica redis-cli DEL "$REJOIN_KEY" >/dev/null || true
+          if [ "$replicated" -ne 1 ]; then
+            echo "New primary data did not replicate to the rejoined former primary."
+            docker exec fraudlens-redis-primary redis-cli info replication || true
+            docker logs fraudlens-redis-primary || true
+            docker logs fraudlens-redis-replica || true
+            exit 1
+          fi
       - name: Capture Redis Sentinel quorum and failover state
         if: failure()
         run: |

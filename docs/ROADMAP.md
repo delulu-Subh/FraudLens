@@ -75,6 +75,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Guarded single-record replay from publisher and consumer DLQs, with envelope and persisted-outbox validation.
 - [x] Real Redis 7.4 CI integration for consumer-group pending/reclaim/ACK semantics, forced client-socket disconnect and reconnect through a half-open breaker, and outbox-to-consumer duplicate-delivery idempotency.
 - [x] Three-Sentinel quorum CI integration: CI #936 starts three Redis 7.4 Sentinel peers with quorum two, confirms peer discovery, stops one Sentinel, then shuts down the primary; the remaining two elect a leader, promote the replica and recover application writes through FraudLens's shared breaker. [CI evidence](https://github.com/delulu-Subh/FraudLens/actions/runs/53264698633).
+- [ ] Verify automatic rejoin of the failed primary after promotion, including replica role, healthy replication link and data synchronization; CI coverage is being added.
 - [ ] Production broker failover/retention automation, Sentinel quorum across independent failure domains, network-partition testing, persistence recovery, and deployment-specific RTO/RPO evidence.
 - [x] Reference monitoring webhook receiver with freshness-bounded HMAC verification, bounded JSON parsing, durable PostgreSQL/SQLite idempotency receipts and replay/conflict handling.
 - [ ] Provision the production monitoring schedule, webhook receiver and on-call routing; validate delivery, deduplication and response procedures.
