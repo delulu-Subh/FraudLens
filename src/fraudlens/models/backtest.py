@@ -42,6 +42,12 @@ SUMMARY_METRICS = (
     "recall_at_50",
     "precision_at_100",
     "recall_at_100",
+    "validation_average_precision",
+    "validation_roc_auc",
+    "validation_precision",
+    "validation_recall",
+    "validation_estimated_cost",
+    "validation_alert_rate",
 )
 
 
@@ -77,6 +83,24 @@ def _class_counts(y: pd.Series) -> dict[str, int]:
     return {str(label): int(count) for label, count in counts.items()}
 
 
+def _rank_validation_models(rows: list[dict]) -> None:
+    """Assign deterministic, fold-local ranks using validation metrics only."""
+    fold_numbers = sorted({int(row["fold"]) for row in rows})
+    for fold_number in fold_numbers:
+        fold_rows = [row for row in rows if int(row["fold"]) == fold_number]
+        ranked = sorted(
+            fold_rows,
+            key=lambda row: (
+                row["validation_estimated_cost"],
+                -row["validation_average_precision"],
+                row["validation_alerts"],
+                row["model"],
+            ),
+        )
+        for rank, row in enumerate(ranked, start=1):
+            row["validation_rank"] = rank
+
+
 def _summarize_results(rows: list[dict]) -> list[dict]:
     frame = pd.DataFrame(rows)
     summaries = []
@@ -88,6 +112,15 @@ def _summarize_results(rows: list[dict]) -> list[dict]:
             summary[f"{metric}_std"] = float(np.std(values, ddof=1)) if len(values) > 1 else 0.0
             summary[f"{metric}_min"] = float(np.min(values))
             summary[f"{metric}_max"] = float(np.max(values))
+
+        ranks = group["validation_rank"].astype(int).to_numpy()
+        summary["validation_rank_mean"] = float(np.mean(ranks))
+        summary["validation_rank_std"] = float(np.std(ranks, ddof=1)) if len(ranks) > 1 else 0.0
+        summary["validation_rank_median"] = float(np.median(ranks))
+        summary["validation_top_rank_count"] = int(np.sum(ranks == 1))
+        summary["validation_top_2_count"] = int(np.sum(ranks <= 2))
+        summary["validation_top_rank_rate"] = float(np.mean(ranks == 1))
+
         summary["test_rows_total"] = int(group["test_rows"].sum())
         summary["test_fraud_total"] = int(group["test_fraud_count"].sum())
         summary["test_alerts_total"] = int(group["alerts"].sum())
@@ -96,6 +129,38 @@ def _summarize_results(rows: list[dict]) -> list[dict]:
         summary["test_false_negatives_total"] = int(group["false_negatives"].sum())
         summaries.append(summary)
     return summaries
+
+
+def _validation_leaderboard(summaries: list[dict]) -> list[dict]:
+    """Build a cross-fold ranking from validation-only stability statistics."""
+    leaderboard = [
+        {
+            "model": item["model"],
+            "folds": item["folds"],
+            "mean_validation_rank": item["validation_rank_mean"],
+            "std_validation_rank": item["validation_rank_std"],
+            "median_validation_rank": item["validation_rank_median"],
+            "validation_top_rank_count": item["validation_top_rank_count"],
+            "validation_top_2_count": item["validation_top_2_count"],
+            "validation_top_rank_rate": item["validation_top_rank_rate"],
+            "validation_estimated_cost_mean": item["validation_estimated_cost_mean"],
+            "validation_average_precision_mean": item["validation_average_precision_mean"],
+            "validation_roc_auc_mean": item["validation_roc_auc_mean"],
+        }
+        for item in summaries
+    ]
+    leaderboard.sort(
+        key=lambda item: (
+            item["mean_validation_rank"],
+            -item["validation_top_rank_count"],
+            item["validation_estimated_cost_mean"],
+            -item["validation_average_precision_mean"],
+            item["model"],
+        )
+    )
+    for rank, item in enumerate(leaderboard, start=1):
+        item["overall_validation_rank"] = rank
+    return leaderboard
 
 
 def run_walk_forward_backtest(
@@ -118,7 +183,8 @@ def run_walk_forward_backtest(
     Each fold fits its estimator on historical training rows, fits a sigmoid
     calibrator on a later calibration block, selects the operating threshold on
     the following validation block and evaluates once on the still-later test block.
-    No model, calibration parameter or threshold is selected using future test labels.
+    Fold-local and cross-fold model ranks use validation metrics only. Test outcomes
+    are reported for evaluation and are never used for model selection.
     """
     if false_positive_cost < 0 or false_negative_cost < 0:
         raise ValueError("Misclassification costs must be non-negative.")
@@ -236,7 +302,14 @@ def run_walk_forward_backtest(
                     "validation_estimated_cost": float(
                         validation_metrics["estimated_operating_cost"]
                     ),
+                    "validation_average_precision": float(
+                        validation_metrics["average_precision"]
+                    ),
+                    "validation_roc_auc": float(validation_metrics["roc_auc"]),
+                    "validation_precision": float(validation_metrics["precision"]),
+                    "validation_recall": float(validation_metrics["recall"]),
                     "validation_alerts": int(validation_metrics["alerts"]),
+                    "validation_alert_rate": float(validation_metrics["alert_rate"]),
                     "test_rows": int(len(split.y_test)),
                     "test_fraud_count": int(split.y_test.sum()),
                     "brier_score": calibration_metrics["brier_score"],
@@ -248,12 +321,14 @@ def run_walk_forward_backtest(
                 }
             )
 
+    _rank_validation_models(fold_results)
     canonical_hash = hashlib.sha256(
         pd.util.hash_pandas_object(clean, index=True).to_numpy().tobytes()
     ).hexdigest()
     summaries = _summarize_results(fold_results)
+    validation_leaderboard = _validation_leaderboard(summaries)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "created_at": datetime.now(UTC).isoformat(),
         "dataset_sha256": canonical_hash,
         "dataset_profile": profile.__dict__,
@@ -280,13 +355,19 @@ def run_walk_forward_backtest(
             "random_state": int(random_state),
             "probability_calibration": "platt_sigmoid_on_separate_calibration_block",
             "threshold_policy": "minimum_validation_cost_per_fold",
+            "model_selection_policy": (
+                "mean_fold_validation_rank_then_validation_cost_then_validation_average_precision"
+            ),
         },
         "fold_results": fold_results,
         "model_summary": summaries,
+        "validation_leaderboard": validation_leaderboard,
         "limitations": [
             "The backtest is only as representative as the available chronological history.",
             "The default Kaggle credit-card benchmark spans approximately two days.",
             "Fold windows are not independent; later training windows include previously observed periods.",
+            "Cross-fold metric means, standard deviations and rank frequencies are descriptive stability summaries, not confidence intervals.",
+            "Fold-local sigmoid calibrators can differ; probabilities are not pooled across folds.",
             "Costs are user-supplied assumptions, not verified bank economics.",
             "No model or threshold is selected using a fold's future test outcomes.",
         ],
