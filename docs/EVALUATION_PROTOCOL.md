@@ -73,6 +73,16 @@ For every ratio, compare validation-selected threshold, estimated validation cos
 
 After the threshold is frozen from validation labels, compute held-out test metrics for that scenario. These test metrics are reporting-only. Never use test cost, precision, recall or AP to choose the ratio, rank a model, or change the threshold. The ratios are scenario assumptions, not empirically verified bank economics; review capacity and cost inputs still require institution-specific validation.
 
+### Walk-forward uncertainty diagnostics
+
+The chronological backtest reports moving-block bootstrap intervals within each held-out fold. The default moving-block length is the ceiling of the cube root of the number of distinct test timestamps; `--time-block-size` overrides this in timestamp groups. Resampling preserves all rows with a common timestamp and draws contiguous timestamp-group blocks with replacement. It allows fraud prevalence to vary, and discards replicates with fewer than five examples of either class. It requires at least ten distinct timestamp groups and at least 80% valid replicates before reporting percentile intervals.
+
+These intervals are conditional on a fixed fitted estimator and the threshold selected on that fold's validation data. They describe uncertainty within the observed fold test window under a local time-dependence assumption. They do not capture refitting, calibration, threshold-selection, training-history or between-fold uncertainty. Cost is reported per 1,000 sampled rows because timestamp groups may contain different numbers of events.
+
+When an entity identifier is supplied to the backtest with `--entity-column`, a separate whole-entity cluster bootstrap is also reported. It samples entire entities within the negative-only, positive-only and mixed-label cluster-composition strata, holding the number of entities per stratum fixed. This conditions on the observed cluster-composition counts and requires at least ten distinct test entities. The entity ID is excluded from model features.
+
+Do not interpret the separate time-block and entity-cluster intervals as a joint correction. The former does not account for recurring-entity dependence; the latter does not preserve chronological block dependence. A joint two-way time/entity resampling procedure is not implemented. When a method lacks sufficient groups, class support or entities, the report marks the interval unavailable rather than silently substituting a row bootstrap. A disabled bootstrap (`--bootstrap-replicates 0`) produces no intervals.
+
 ## Required experiment table for the final portfolio
 
 | Experiment | Split / policy | Models | Primary outputs |
