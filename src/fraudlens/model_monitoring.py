@@ -595,7 +595,11 @@ def _compare_feature_populations(
             "interpretation": "Input feature schemas differ; PSI comparison is suppressed.",
         }
 
-    if reference["source_schema_versions"] != current["source_schema_versions"]:
+    if (
+        len(reference["source_schema_versions"]) != 1
+        or len(current["source_schema_versions"]) != 1
+        or reference["source_schema_versions"] != current["source_schema_versions"]
+    ):
         return {
             "status": "SOURCE_SCHEMA_VERSION_MISMATCH",
             "reference_event_count": len(reference_events),
