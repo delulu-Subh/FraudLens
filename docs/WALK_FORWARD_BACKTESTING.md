@@ -64,9 +64,18 @@ When a stable entity identifier is supplied, FraudLens additionally reports the 
 
 The identifier is validated, carried as split metadata and excluded from every model feature matrix. Entity intervals resample whole test entities within negative-only, positive-only and mixed-label cluster-composition strata, conditioning on the observed number of entities in each stratum. At least ten distinct entities are required. This addresses within-entity dependence in the test window, but it does not preserve temporal dependence. It also does not make the chronological training and test windows entity-disjoint: an account may appear in historical training rows and again in a later test window. The identifier is used only for resampling metadata, never as a model feature, and raw entity values are not copied into the report.
 
-The time-block and entity-cluster intervals are deliberately reported separately. FraudLens does not combine them into a joint two-way time/entity interval. If the same accounts recur across multiple time blocks, neither marginal interval alone accounts for both dependence dimensions. The JSON explicitly reports joint uncertainty as not estimated.
+The report also includes an optional joint time/entity diagnostic when --entity-column is supplied. It uses a crossed moving-time-block/entity-cluster product-weight bootstrap:
 
-Set --bootstrap-replicates 0 to disable both resampling diagnostics. A report can also return an insufficient-support status instead of an interval; this is intentional and must not be interpreted as evidence of stability.
+1. Draw moving blocks of consecutive timestamp groups with replacement. Every row sharing a timestamp receives the same time-group multiplicity.
+2. Draw whole entity clusters with replacement, independently of the time-block draw.
+3. Give each transaction the product of its time-group and entity multiplicities: time_group_multiplicity * entity_cluster_multiplicity.
+4. Recompute the fixed-threshold metrics with those integer row weights. The bootstrap does not refit the model, recalibrate scores or reselect the threshold.
+
+This is a pigeonhole-style crossed product-weight construction with moving time blocks as one resampling dimension. It is intended to reflect both temporal-block and within-entity dependence in one resampling distribution. It does not guarantee nominal interval coverage for arbitrary dependence, highly unbalanced entity/time incidence, long-memory processes or regime shifts. It is conditional on the observed test window and the fixed fold model/threshold. It does not check that entities are disjoint between historical training and the later test window. Treat the joint bounds as a research diagnostic that needs simulation coverage studies on representative data before model-risk or operational use.
+
+The JSON reports the joint method, time-block length, entity and timestamp-group counts, valid/invalid replicate counts, invalid-replicate reasons, mean resampled row/entity/time-group counts, the product-weight definition and intervals. Raw entity identifiers are never emitted. The existing time-only and entity-only intervals remain separate so analysts can compare the marginal diagnostics with the joint result; do not average or intersect the bounds.
+
+Set --bootstrap-replicates 0 to disable all three resampling diagnostics. A report can also return an insufficient-support status instead of an interval; this is intentional and must not be interpreted as evidence of stability.
 
 ## Test metrics are reporting-only
 
@@ -84,7 +93,7 @@ The CLI writes:
 - walk_forward_backtest_summary.csv: one row per model with descriptive test and validation metrics, plus validation rank stability fields.
 - walk_forward_backtest_cost_sensitivity.csv: one row per model and configured false-negative/false-positive cost ratio, with validation ranking and test-reporting summaries.
 
-Useful fields in validation_leaderboard include overall_validation_rank, mean_validation_rank, std_validation_rank, median_validation_rank, validation_top_rank_count, validation_top_2_count, validation_estimated_cost_mean and validation_average_precision_mean. Each fold result also includes test_uncertainty.time_block_bootstrap and test_uncertainty.entity_cluster_bootstrap, with adequacy status and method-specific metadata.
+Useful fields in validation_leaderboard include overall_validation_rank, mean_validation_rank, std_validation_rank, median_validation_rank, validation_top_rank_count, validation_top_2_count, validation_estimated_cost_mean and validation_average_precision_mean. Each fold result also includes test_uncertainty.time_block_bootstrap, test_uncertainty.entity_cluster_bootstrap and test_uncertainty.joint_time_entity_bootstrap, with adequacy status and method-specific metadata.
 
 ## Interpretation limits
 
