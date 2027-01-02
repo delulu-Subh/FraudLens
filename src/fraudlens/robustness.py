@@ -321,7 +321,7 @@ def run_robustness_audit(
     ablated_features = list(feature_iqr.head(max_feature_ablations).index)
     feature_ablation_results = []
     reference_medians = reference.median()
-    for index, feature in enumerate(ablated_features):
+    for feature in ablated_features:
         ablated = X.copy()
         ablated[feature] = float(reference_medians[feature])
         scores = _scores_in_input_order(ablated, bundle, chosen)
