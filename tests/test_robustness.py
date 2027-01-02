@@ -147,6 +147,28 @@ def test_bounded_evasion_stress_is_reproducible_and_budgeted():
     assert 0.0 <= evasion["evasion_rate"] <= 1.0
 
 
+def test_bounded_evasion_does_not_jump_outliers_to_training_quantile_bounds():
+    frame = make_evaluation_frame(rows=250)
+    frame.loc[0, "amount"] = 100.0
+    frame.loc[0, "velocity"] = 100.0
+    bundle = make_bundle()
+
+    report = run_robustness_audit(
+        frame,
+        bundle,
+        random_state=37,
+        evasion_budget_iqr=0.01,
+        max_evasion_rows=250,
+        max_evasion_features=3,
+        evasion_passes=1,
+    )
+
+    evasion = report["bounded_evasion_stress"]
+    assert evasion["status"] == "available"
+    assert evasion["infeasible_feature_coordinates_left_unchanged"] >= 2
+    assert evasion["maximum_observed_feature_delta_iqr"] <= 0.01 + 1e-9
+
+
 def test_bounded_evasion_stress_reports_no_alerts_without_querying_model():
     frame = make_evaluation_frame(rows=120)
     bundle = make_bundle()
