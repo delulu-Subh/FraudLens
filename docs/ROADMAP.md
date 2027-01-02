@@ -77,7 +77,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Reference monitoring webhook receiver with freshness-bounded HMAC verification, bounded JSON parsing, durable PostgreSQL/SQLite idempotency receipts and replay/conflict handling.
 - [ ] Provision the production monitoring schedule, webhook receiver and on-call routing; validate delivery, deduplication and response procedures.
 - [x] Documented operator-controlled single-record replay for publisher and consumer DLQs, including validation and duplicate-delivery caveats.
-- [ ] Circuit breakers for upstream dependencies and graceful degradation under broker/provider outages.
+- [ ] Complete circuit-breaker coverage for upstream dependencies and graceful degradation under broker/provider outages. The issuer REST adapter now has a thread-safe, per-process availability breaker for transport failures, HTTP 429 and HTTP 5xx; broker protection, cross-worker coordination and deployment-level recovery validation remain open.
 - [ ] Online/offline feature store, trusted entity history and cold-start policies.
 - [x] Signed content-addressed model registry, independent registration/approval separation, approved-only promotion, prior-version rollback and hash-chained governance history.
 - [x] Controlled champion/challenger shadow scoring and same-event, latest-revision matured-label comparison.
