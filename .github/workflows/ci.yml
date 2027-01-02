@@ -118,6 +118,39 @@ jobs:
       - name: Lint
         run: ruff check src tests scripts
 
+  redis-streams-integration:
+    runs-on: ubuntu-24.04
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install project
+        run: python -m pip install --upgrade pip "setuptools>=84.1.0" && pip install -e ".[dev,web]"
+      - name: Verify Redis service
+        env:
+          FRAUDLENS_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+        run: python -c "import os, redis; client=redis.Redis.from_url(os.environ['FRAUDLENS_TEST_REDIS_URL']); assert client.ping() is True; print('Redis 7.4 integration service ready')"
+      - name: Exercise Redis Streams delivery, reclaim and recovery
+        env:
+          FRAUDLENS_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+        run: pytest -q tests/integration/test_redis_streams.py
+      - name: Lint integration tests
+        run: ruff check tests/integration
+
   container-security-sbom:
     runs-on: ubuntu-24.04
     permissions:

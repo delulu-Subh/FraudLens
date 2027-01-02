@@ -36,6 +36,21 @@ python -m pytest -s -q tests/test_feature_provider.py -k synthetic_concurrency_l
 
 This test submits 192 synthetic signed responses through 12 concurrent threads. It exercises the adapter's per-thread HTTP-session allocation, response parsing, Ed25519 signature verification, identity/schema checks and numeric feature mapping. It prints throughput and p50/p95/p99/max request latency, and verifies that all sessions close. The fake transport performs no network I/O and uses no issuer credentials. These measurements are a local code-path benchmark only: they do not represent partner network latency, a real issuer's rate limits, full application ingestion, sustained production traffic or an SLA.
 
+### Real Redis integration coverage
+
+CI starts an isolated Redis 7.4 service and runs `tests/integration/test_redis_streams.py`. These integration checks exercise real Redis Streams consumer-group reads, pending-entry ownership transfer with XAUTOCLAIM, ACK removal, a forced disconnect of an established redis-py TCP connection followed by a successful reconnect/half-open probe, and a real SQLite-outbox → Redis Stream → database-receipt consumer round trip with duplicate delivery.
+
+The forced-disconnect test leaves the Redis server running. It verifies client transport recovery and circuit-breaker reopening/closure; it is **not** a Redis server restart, replica promotion, Sentinel/Cluster failover, persistence recovery or regional disaster-recovery exercise. Those must be run against the actual deployment topology with a documented RTO/RPO and data-loss objective.
+
+Run the integration checks against a local Redis 7.x service:
+
+~~~powershell
+$env:FRAUDLENS_TEST_REDIS_URL = "redis://127.0.0.1:6379/15"
+python -m pytest -q tests/integration/test_redis_streams.py
+~~~
+
+Use a disposable Redis database/instance only. The tests delete only their uniquely named CI stream keys and do not flush the configured Redis database.
+
 ## Prerequisites
 
 - Python 3.11–3.13.
