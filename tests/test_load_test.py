@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from urllib.parse import parse_qs
+
+import pytest
 
 from fraudlens.load_test import (
     ClientCredentialsTokenProvider,
@@ -93,6 +96,10 @@ def test_load_runner_aggregates_http_successes_without_retry(monkeypatch):
     assert report["status_counts"] == {"202": 25}
     assert report["latency_ms"]["p50"] is not None
     assert report["latency_ms"]["p95"] is not None
+    assert report["rate_mode"] == "closed_loop"
+    assert report["target_requests_per_second"] is None
+    assert report["max_in_flight_observed"] <= report["max_in_flight_limit"]
+    assert report["schedule_lag_ms"]["p50"] is None
     assert len({event["transaction_id"] for event in received}) == 25
     assert all("features" not in event and "facts" not in event for event in received)
 
@@ -230,3 +237,76 @@ def test_load_runner_allows_loopback_http():
         timeout_seconds=2.0,
     )
     assert report["requests"] == 1
+
+
+
+def test_paced_load_test_reports_schedule_lag_and_respects_in_flight_bound(monkeypatch):
+    def fake_post_one(
+        endpoint,
+        token,
+        template,
+        include_development_features,
+        timeout_seconds,
+        token_provider=None,
+        scheduled_at=None,
+    ):
+        worker_started = time.perf_counter()
+        return {
+            "status": 202,
+            "error_type": None,
+            "latency_ms": 1.0,
+            "schedule_lag_ms": (
+                max(0.0, (worker_started - scheduled_at) * 1000)
+                if scheduled_at is not None
+                else None
+            ),
+            "success": True,
+        }
+
+    monkeypatch.setattr("fraudlens.load_test._post_one", fake_post_one)
+    report = run_load_test(
+        base_url="http://127.0.0.1:5000",
+        token="test-token",
+        template={"schema_version": "issuer-v1"},
+        requests=8,
+        concurrency=2,
+        timeout_seconds=2.0,
+        target_rps=250.0,
+        max_in_flight=2,
+    )
+
+    assert report["requests"] == 8
+    assert report["successful_requests"] == 8
+    assert report["rate_mode"] == "paced"
+    assert report["target_requests_per_second"] == 250.0
+    assert report["max_in_flight_limit"] == 2
+    assert report["max_in_flight_observed"] <= 2
+    assert report["schedule_lag_ms"]["p50"] is not None
+    assert report["schedule_lag_ms"]["p95"] is not None
+
+
+@pytest.mark.parametrize("target_rps", [0, -1, float("nan"), float("inf"), True])
+def test_load_runner_rejects_invalid_target_rates(target_rps):
+    with pytest.raises(ValueError, match="target_rps"):
+        run_load_test(
+            base_url="http://127.0.0.1:5000",
+            token="test-token",
+            template={"schema_version": "issuer-v1"},
+            requests=1,
+            concurrency=1,
+            timeout_seconds=2.0,
+            target_rps=target_rps,
+        )
+
+
+def test_load_runner_rejects_in_flight_bound_below_concurrency():
+    with pytest.raises(ValueError, match="max_in_flight"):
+        run_load_test(
+            base_url="http://127.0.0.1:5000",
+            token="test-token",
+            template={"schema_version": "issuer-v1"},
+            requests=1,
+            concurrency=3,
+            timeout_seconds=2.0,
+            max_in_flight=2,
+        )

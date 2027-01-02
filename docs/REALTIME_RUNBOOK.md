@@ -60,12 +60,12 @@ Run the focused test in an equivalent isolated topology with:
 
 ~~~powershell
 $env:FRAUDLENS_TEST_REDIS_SENTINEL_URL = "redis://redis-sentinel:26379/0"
-$env:FRAUDLENS_TEST_REDIS_PRIMARY_HOST = "redis-primary"
-$env:FRAUDLENS_TEST_REDIS_REPLICA_HOST = "redis-replica"
+$env:FRAUDLENS_TEST_REDIS_PRIMARY_HOST = "<primary-container-ip>"
+$env:FRAUDLENS_TEST_REDIS_REPLICA_HOST = "<replica-container-ip>"
 python -m pytest -q tests/integration/test_redis_sentinel_failover.py
 ~~~
 
-The CI topology starts the replica against the primary's numeric container IP, monitors that same IP in Sentinel, mounts a writable directory for Sentinel's atomic configuration rewrite, and uses a less aggressive 10-second down detector to avoid false replica-down decisions on a single CI runner. A direct client to the failed primary drives the breaker-open assertion, while a separate Sentinel-aware client shares the breaker for the half-open recovery assertion. The test waits for Sentinel to discover the replica and then expects it to advertise the promoted replica's IP. The Sentinel test uses a disposable, unauthenticated Docker network and must never target a shared or production Redis deployment. Its single Sentinel and single replica validate the application failover path; they do not establish Sentinel quorum resilience, multi-AZ availability, network-partition behaviour, disk/AOF recovery, replica-loss tolerance, regional disaster recovery, production retention, or an RTO/RPO. Production must provision and test its own authenticated topology, Sentinel quorum across failure domains, persistence and backups, network policy, alerting and failover/restore objectives.
+The CI topology starts the replica against the primary's numeric container IP, monitors that same IP in Sentinel, mounts a writable directory for Sentinel's atomic configuration rewrite, and uses a less aggressive 10-second down detector to avoid false replica-down decisions on a single CI runner. A direct client to the failed primary drives the breaker-open assertion, while a separate Sentinel-aware client shares the breaker for the half-open recovery assertion. The test waits for Sentinel to discover the replica and then expects it to advertise the promoted replica's IP. Set the two host variables to the numeric addresses shown by `docker inspect` for the primary and replica. The replica and Sentinel must agree on the primary address; using an alias for one and an IP for the other can make Sentinel reject the replica as an eligible promotion candidate. The Sentinel test uses a disposable, unauthenticated Docker network and must never target a shared or production Redis deployment. Its single Sentinel and single replica validate the application failover path; they do not establish Sentinel quorum resilience, multi-AZ availability, network-partition behaviour, disk/AOF recovery, replica-loss tolerance, regional disaster recovery, production retention, or an RTO/RPO. Production must provision and test its own authenticated topology, Sentinel quorum across failure domains, persistence and backups, network policy, alerting and failover/restore objectives.
 
 ## Prerequisites
 

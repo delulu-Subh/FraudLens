@@ -74,7 +74,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Bounded consumer-group pending-age sampling (messages idle for at least five minutes) and security-admin alert codes for outbox saturation, dead rows, broker failure, DLQ growth and stalled consumers.
 - [x] Guarded single-record replay from publisher and consumer DLQs, with envelope and persisted-outbox validation.
 - [x] Real Redis 7.4 CI integration for consumer-group pending/reclaim/ACK semantics, forced client-socket disconnect and reconnect through a half-open breaker, and outbox-to-consumer duplicate-delivery idempotency.
-- [ ] Isolated Redis Sentinel CI integration: a real-primary shutdown and replica-promotion test is implemented, but the current CI run has not yet proven promotion/recovery.
+- [x] Isolated Redis Sentinel CI integration: CI #933 shuts down a real Redis primary, verifies Sentinel election and replica promotion, proves the old-primary failure opens the shared application breaker, then verifies half-open recovery through the Sentinel-aware client and preserved replicated data.
 - [ ] Production broker failover/retention automation, Sentinel quorum and multi-failure-domain validation, persistence recovery, and deployment-specific RTO/RPO evidence.
 - [x] Reference monitoring webhook receiver with freshness-bounded HMAC verification, bounded JSON parsing, durable PostgreSQL/SQLite idempotency receipts and replay/conflict handling.
 - [ ] Provision the production monitoring schedule, webhook receiver and on-call routing; validate delivery, deduplication and response procedures.
@@ -94,6 +94,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [ ] Configure and exercise the production cron service, external receiver, idempotency store and on-call response.
 - [ ] Broader feedback governance and governed retraining from adjudicated outcomes.
 - [ ] External immutable audit replication, production backup retention and disaster-recovery verification.
+- [x] Bounded paced ingestion load harness with optional target RPS, explicit max in-flight requests, schedule-lag and p50/p95/p99 response-latency reporting; no retries and synthetic/anonymized payload safeguards.
 - [ ] p50/p95/p99 latency, concurrency, sustained load and failure-recovery evidence at production-like network and deployment scale.
 - [x] Engineering threat model with explicit trust boundaries, implemented controls and residual-risk register.
 - [x] CI container image build, CycloneDX SBOM generation and Trivy HIGH/CRITICAL scanning with retained artifacts.

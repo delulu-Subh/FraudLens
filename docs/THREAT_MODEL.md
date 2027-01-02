@@ -85,15 +85,13 @@ The bundled `fraudlens.webhook_handler:create_webhook_event_handler` adapter sig
 
 The production Dockerfile is built in CI, a CycloneDX SBOM is generated with Syft, and the image is scanned with Trivy at HIGH and CRITICAL severities. The scanner does not suppress findings without fixed versions, and the raw SBOM and Trivy JSON are retained as workflow artifacts.
 
-The latest completed container-security checkpoint, CI run #925 on commit `8baded955611eab40faf002f576112fdbef9599d`, passed the production image build, non-root runtime smoke test, CycloneDX SBOM generation and strict Trivy HIGH/CRITICAL gate. The current Wolfi image scan produced no HIGH or CRITICAL gate-blocking findings. The retained `fraudlens-container-security` artifact contains the SBOM and raw Trivy JSON; see [docs/CONTAINER_SECURITY.md](CONTAINER_SECURITY.md) for its artifact ID and digest.
-
-This supersedes the historical Debian 13.8 scan described below. A clean scan is point-in-time evidence, not proof of absence of unknown vulnerabilities or a production security certification. Keep the strict gate enabled, scan every release candidate, review new findings, and pin the exact base-image digest for production.
+The latest completed container-security checkpoint, CI run #933 on commit `d6bfb4b09e4ebda947c4c1eff7fafcbec125473b`, passed the production image build, non-root runtime smoke test, CycloneDX SBOM generation and strict Trivy HIGH/CRITICAL gate. The retained `fraudlens-container-security` artifact is ID `18451931267`, digest `sha256:be3aa4c15978e9d8ddbcdd53e59a576f4fa4698ea242f48585f1e65786cc5729`; see [docs/CONTAINER_SECURITY.md](CONTAINER_SECURITY.md) for the record. A passed gate is point-in-time evidence, not a production security certification.
 
 ## Verification evidence
 
 The CI workflow for this branch runs the pytest suite under Python 3.11, 3.12 and 3.13, Ruff, Bandit and pip-audit. A PostgreSQL 16 service job applies migrations as a separate migration identity, tests RLS and privilege boundaries under a restricted runtime identity, performs a custom-format backup/restore and repeats tenant-isolation checks against the restored database.
 
-Latest fully green CI checkpoint before the Sentinel failover test was introduced: https://github.com/delulu-Subh/FraudLens/actions/runs/53259505994. The Sentinel job is tracked separately and must pass before this branch's next full-green checkpoint.
+Latest fully green CI checkpoint, run #933: https://github.com/delulu-Subh/FraudLens/actions/runs/53262755355. It includes Python 3.11–3.13, Redis Streams, PostgreSQL migration/RLS/backup-restore, real Redis Sentinel primary promotion and application-breaker recovery, and the strict container-security gate.
 
 CI evidence is not equivalent to a production penetration test, issuer security review, performance certification, failover exercise or compliance assessment.
 

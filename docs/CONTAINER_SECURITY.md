@@ -18,26 +18,26 @@ The Python dependency audit (`pip-audit --skip-editable`) is a different control
 
 ## Latest verified scan
 
-The most recent fully green container-security job at this checkpoint was workflow run #925, on feature-branch commit `8baded955611eab40faf002f576112fdbef9599d`:
+The latest fully green container-security job was CI run #933 on feature-branch commit \`d6bfb4b09e4ebda947c4c1eff7fafcbec125473b\`:
 
-https://github.com/delulu-Subh/FraudLens/actions/runs/53259505994
+https://github.com/delulu-Subh/FraudLens/actions/runs/53262755355
 
 - Production image build: passed.
 - Minimal runtime import smoke test: passed.
 - Non-root runtime identity: passed.
 - CycloneDX SBOM generation: passed.
-- Trivy HIGH/CRITICAL gate: passed with zero HIGH or CRITICAL gate-blocking findings.
-- The scan used the configured strict gate; no CVE suppression or `--ignore-unfixed` exception is configured.
+- Trivy HIGH/CRITICAL gate: passed.
+- The scanner targeted the Wolfi OS packages and Python dependencies with the configured strict gate; no suppression or \`--ignore-unfixed\` exception is configured.
 
-The retained workflow artifact is `fraudlens-container-security` (artifact ID `18450810536`, size 201,385 bytes, expiry 2027-01-16T06:26:33Z). It contains `fraudlens-sbom.cdx.json` and `fraudlens-trivy.json`. Artifact digest:
+The retained workflow artifact is \`fraudlens-container-security\` (artifact ID \`18451931267\`, size 201,416 bytes, expiry 2027-01-16T06:58:53Z). It contains \`fraudlens-sbom.cdx.json\` and \`fraudlens-trivy.json\`. Artifact digest:
 
-`sha256:ed3930b0ecc096d47c5a42a152883a473edb72b13852e98284d8e9689689e6a3`
+\`sha256:be3aa4c15978e9d8ddbcdd53e59a576f4fa4698ea242f48585f1e65786cc5729\`
 
-This run supersedes the prior #910 checkpoint below; the #910 image metadata is kept as historical context. Every new release candidate must be built and scanned again, and its exact image digest and reports retained.
+This run supersedes the prior #925 checkpoint below; the #925 image metadata is kept as historical context. Every new release candidate must be built and scanned again, and its exact image digest and reports retained.
 
-The image uses a multi-stage Chainguard Python build: `cgr.dev/chainguard/python:latest-dev` for the builder and `cgr.dev/chainguard/python:latest` for the runtime. The runtime image is configured to run as `nonroot`.
+The image uses a multi-stage Chainguard Python build: \`cgr.dev/chainguard/python:latest-dev\` for the builder and \`cgr.dev/chainguard/python:latest\` for the runtime. The runtime image is configured to run as \`nonroot\`.
 
-A zero-finding result means that this Trivy version and vulnerability database did not identify HIGH or CRITICAL findings in the scanned image at that point in time. It does not prove absence of unknown vulnerabilities, application-level defects, configuration weaknesses, or vulnerabilities introduced by later base-image updates. The floating `latest` tags also mean that later builds can resolve to different image contents; each release candidate must be scanned and its exact image digest and reports retained.
+A passed Trivy gate is point-in-time evidence for the scanner version and vulnerability database used in CI. It does not prove absence of unknown vulnerabilities, application-level defects, configuration weaknesses, or vulnerabilities introduced by later base-image updates. The floating \`latest\` tags can resolve to different image contents; each release candidate must be scanned and its exact image digest and reports retained.
 
 ## Historical scan evidence
 

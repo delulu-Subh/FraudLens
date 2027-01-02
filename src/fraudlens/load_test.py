@@ -17,7 +17,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
@@ -222,7 +222,14 @@ def _post_one(
     include_development_features: bool,
     timeout_seconds: float,
     token_provider: Callable[[], str] | None = None,
+    scheduled_at: float | None = None,
 ) -> dict[str, Any]:
+    worker_started = time.perf_counter()
+    schedule_lag_ms = (
+        max(0.0, (worker_started - scheduled_at) * 1000)
+        if scheduled_at is not None
+        else None
+    )
     payload = build_event_payload(
         template,
         include_development_features=include_development_features,
@@ -267,6 +274,7 @@ def _post_one(
         "status": status,
         "error_type": error_type,
         "latency_ms": elapsed_ms,
+        "schedule_lag_ms": schedule_lag_ms,
         "success": status is not None and 200 <= status < 300,
     }
 
@@ -281,75 +289,156 @@ def run_load_test(
     timeout_seconds: float,
     include_development_features: bool = False,
     token_provider: Callable[[], str] | None = None,
+    target_rps: float | None = None,
+    max_in_flight: int | None = None,
 ) -> dict[str, Any]:
-    if requests < 1 or concurrency < 1:
+    if (
+        isinstance(requests, bool)
+        or not isinstance(requests, int)
+        or requests < 1
+        or isinstance(concurrency, bool)
+        or not isinstance(concurrency, int)
+        or concurrency < 1
+    ):
         raise ValueError("requests and concurrency must be positive integers.")
     _validate_base_url(base_url)
-    if timeout_seconds <= 0:
-        raise ValueError("timeout_seconds must be positive.")
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or not math.isfinite(timeout_seconds)
+        or timeout_seconds <= 0
+    ):
+        raise ValueError("timeout_seconds must be a finite positive number.")
     if not token and token_provider is None:
         raise ValueError("A static producer access token or OAuth token provider is required.")
+
+    if target_rps is not None and (
+        isinstance(target_rps, bool)
+        or not isinstance(target_rps, (int, float))
+        or not math.isfinite(target_rps)
+        or target_rps <= 0
+    ):
+        raise ValueError("target_rps must be a finite positive number when supplied.")
+    if max_in_flight is None:
+        max_in_flight = concurrency * 2
+    if (
+        isinstance(max_in_flight, bool)
+        or not isinstance(max_in_flight, int)
+        or max_in_flight < concurrency
+    ):
+        raise ValueError("max_in_flight must be an integer greater than or equal to concurrency.")
+
+    target_rate = float(target_rps) if target_rps is not None else None
+    interval_seconds = 1.0 / target_rate if target_rate is not None else None
     endpoint = f"{base_url.rstrip('/')}/api/transactions"
     started = time.perf_counter()
+    next_due = started
     results: list[dict[str, Any]] = []
+    pending = set()
+    max_in_flight_observed = 0
 
-    # Bound queued futures to avoid creating one Future per request for large runs.
-    batch_size = max(concurrency, concurrency * 4)
+    def collect(done) -> None:
+        for future in done:
+            pending.remove(future)
+            results.append(future.result())
+
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
-        remaining = requests
-        while remaining:
-            batch_count = min(batch_size, remaining)
-            futures = [
-                executor.submit(
-                    _post_one,
-                    endpoint,
-                    token,
-                    template,
-                    include_development_features,
-                    timeout_seconds,
-                    token_provider,
-                )
-                for _ in range(batch_count)
-            ]
-            for future in as_completed(futures):
-                results.append(future.result())
-            remaining -= batch_count
+        for _ in range(requests):
+            scheduled_at = None
+            if target_rate is not None:
+                while True:
+                    remaining = next_due - time.perf_counter()
+                    if remaining <= 0:
+                        break
+                    if pending:
+                        done, _ = wait(
+                            pending,
+                            timeout=remaining,
+                            return_when=FIRST_COMPLETED,
+                        )
+                        if done:
+                            collect(done)
+                    else:
+                        time.sleep(remaining)
+                scheduled_at = next_due
+
+            while len(pending) >= max_in_flight:
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                collect(done)
+
+            submitted_at = time.perf_counter()
+            future = executor.submit(
+                _post_one,
+                endpoint,
+                token,
+                template,
+                include_development_features,
+                float(timeout_seconds),
+                token_provider,
+                scheduled_at,
+            )
+            pending.add(future)
+            max_in_flight_observed = max(max_in_flight_observed, len(pending))
+
+            if interval_seconds is not None:
+                # Saturation shifts the schedule forward rather than emitting catch-up bursts.
+                next_due = max(next_due, submitted_at) + interval_seconds
+
+        while pending:
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            collect(done)
 
     elapsed_seconds = time.perf_counter() - started
     latencies = [float(item["latency_ms"]) for item in results]
+    schedule_lags = [
+        float(item["schedule_lag_ms"])
+        for item in results
+        if item.get("schedule_lag_ms") is not None
+    ]
     status_counts = Counter(
         str(item["status"]) if item["status"] is not None else f"network:{item['error_type']}"
         for item in results
     )
     successful = sum(1 for item in results if item["success"])
     failed = len(results) - successful
+
+    def summarize(values: list[float]) -> dict[str, float | None]:
+        return {
+            "min": round(min(values), 3) if values else None,
+            "mean": round(statistics.fmean(values), 3) if values else None,
+            "p50": round(percentile(values, 50), 3) if values else None,
+            "p95": round(percentile(values, 95), 3) if values else None,
+            "p99": round(percentile(values, 99), 3) if values else None,
+            "max": round(max(values), 3) if values else None,
+        }
+
     return {
         "target": endpoint,
         "requests": len(results),
         "concurrency": concurrency,
+        "max_in_flight_limit": max_in_flight,
+        "max_in_flight_observed": max_in_flight_observed,
+        "rate_mode": "paced" if target_rate is not None else "closed_loop",
+        "target_requests_per_second": round(target_rate, 3) if target_rate is not None else None,
         "duration_seconds": round(elapsed_seconds, 3),
         "throughput_requests_per_second": round(len(results) / elapsed_seconds, 3)
         if elapsed_seconds > 0
         else 0,
         "successful_requests": successful,
         "failed_requests": failed,
-        "status_counts": dict(status_counts),
-        "latency_ms": {
-            "min": round(min(latencies), 3) if latencies else None,
-            "mean": round(statistics.fmean(latencies), 3) if latencies else None,
-            "p50": round(percentile(latencies, 50), 3) if latencies else None,
-            "p95": round(percentile(latencies, 95), 3) if latencies else None,
-            "p99": round(percentile(latencies, 99), 3) if latencies else None,
-            "max": round(max(latencies), 3) if latencies else None,
-        },
+        "status_counts": dict(sorted(status_counts.items())),
+        "latency_ms": summarize(latencies),
+        "schedule_lag_ms": summarize(schedule_lags),
         "retries": 0,
         "notes": [
-            "Latency includes the HTTP response body read.",
+            "Latency includes the HTTP response body read; it excludes client-side payload construction.",
             "No retry is performed; non-2xx and network failures count as failures.",
+            "Paced mode submits at the requested target rate, bounded by max_in_flight; it does not send catch-up bursts.",
+            "Schedule lag measures worker-start delay from each target submission slot; rising lag indicates offered load exceeds available client or service capacity.",
+            "Throughput is completed HTTP attempts per second over the full run, not payment-network authorization capacity.",
             "Use synthetic/anonymized events and an isolated local or staging environment.",
         ],
     }
-
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -359,6 +448,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--payload", type=Path, required=True, help="JSON file with schema_version and optional features.")
     parser.add_argument("--requests", type=int, default=1000, help="Number of events to send (default: 1000).")
     parser.add_argument("--concurrency", type=int, default=20, help="Concurrent requests (default: 20).")
+    parser.add_argument(
+        "--target-rps",
+        type=float,
+        help="Optional paced target request-start rate; omitted mode runs continuously at the concurrency limit.",
+    )
+    parser.add_argument(
+        "--max-in-flight",
+        type=int,
+        help="Maximum submitted but unfinished requests (default: 2 x concurrency; must be >= concurrency).",
+    )
     parser.add_argument("--timeout", type=float, default=10.0, help="Per-request timeout in seconds.")
     parser.add_argument("--output", type=Path, help="Optional path for the JSON results report.")
     parser.add_argument(
@@ -410,6 +509,8 @@ def main() -> int:
             concurrency=args.concurrency,
             timeout_seconds=args.timeout,
             include_development_features=args.include_development_features,
+            target_rps=args.target_rps,
+            max_in_flight=args.max_in_flight,
         )
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
