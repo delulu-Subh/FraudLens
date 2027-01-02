@@ -697,6 +697,68 @@ def test_feature_population_drift_is_separate_from_labelled_performance(tmp_path
     assert "1002.0" not in str(report)
 
 
+def test_feature_schema_mismatch_suppresses_psi_and_emits_contract_alert(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    evaluated_at = datetime(2027, 1, 2, 12, tzinfo=UTC)
+    latest_end = (evaluated_at - timedelta(hours=24)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    first_start = latest_end - timedelta(days=28)
+    index = 4000
+
+    for cohort_index in range(4):
+        created_at = first_start + timedelta(days=cohort_index * 7 + 2)
+        for row_index in range(20):
+            is_fraud = row_index < 10
+            label_code = "CONFIRMED_FRAUD" if is_fraud else "FALSE_POSITIVE"
+            payload = {
+                "amount": float(row_index + (500 if cohort_index == 3 else 0)),
+                "velocity": float(row_index % 5),
+            }
+            if cohort_index == 3 and row_index == 0:
+                payload["new_provider_field"] = 1.0
+            score = 0.9 if is_fraud else 0.1
+            _insert_realtime_case(
+                sessions,
+                ids=ids,
+                champion=champion,
+                challenger=challenger,
+                index=index,
+                label_code=label_code,
+                created_at=created_at,
+                shadow_score=score,
+                champion_score=score,
+                payload=payload,
+            )
+            index += 1
+
+    report = evaluate_matured_label_drift(
+        sessions,
+        tenant_id=ids["tenant"],
+        environment="testing",
+        cohort_count=4,
+        cohort_days=7,
+        baseline_cohorts=3,
+        maturation_hours=24,
+        minimum_labeled_events=20,
+        minimum_class_count=10,
+        minimum_feature_events=20,
+        evaluated_at=evaluated_at,
+    )
+
+    assert report["feature_drift"]["status"] == "FEATURE_SCHEMA_MISMATCH"
+    assert report["feature_drift"]["features"] == []
+    assert report["monitoring_domains"]["input_feature_drift"]["status"] == (
+        "FEATURE_SCHEMA_MISMATCH"
+    )
+    assert report["monitoring_domains"]["labelled_model_performance"]["status"] == (
+        "NO_DEGRADATION_ALERT"
+    )
+    assert {item["code"] for item in report["alerts"]} == {
+        "FEATURE_SCHEMA_OR_PAYLOAD_ISSUE"
+    }
+
+
 def test_matured_label_drift_suppresses_performance_alerts_without_baseline_evidence(tmp_path):
     sessions, ids, champion, challenger = _make_database(tmp_path)
     evaluated_at = datetime(2027, 1, 2, 12, tzinfo=UTC)
