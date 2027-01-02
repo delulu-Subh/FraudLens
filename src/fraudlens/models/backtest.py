@@ -295,6 +295,7 @@ def run_walk_forward_backtest(
     entity_column: str | None = None,
     bootstrap_replicates: int = 200,
     time_block_size: int | None = None,
+    entity_disjoint: bool = False,
 ) -> dict:
     """Fit, calibrate, threshold and evaluate on four separate chronological blocks.
 
@@ -310,6 +311,10 @@ def run_walk_forward_backtest(
         raise ValueError("review_capacity must be non-negative.")
     if random_state < 0:
         raise ValueError("random_state must be non-negative.")
+    if not isinstance(entity_disjoint, bool):
+        raise ValueError("entity_disjoint must be a boolean.")
+    if entity_disjoint and entity_column is None:
+        raise ValueError("entity_disjoint requires entity_column.")
     if isinstance(bootstrap_replicates, bool) or not isinstance(bootstrap_replicates, int) or bootstrap_replicates < 0:
         raise ValueError("bootstrap_replicates must be a non-negative integer.")
     if bootstrap_replicates not in (0,) and bootstrap_replicates < 30:
@@ -373,6 +378,7 @@ def run_walk_forward_backtest(
         n_splits=n_splits,
         min_train_fraction=min_train_fraction,
         entity_column=entity_column,
+        entity_disjoint=entity_disjoint,
     )
     requested_models = model_names or list(DEFAULT_BACKTEST_MODELS)
     if not requested_models or len(set(requested_models)) != len(requested_models):
@@ -530,7 +536,7 @@ def run_walk_forward_backtest(
                             "method": "whole_entity_cluster_bootstrap_conditioned_on_cluster_label_composition",
                             "entity_count": int(split.entity_test.nunique()),
                             "accounts_for_time_block_dependence": False,
-                            "train_test_entity_disjointness_checked": False,
+                            "train_test_entity_disjointness_checked": bool(entity_disjoint),
                             "entity_values_included_in_report": False,
                             "conditional_on_cluster_class_composition": True,
                             "intervals": entity_intervals,
@@ -595,6 +601,7 @@ def run_walk_forward_backtest(
                     "fold": fold_index + 1,
                     "model": model_name,
                     "split_strategy": split.strategy,
+                    "split_metadata": split.split_metadata,
                     "train_period": _period_summary(
                         split.X_train, time_column, time_ranges.get("train")
                     ),
@@ -643,7 +650,7 @@ def run_walk_forward_backtest(
     validation_leaderboard = _validation_leaderboard(summaries)
     cost_sensitivity = _cost_sensitivity_report(cost_sensitivity_rows)
     return {
-        "schema_version": 5,
+        "schema_version": 6,
         "created_at": datetime.now(UTC).isoformat(),
         "dataset_sha256": canonical_hash,
         "dataset_profile": profile.__dict__,
@@ -678,8 +685,9 @@ def run_walk_forward_backtest(
             "entity_column": entity_column,
             "bootstrap_replicates": int(bootstrap_replicates),
             "time_block_size": time_block_size,
+            "entity_disjoint": bool(entity_disjoint),
             "time_block_size_policy": "ceil_cube_root_timestamp_groups" if time_block_size is None else "user_supplied_timestamp_groups",
-            "uncertainty_methods": (["moving_block_bootstrap_timestamp_groups"] if bootstrap_replicates else []) + (["whole_entity_cluster_bootstrap"] if bootstrap_replicates and entity_column else []),
+            "uncertainty_methods": (["moving_block_bootstrap_timestamp_groups"] if bootstrap_replicates else []) + (["whole_entity_cluster_bootstrap"] if bootstrap_replicates and entity_column else []) + (["crossed_moving_time_block_entity_cluster_product_weight_bootstrap"] if bootstrap_replicates and entity_column else []),
         },
         "fold_results": fold_results,
         "model_summary": summaries,
@@ -693,8 +701,9 @@ def run_walk_forward_backtest(
             "Fold-local sigmoid calibrators can differ; probabilities are not pooled across folds.",
             "Time-block intervals are conditional on each held-out fold, its fitted model and its validation-selected threshold; they do not include model-refit or threshold-selection uncertainty.",
             "Moving-block intervals assume locally stable dependence within each held-out window and are suppressed when too few timestamp groups or successful class-support replicates exist.",
-            "Entity-cluster intervals condition on observed cluster label-composition strata and do not enforce entity-disjoint training/test periods or account for temporal dependence.",
-            "Entity-cluster and time-block intervals are separate marginal diagnostics; neither accounts for the other dependence dimension, and no joint time/entity interval is claimed.",
+            "Entity-cluster intervals condition on observed cluster label-composition strata and do not enforce entity-disjoint periods unless the explicit purged entity-disjoint option is enabled.",
+            "The crossed time/entity bootstrap is a research diagnostic conditional on fixed models and thresholds; its percentile bounds are not guaranteed to have nominal coverage under arbitrary dependence or regime change.",
+            "Entity-disjoint walk-forward mode purges every entity whose observed history crosses a fold partition boundary; this can materially reduce usable data and cause a fold to fail class-support checks.",
             "Costs are user-supplied assumptions, not verified bank economics.",
             "Cost-sensitivity scenarios normalize false-positive cost to 1.0 and vary false-negative cost by the configured ratio; rankings are validation-only and scenario outputs are not verified bank economics.",
             "No model or threshold is selected using a fold's future test outcomes.",
