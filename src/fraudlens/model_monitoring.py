@@ -588,6 +588,17 @@ def _compare_feature_populations(
             "interpretation": "Input feature schemas differ; PSI comparison is suppressed.",
         }
 
+    if reference["source_schema_versions"] != current["source_schema_versions"]:
+        return {
+            "status": "SOURCE_SCHEMA_VERSION_MISMATCH",
+            "reference_event_count": len(reference_events),
+            "current_event_count": len(current_events),
+            "reference_source_schema_versions": reference["source_schema_versions"],
+            "current_source_schema_versions": current["source_schema_versions"],
+            "features": [],
+            "interpretation": "Source schema versions differ; PSI comparison is suppressed because field semantics may have changed.",
+        }
+
     results = []
     for column in reference["feature_columns"]:
         ref_values = reference["frame"][column].to_numpy(dtype=float)
@@ -932,6 +943,7 @@ def evaluate_matured_label_drift(
                 })
             elif feature_drift["status"] in {
                 "FEATURE_SCHEMA_MISMATCH",
+                "SOURCE_SCHEMA_VERSION_MISMATCH",
                 "FEATURE_PAYLOAD_UNAVAILABLE",
                 "PROHIBITED_FEATURE_NAMES",
             }:
