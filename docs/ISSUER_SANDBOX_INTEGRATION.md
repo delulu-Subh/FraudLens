@@ -11,7 +11,7 @@ This is an application-defined integration contract. It does not mean a bank, ca
 The issuer or processor integration owner must provide:
 
 - A sandbox HTTPS base URL and a service token with read-only access to the requested tenant / producer transaction feature endpoint.
-- A client certificate and private key for mTLS, plus the CA certificate used to validate the issuer server certificate.
+- A client certificate and private key for mTLS, plus the CA certificate used to validate the issuer server certificate. The client certificate must be currently valid, include the TLS clientAuth EKU and match the mounted private key; the issuer CA file must contain a currently valid CA certificate.
 - An Ed25519 response-verification public key and stable key ID, exchanged through an authenticated channel.
 - A stable source-system identifier and a supported schema version.
 - A mapping from the deployed FraudLens model feature names to numeric paths below `facts`.

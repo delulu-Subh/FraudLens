@@ -14,8 +14,11 @@ from typing import Any, Protocol
 from urllib.parse import quote, urlsplit
 
 import requests
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from fraudlens.data.sensitive import reject_prohibited_sensitive_columns
 
@@ -103,6 +106,57 @@ def _normalize_timestamp(value: str) -> str:
 
 
 MAX_ISSUER_JSON_NESTING_DEPTH = 32
+
+
+def _validate_issuer_mtls_material(
+    client_certificate_file: str | Path,
+    client_key_file: str | Path,
+    ca_file: str | Path,
+) -> None:
+    """Fail closed on malformed, mismatched or expired issuer mTLS credentials."""
+    try:
+        client_certificate = x509.load_pem_x509_certificate(
+            Path(client_certificate_file).read_bytes()
+        )
+        client_private_key = serialization.load_pem_private_key(
+            Path(client_key_file).read_bytes(),
+            password=None,
+        )
+        issuer_ca = x509.load_pem_x509_certificate(Path(ca_file).read_bytes())
+        client_eku = client_certificate.extensions.get_extension_for_class(
+            x509.ExtendedKeyUsage
+        ).value
+        ca_constraints = issuer_ca.extensions.get_extension_for_class(
+            x509.BasicConstraints
+        ).value
+    except (OSError, ValueError, TypeError, x509.ExtensionNotFound):
+        raise RuntimeError(
+            "Issuer mTLS certificate, private key or CA bundle is invalid."
+        ) from None
+
+    now = datetime.now(UTC)
+    if not (
+        client_certificate.not_valid_before_utc <= now < client_certificate.not_valid_after_utc
+    ):
+        raise RuntimeError("Issuer mTLS client certificate is expired or not yet valid.")
+    if not (
+        issuer_ca.not_valid_before_utc <= now < issuer_ca.not_valid_after_utc
+        and ca_constraints.ca
+    ):
+        raise RuntimeError("Issuer CA certificate is not a currently valid CA certificate.")
+    if ExtendedKeyUsageOID.CLIENT_AUTH not in client_eku:
+        raise RuntimeError("Issuer mTLS client certificate must include the clientAuth EKU.")
+
+    certificate_public_key = client_certificate.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    private_key_public_key = client_private_key.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    if certificate_public_key != private_key_public_key:
+        raise RuntimeError("Issuer mTLS client certificate does not match its private key.")
 
 
 def _reject_sensitive_nested(value: Any) -> None:
@@ -240,6 +294,11 @@ class SignedIssuerRestFeatureProvider:
         for path in (response_public_key_file, client_certificate_file, client_key_file, ca_file):
             if not Path(path).is_file():
                 raise RuntimeError("An issuer trust or mTLS certificate file is missing.")
+        _validate_issuer_mtls_material(
+            client_certificate_file,
+            client_key_file,
+            ca_file,
+        )
 
         try:
             public_key = load_pem_public_key(Path(response_public_key_file).read_bytes())

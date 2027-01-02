@@ -7,11 +7,10 @@ from pathlib import Path
 
 import pytest
 import requests
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.serialization import (
-    Encoding,
-    PublicFormat,
-)
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import Ed25519PrivateKey, rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from fraudlens.feature_provider import (
     FeatureProviderError,
@@ -20,6 +19,60 @@ from fraudlens.feature_provider import (
     _canonical_json,
     validate_provider_result,
 )
+
+
+_MTLS_CLIENT_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_MTLS_OTHER_CLIENT_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_MTLS_CA_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def _certificate_pem(private_key, *, common_name, not_before, not_after, is_ca, client_auth=False):
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(not_before)
+        .not_valid_after(not_after)
+        .add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True)
+    )
+    if client_auth:
+        builder = builder.add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]),
+            critical=False,
+        )
+    return builder.sign(private_key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+
+
+def _valid_mtls_material(*, expired_client_certificate=False):
+    now = datetime.now(UTC).replace(tzinfo=None)
+    client_not_after = now - timedelta(days=1) if expired_client_certificate else now + timedelta(days=365)
+    client_not_before = now - timedelta(days=10)
+    ca_not_before = now - timedelta(days=365)
+    ca_not_after = now + timedelta(days=3650)
+    client_certificate = _certificate_pem(
+        _MTLS_CLIENT_KEY,
+        common_name="fraudlens-test-client",
+        not_before=client_not_before,
+        not_after=client_not_after,
+        is_ca=False,
+        client_auth=True,
+    )
+    ca_certificate = _certificate_pem(
+        _MTLS_CA_KEY,
+        common_name="fraudlens-test-issuer-ca",
+        not_before=ca_not_before,
+        not_after=ca_not_after,
+        is_ca=True,
+    )
+    client_private_key = _MTLS_CLIENT_KEY.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    return client_certificate, client_private_key, ca_certificate
 
 
 class FakeResponse:
@@ -40,7 +93,14 @@ class FakeResponse:
         return None
 
 
-def _signed_provider(tmp_path: Path, *, mutate=None, signed_at=None):
+def _signed_provider(
+    tmp_path: Path,
+    *,
+    mutate=None,
+    signed_at=None,
+    expired_client_certificate=False,
+    mismatched_client_key=False,
+):
     private_key = Ed25519PrivateKey.generate()
     public_path = tmp_path / "issuer-response-public.pem"
     cert_path = tmp_path / "client.crt"
@@ -49,9 +109,20 @@ def _signed_provider(tmp_path: Path, *, mutate=None, signed_at=None):
     public_path.write_bytes(
         private_key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
     )
-    cert_path.write_text("test certificate placeholder", encoding="utf-8")
-    key_path.write_text("test key placeholder", encoding="utf-8")
-    ca_path.write_text("test CA placeholder", encoding="utf-8")
+    client_certificate, client_private_key, ca_certificate = _valid_mtls_material(
+        expired_client_certificate=expired_client_certificate,
+    )
+    cert_path.write_bytes(client_certificate)
+    if mismatched_client_key:
+        other_key = _MTLS_OTHER_CLIENT_KEY.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        key_path.write_bytes(other_key)
+    else:
+        key_path.write_bytes(client_private_key)
+    ca_path.write_bytes(ca_certificate)
 
     now = datetime.now(UTC)
     envelope = {
@@ -377,3 +448,13 @@ def test_signed_issuer_adapter_bounds_nested_facts_depth(tmp_path):
     )
     with pytest.raises(FeatureProviderError, match="nesting exceeds the 32-level"):
         _invoke_provider(provider, envelope)
+
+
+def test_signed_issuer_adapter_rejects_mismatched_mtls_client_key(tmp_path):
+    with pytest.raises(RuntimeError, match="does not match its private key"):
+        _signed_provider(tmp_path, mismatched_client_key=True)
+
+
+def test_signed_issuer_adapter_rejects_expired_mtls_client_certificate(tmp_path):
+    with pytest.raises(RuntimeError, match="expired or not yet valid"):
+        _signed_provider(tmp_path, expired_client_certificate=True)
