@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 from sklearn.metrics import (
     average_precision_score,
     brier_score_loss,
@@ -256,6 +257,202 @@ def bootstrap_metric_intervals(
             interval["conditional_on_test_class_counts"] = True
         intervals[name] = interval
     return intervals
+
+
+
+def time_block_bootstrap_metric_intervals(
+    y_true,
+    scores,
+    threshold: float,
+    time_groups,
+    false_positive_cost: float = 5.0,
+    false_negative_cost: float = 500.0,
+    *,
+    n_bootstrap: int = 200,
+    random_state: int = 42,
+    confidence_level: float = 0.95,
+    block_size: int | None = None,
+    min_class_count: int = 5,
+) -> dict:
+    """Estimate fixed-model test-metric uncertainty by resampling contiguous time blocks.
+
+    Rows sharing a timestamp are kept together. Blocks consist of consecutive
+    distinct timestamp groups and are sampled with replacement. Class prevalence
+    is allowed to vary; this is deliberately not a class-stratified bootstrap.
+    The fitted model and validation-selected threshold remain fixed.
+
+    The intervals are conditional on this test window. They do not include
+    model-refit, threshold-selection, between-fold or entity-cluster uncertainty.
+    """
+    y = np.asarray(y_true, dtype=int)
+    values = np.asarray(scores, dtype=float)
+    times = pd.Series(time_groups)
+    if y.ndim != 1 or values.ndim != 1 or len(y) != len(values) or len(y) == 0:
+        raise ValueError("y_true and scores must be one-dimensional arrays of equal, non-zero length.")
+    if times.ndim != 1 or len(times) != len(y):
+        raise ValueError("time_groups must be a one-dimensional array matching y_true.")
+    if times.isna().any():
+        raise ValueError("time_groups must not contain missing values.")
+    if not np.isfinite(values).all():
+        raise ValueError("Scores must be finite.")
+    if not set(np.unique(y)).issubset({0, 1}) or len(np.unique(y)) != 2:
+        raise ValueError("Bootstrap requires both binary classes 0 and 1.")
+    if isinstance(n_bootstrap, bool) or not isinstance(n_bootstrap, (int, np.integer)) or n_bootstrap < 30:
+        raise ValueError("n_bootstrap must be an integer of at least 30.")
+    if isinstance(min_class_count, bool) or not isinstance(min_class_count, int) or min_class_count < 1:
+        raise ValueError("min_class_count must be a positive integer.")
+    if not np.isfinite(threshold):
+        raise ValueError("threshold must be finite.")
+    if (
+        not np.isfinite(false_positive_cost)
+        or not np.isfinite(false_negative_cost)
+        or false_positive_cost < 0
+        or false_negative_cost < 0
+    ):
+        raise ValueError("Misclassification costs must be finite and non-negative.")
+    if not np.isfinite(confidence_level) or not 0 < confidence_level < 1:
+        raise ValueError("confidence_level must be between 0 and 1.")
+
+    try:
+        order = times.sort_values(kind="mergesort").index.to_numpy(dtype=int)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("time_groups must be chronologically sortable.") from exc
+    sorted_times = times.iloc[order].reset_index(drop=True)
+    group_codes, unique_times = pd.factorize(sorted_times, sort=False)
+    group_count = int(len(unique_times))
+    if group_count < 10:
+        return {
+            "status": "insufficient_timestamp_groups",
+            "method": "moving_block_bootstrap_timestamp_groups",
+            "timestamp_group_count": group_count,
+            "minimum_timestamp_groups": 10,
+            "intervals": {},
+        }
+
+    if block_size is None:
+        selected_block_size = max(2, int(np.ceil(group_count ** (1.0 / 3.0))))
+        block_size_policy = "ceil_cube_root_timestamp_groups"
+    else:
+        if isinstance(block_size, bool) or not isinstance(block_size, (int, np.integer)) or block_size < 1:
+            raise ValueError("block_size must be a positive integer or None.")
+        if block_size > group_count:
+            raise ValueError("block_size cannot exceed the number of timestamp groups.")
+        selected_block_size = int(block_size)
+        block_size_policy = "user_supplied_timestamp_groups"
+
+    row_groups = [
+        order[np.flatnonzero(group_codes == group_index)]
+        for group_index in range(group_count)
+    ]
+    number_of_blocks = int(np.ceil(group_count / selected_block_size))
+    rng = np.random.default_rng(random_state)
+    metric_names = (
+        "average_precision",
+        "roc_auc",
+        "precision",
+        "recall",
+        "f1",
+        "alert_rate",
+        "fraud_rate",
+        "estimated_operating_cost_per_1000_rows",
+    )
+    samples: dict[str, list[float]] = {name: [] for name in metric_names}
+    invalid_reasons = {
+        "insufficient_class_support": 0,
+        "metric_evaluation_error": 0,
+    }
+    sampled_row_counts: list[int] = []
+
+    for _ in range(int(n_bootstrap)):
+        starts = rng.integers(
+            0,
+            group_count - selected_block_size + 1,
+            size=number_of_blocks,
+        )
+        selected_groups = np.concatenate(
+            [
+                np.arange(start, start + selected_block_size, dtype=int)
+                for start in starts
+            ]
+        )[:group_count]
+        sampled_indices = np.concatenate([row_groups[index] for index in selected_groups])
+        sampled_y = y[sampled_indices]
+        positive_count = int(np.sum(sampled_y == 1))
+        negative_count = int(np.sum(sampled_y == 0))
+        if positive_count < min_class_count or negative_count < min_class_count:
+            invalid_reasons["insufficient_class_support"] += 1
+            continue
+        try:
+            metrics = evaluate_scores(
+                sampled_y,
+                values[sampled_indices],
+                threshold,
+                false_positive_cost,
+                false_negative_cost,
+            )
+        except (ValueError, FloatingPointError):
+            invalid_reasons["metric_evaluation_error"] += 1
+            continue
+        row_count = int(len(sampled_indices))
+        sampled_row_counts.append(row_count)
+        for name in metric_names:
+            if name == "estimated_operating_cost_per_1000_rows":
+                metric_value = float(metrics["estimated_operating_cost"]) / row_count * 1000.0
+            else:
+                metric_value = float(metrics[name])
+            if np.isfinite(metric_value):
+                samples[name].append(metric_value)
+            else:
+                invalid_reasons["metric_evaluation_error"] += 1
+                break
+
+    valid_replicates = min((len(values) for values in samples.values()), default=0)
+    minimum_valid = int(np.ceil(int(n_bootstrap) * 0.80))
+    result = {
+        "status": "available" if valid_replicates >= minimum_valid else "insufficient_valid_replicates",
+        "method": "moving_block_bootstrap_timestamp_groups",
+        "resampling_unit": "contiguous_timestamp_group_blocks",
+        "timestamp_group_count": group_count,
+        "time_block_size": selected_block_size,
+        "time_block_size_policy": block_size_policy,
+        "requested_replicates": int(n_bootstrap),
+        "valid_replicates": int(valid_replicates),
+        "invalid_replicates": int(n_bootstrap) - int(valid_replicates),
+        "minimum_valid_replicates": minimum_valid,
+        "minimum_class_count_per_replicate": int(min_class_count),
+        "invalid_reasons": invalid_reasons,
+        "confidence_level": float(confidence_level),
+        "conditional_on_test_window": True,
+        "model_and_threshold_fixed": True,
+        "class_prevalence_conditioned": False,
+        "accounts_for_entity_cluster_dependence": False,
+        "mean_bootstrap_sample_rows": (
+            float(np.mean(sampled_row_counts)) if sampled_row_counts else None
+        ),
+        "intervals": {},
+    }
+    if valid_replicates < minimum_valid:
+        return result
+
+    point = evaluate_scores(y, values, threshold, false_positive_cost, false_negative_cost)
+    alpha = (1.0 - confidence_level) / 2.0
+    intervals = {}
+    for name in metric_names:
+        observations = np.asarray(samples[name], dtype=float)
+        if name == "estimated_operating_cost_per_1000_rows":
+            estimate = float(point["estimated_operating_cost"]) / len(y) * 1000.0
+        else:
+            estimate = float(point[name])
+        lower, upper = np.quantile(observations, [alpha, 1.0 - alpha])
+        intervals[name] = {
+            "estimate": estimate,
+            "lower": float(lower),
+            "upper": float(upper),
+            "valid_replicates": int(len(observations)),
+            "confidence_level": float(confidence_level),
+        }
+    result["intervals"] = intervals
+    return result
 
 
 def choose_cost_threshold(
