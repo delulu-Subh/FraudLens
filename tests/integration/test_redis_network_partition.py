@@ -8,7 +8,6 @@ import uuid
 
 import pytest
 
-
 MASTER_NAME = "fraudlens-master"
 REDIS_PORT = 6379
 

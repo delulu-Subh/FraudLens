@@ -587,10 +587,6 @@ jobs:
           fi
       - name: Exercise live-primary partition, stale-writer fencing and Sentinel recovery
         run: pytest -q tests/integration/test_redis_network_partition.py
-      - name: Print Ruff's canonical import fix for the partition test
-        run: |
-          ruff check --fix tests/integration/test_redis_network_partition.py || true
-          git --no-pager diff -- tests/integration/test_redis_network_partition.py
       - name: Lint network-partition and broker-client tests
         run: ruff check tests/integration/test_redis_network_partition.py tests/test_broker_client.py
       - name: Capture network-partition diagnostics
