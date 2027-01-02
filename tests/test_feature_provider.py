@@ -352,3 +352,28 @@ def test_signed_issuer_adapter_rejects_missing_mapped_feature(tmp_path):
     )
     with pytest.raises(FeatureProviderError, match="missing a mapped feature"):
         _invoke_provider(provider, envelope)
+
+
+def test_signed_issuer_adapter_rejects_excessive_json_nesting(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(tmp_path)
+    response = RawIssuerResponse(b"[" * 2000 + b"0" + b"]" * 2000)
+    provider.request_get = lambda _url, **_kwargs: response
+
+    with pytest.raises(FeatureProviderError, match="lookup failed"):
+        _invoke_provider(provider, envelope)
+    assert response.closed is True
+
+
+def test_signed_issuer_adapter_bounds_nested_facts_depth(tmp_path):
+    def add_deep_nested_value(payload):
+        nested = {"leaf": 1}
+        for _ in range(40):
+            nested = {"node": nested}
+        payload["facts"]["metadata"] = nested
+
+    provider, envelope, _signed, _calls = _signed_provider(
+        tmp_path,
+        mutate=add_deep_nested_value,
+    )
+    with pytest.raises(FeatureProviderError, match="nesting exceeds the 32-level"):
+        _invoke_provider(provider, envelope)

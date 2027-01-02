@@ -179,6 +179,7 @@ x-fraudlens-signature-contract:
   limits:
     maximum-response-bytes: 1048576
     maximum-facts-properties: 128
+    maximum-nesting-depth: 32
   response-identity:
     must-match-request:
       - tenant_id

@@ -102,19 +102,28 @@ def _normalize_timestamp(value: str) -> str:
     return _parse_aware_timestamp(value, "event_time").isoformat()
 
 
+MAX_ISSUER_JSON_NESTING_DEPTH = 32
+
+
 def _reject_sensitive_nested(value: Any) -> None:
-    if isinstance(value, dict):
-        try:
-            reject_prohibited_sensitive_columns(value.keys())
-        except ValueError:
+    """Reject prohibited fields iteratively and bound the accepted JSON tree depth."""
+    pending: list[tuple[Any, int]] = [(value, 0)]
+    while pending:
+        current, depth = pending.pop()
+        if depth > MAX_ISSUER_JSON_NESTING_DEPTH:
             raise FeatureProviderError(
-                "Issuer response contains prohibited payment or authentication fields."
-            ) from None
-        for child in value.values():
-            _reject_sensitive_nested(child)
-    elif isinstance(value, list):
-        for child in value:
-            _reject_sensitive_nested(child)
+                "Issuer response nesting exceeds the 32-level contract limit."
+            )
+        if isinstance(current, dict):
+            try:
+                reject_prohibited_sensitive_columns(current.keys())
+            except ValueError:
+                raise FeatureProviderError(
+                    "Issuer response contains prohibited payment or authentication fields."
+                ) from None
+            pending.extend((child, depth + 1) for child in current.values())
+        elif isinstance(current, list):
+            pending.extend((child, depth + 1) for child in current)
 
 
 def validate_provider_output(features: Any, feature_columns: list[str]) -> dict[str, float]:
@@ -319,7 +328,7 @@ class SignedIssuerRestFeatureProvider:
             envelope = json.loads(bytes(content), object_pairs_hook=_unique_json_object)
         except FeatureProviderError:
             raise
-        except (requests.RequestException, OSError, ValueError):
+        except (requests.RequestException, OSError, ValueError, RecursionError):
             raise FeatureProviderError("Issuer source lookup failed or returned invalid JSON.") from None
         finally:
             if response is not None:
