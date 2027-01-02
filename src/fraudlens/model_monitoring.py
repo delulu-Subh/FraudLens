@@ -508,19 +508,19 @@ def _feature_psi(reference: np.ndarray, current: np.ndarray, bins: int = 10) -> 
 
     unique_reference = np.unique(reference)
     if len(unique_reference) == 1:
-        tolerance = max(abs(float(unique_reference[0])) * 1e-9, 1e-12)
-        return (
-            0.0
-            if np.all(np.abs(current - unique_reference[0]) <= tolerance)
-            else float("inf")
+        center = float(unique_reference[0])
+        tolerance = max(abs(center) * 1e-6, 1e-6)
+        edges = np.asarray(
+            [-np.inf, center - tolerance, center + tolerance, np.inf],
+            dtype=float,
         )
-
-    edges = np.unique(np.quantile(reference, np.linspace(0.0, 1.0, bins + 1)))
-    if len(edges) == 2:
-        midpoint = float(edges[0] + (edges[1] - edges[0]) / 2.0)
-        edges = np.asarray([-np.inf, midpoint, np.inf], dtype=float)
     else:
-        edges[0], edges[-1] = -np.inf, np.inf
+        edges = np.unique(np.quantile(reference, np.linspace(0.0, 1.0, bins + 1)))
+        if len(edges) == 2:
+            midpoint = float(edges[0] + (edges[1] - edges[0]) / 2.0)
+            edges = np.asarray([-np.inf, midpoint, np.inf], dtype=float)
+        else:
+            edges[0], edges[-1] = -np.inf, np.inf
 
     reference_counts = np.histogram(reference, bins=edges)[0].astype(float)
     current_counts = np.histogram(current, bins=edges)[0].astype(float)
@@ -594,25 +594,27 @@ def _compare_feature_populations(
         cur_values = current["frame"][column].to_numpy(dtype=float)
         ref_valid = ref_values[np.isfinite(ref_values)]
         cur_valid = cur_values[np.isfinite(cur_values)]
-        if len(ref_valid) < minimum_events or len(cur_valid) < minimum_events:
-            continue
-
         reference_missing_rate = float(1.0 - len(ref_valid) / len(ref_values))
         current_missing_rate = float(1.0 - len(cur_valid) / len(cur_values))
         missing_rate_delta = current_missing_rate - reference_missing_rate
-        psi = _feature_psi(ref_valid, cur_valid)
-        if psi is None:
-            feature_status = "not_comparable"
-        elif (
-            missing_rate_delta >= FEATURE_MISSINGNESS_DELTA_THRESHOLD
-            or psi >= FEATURE_DRIFT_THRESHOLD
-        ):
+        minimum_valid_for_psi = max(10, min(20, minimum_events))
+        psi = (
+            _feature_psi(ref_valid, cur_valid)
+            if len(ref_valid) >= minimum_valid_for_psi
+            and len(cur_valid) >= minimum_valid_for_psi
+            else None
+        )
+        if missing_rate_delta >= FEATURE_MISSINGNESS_DELTA_THRESHOLD:
+            feature_status = "drift"
+        elif psi is not None and psi >= FEATURE_DRIFT_THRESHOLD:
             feature_status = "drift"
         elif (
             abs(missing_rate_delta) >= FEATURE_MISSINGNESS_DELTA_THRESHOLD / 2
-            or psi >= FEATURE_DRIFT_WATCH_THRESHOLD
+            or (psi is not None and psi >= FEATURE_DRIFT_WATCH_THRESHOLD)
         ):
             feature_status = "watch"
+        elif psi is None:
+            feature_status = "not_comparable"
         else:
             feature_status = "stable"
 
