@@ -5,13 +5,13 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+import requests
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-import pytest
-import requests
 
 from fraudlens.feature_provider import (
     FeatureProviderError,
@@ -431,7 +431,7 @@ def test_signed_issuer_adapter_rejects_missing_mapped_feature(tmp_path):
 
 def test_signed_issuer_adapter_rejects_excessive_json_nesting(tmp_path):
     provider, envelope, _signed, _calls = _signed_provider(tmp_path)
-    response = RawIssuerResponse(b"[" * 2000 + b"0" + b"]" * 2000)
+    response = RawIssuerResponse(b"[" * 10000 + b"0" + b"]" * 10000)
     provider.request_get = lambda _url, **_kwargs: response
 
     with pytest.raises(FeatureProviderError, match="lookup failed"):
