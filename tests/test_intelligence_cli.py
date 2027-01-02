@@ -1,5 +1,6 @@
 from fraudlens.cli import build_parser
 
+
 def test_investigate_cli_exposes_network_analysis_controls():
     args = build_parser().parse_args(["investigate","--data","data/raw/financial_flows.csv","--review-threshold","25000","--contamination","0.03"])
     assert args.command == "investigate"

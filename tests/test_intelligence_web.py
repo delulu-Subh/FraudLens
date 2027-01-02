@@ -9,6 +9,7 @@ import pytest
 
 from fraudlens.config import Settings
 
+
 class MinimalModel:
     def predict_proba(self, frame):
         score = np.full(len(frame), 0.1, dtype=float)

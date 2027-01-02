@@ -107,11 +107,11 @@ def _graph(frame: pd.DataFrame) -> tuple[list[dict], list[set[str]], list[dict]]
     cycles: list[dict] = []
     seen: set[tuple[str, ...]] = set()
     for start in sorted(undirected):
-        def walk(node: str, path: list[str]) -> None:
+        def walk(node: str, path: list[str], cycle_start: str = start) -> None:
             if len(cycles) >= 40:
                 return
             for nxt in adjacency.get(node, []):
-                if nxt == start and len(path) in (2, 3):
+                if nxt == cycle_start and len(path) in (2, 3):
                     key = tuple(path)
                     if path[0] != min(path) or key in seen:
                         continue
@@ -126,9 +126,9 @@ def _graph(frame: pd.DataFrame) -> tuple[list[dict], list[set[str]], list[dict]]
                         "edge_amounts": [float(row["amount"]) for row in rows],
                         "total_edge_amount": float(sum(row["amount"] for row in rows)),
                     })
-                elif nxt not in path and len(path) < 3 and nxt >= start:
-                    walk(nxt, [*path, nxt])
-        walk(start, [start])
+                elif nxt not in path and len(path) < 3 and nxt >= cycle_start:
+                    walk(nxt, [*path, nxt], cycle_start)
+        walk(start, [start], start)
 
     components: list[set[str]] = []
     unseen = set(undirected)

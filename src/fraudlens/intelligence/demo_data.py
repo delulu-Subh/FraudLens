@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+
 def generate_demo_transactions(*, rows: int = 1_200, random_state: int = 42) -> pd.DataFrame:
     """Return synthetic routine traffic plus seeded network patterns."""
     if rows < 100 or rows > 100_000:

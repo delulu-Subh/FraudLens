@@ -6,6 +6,7 @@ import re
 import numpy as np
 import pandas as pd
 
+
 REQUIRED_COLUMNS = ("transaction_id", "event_time", "source_account", "destination_account", "amount")
 OPTIONAL_COLUMNS = ("currency", "source_country", "destination_country", "source_entity_id", "destination_entity_id")
 _FORBIDDEN_COLUMN_PARTS = ("card_number", "pan", "cvv", "cvc", "pin", "track_data", "password", "secret", "social_security", "ssn")

@@ -6,6 +6,7 @@ import pytest
 from fraudlens.intelligence import analyze_transactions, normalize_transactions
 from fraudlens.intelligence.demo_data import generate_demo_transactions
 
+
 def test_seeded_demo_contains_rapid_dispersal_and_circular_flow():
     frame = generate_demo_transactions(rows=160, random_state=4)
     assert len(frame) == 160

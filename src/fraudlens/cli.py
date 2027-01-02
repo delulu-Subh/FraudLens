@@ -7,7 +7,6 @@ import json
 from getpass import getpass
 from pathlib import Path
 
-import pandas as pd
 
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.data.loader import read_transactions
@@ -300,6 +299,7 @@ def main() -> None:
 
     if args.command == "investigate":
         import pandas as pd
+
         from fraudlens.intelligence import analyze_transactions
 
         if args.max_rows < 1:
