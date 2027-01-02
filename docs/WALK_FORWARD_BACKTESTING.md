@@ -46,6 +46,28 @@ The output adds walk_forward_backtest_cost_sensitivity.csv with one row per mode
 
 The default grid contains assumptions, not empirically calibrated bank loss functions. A model that ranks well under these ratios is not necessarily optimal under a real institution's fraud-loss, customer-friction, regulatory, recovery and investigator-workload economics. Sensitivity analysis reveals dependence on assumptions; it does not validate the assumptions.
 
+## Time-block and entity-cluster uncertainty
+
+Every fold can report a moving-block bootstrap over contiguous timestamp groups. The default uses 200 replicates and an automatic block length equal to the ceiling of the cube root of the number of distinct test timestamps. Override the block length (measured in distinct timestamp groups, not seconds/minutes) with:
+
+    fraudlens backtest --data data/raw/transactions.csv --target-column is_fraud --time-block-size 30
+
+The bootstrap resamples contiguous runs of timestamp groups with replacement. Rows sharing one timestamp are always kept together. It does not stratify by fraud label: prevalence is allowed to vary across resampled time blocks. A replicate is retained only when it contains at least five positive and five negative examples. At least 80% of requested replicates must satisfy this support rule for percentile intervals to be reported; otherwise the JSON marks the interval as insufficient. At least ten distinct timestamp groups are required.
+
+Intervals are reported for average precision, ROC-AUC, precision, recall, F1, alert rate, fraud rate and estimated operating cost per 1,000 sampled rows. Cost per 1,000 is used because unequal-sized timestamp groups can produce different row counts across block replicates.
+
+The model and threshold are held fixed. The interval is conditional on that fold's held-out test window and does not include estimator-refit variance, calibration variance, validation threshold-selection variance, or between-fold training-history variation. The moving-block bootstrap relies on a locally stable dependence structure within the test window; a regime shift or strong long-range dependence can invalidate that approximation. Treat the bounds as a time-dependence diagnostic, not a universal production confidence interval.
+
+When a stable entity identifier is supplied, FraudLens additionally reports the existing whole-entity cluster bootstrap:
+
+    fraudlens backtest --data data/raw/transactions.csv --target-column is_fraud --entity-column account_id --bootstrap-replicates 1000
+
+The identifier is validated, carried as split metadata and excluded from every model feature matrix. Entity intervals resample whole test entities within negative-only, positive-only and mixed-label cluster-composition strata, conditioning on the observed number of entities in each stratum. At least ten distinct entities are required. This addresses within-entity dependence in the test window, but it does not preserve temporal dependence.
+
+The time-block and entity-cluster intervals are deliberately reported separately. FraudLens does not combine them into a joint two-way time/entity interval. If the same accounts recur across multiple time blocks, neither marginal interval alone accounts for both dependence dimensions. The JSON explicitly reports joint uncertainty as not estimated.
+
+Set --bootstrap-replicates 0 to disable both resampling diagnostics. A report can also return an insufficient-support status instead of an interval; this is intentional and must not be interpreted as evidence of stability.
+
 ## Test metrics are reporting-only
 
 Each fold's test rows are scored only after the estimator, calibrator and threshold have been fitted or selected using earlier windows. Held-out metrics include average precision, ROC-AUC, calibrated Brier/log loss, operating-point precision/recall/F1, alert volume, confusion counts, cost and fixed-capacity capture metrics.
@@ -62,7 +84,7 @@ The CLI writes:
 - walk_forward_backtest_summary.csv: one row per model with descriptive test and validation metrics, plus validation rank stability fields.
 - walk_forward_backtest_cost_sensitivity.csv: one row per model and configured false-negative/false-positive cost ratio, with validation ranking and test-reporting summaries.
 
-Useful fields in validation_leaderboard include overall_validation_rank, mean_validation_rank, std_validation_rank, median_validation_rank, validation_top_rank_count, validation_top_2_count, validation_estimated_cost_mean and validation_average_precision_mean.
+Useful fields in validation_leaderboard include overall_validation_rank, mean_validation_rank, std_validation_rank, median_validation_rank, validation_top_rank_count, validation_top_2_count, validation_estimated_cost_mean and validation_average_precision_mean. Each fold result also includes test_uncertainty.time_block_bootstrap and test_uncertainty.entity_cluster_bootstrap, with adequacy status and method-specific metadata.
 
 ## Interpretation limits
 
