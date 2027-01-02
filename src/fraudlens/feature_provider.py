@@ -380,7 +380,55 @@ class SignedIssuerRestFeatureProvider:
             failure_threshold=circuit_breaker_failure_threshold,
             reset_timeout_seconds=circuit_breaker_reset_timeout_seconds,
         )
-        self.request_get = request_get or requests.get
+        # requests.Session is not generally safe to share across threads. Keep one
+        # pooled session per worker thread while tracking them for orderly shutdown.
+        self._session_local = threading.local()
+        self._sessions: dict[int, requests.Session] = {}
+        self._sessions_lock = threading.Lock()
+        self._closed = False
+        self.request_get = request_get or self._request_get
+
+    def _request_get(self, url: str, **kwargs):
+        with self._sessions_lock:
+            if self._closed:
+                raise FeatureProviderError("Issuer provider HTTP client is closed.")
+            session = getattr(self._session_local, "session", None)
+            if session is None:
+                session = requests.Session()
+                adapter = requests.adapters.HTTPAdapter(
+                    pool_connections=2,
+                    pool_maxsize=1,
+                    max_retries=0,
+                    pool_block=True,
+                )
+                session.mount("https://", adapter)
+                self._sessions[id(session)] = session
+                self._session_local.session = session
+        return session.get(url, **kwargs)
+
+    def close(self) -> None:
+        """Close all thread-local HTTP sessions after in-flight work has drained."""
+        with self._sessions_lock:
+            if self._closed:
+                return
+            self._closed = True
+            sessions = tuple(self._sessions.values())
+            self._sessions.clear()
+        for session in sessions:
+            try:
+                session.close()
+            except Exception:
+                # Shutdown cleanup must not expose transport implementation details.
+                continue
+
+    def __enter__(self):
+        with self._sessions_lock:
+            if self._closed:
+                raise FeatureProviderError("Issuer provider HTTP client is closed.")
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
 
     @classmethod
     def from_env(cls) -> SignedIssuerRestFeatureProvider:

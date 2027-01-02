@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -548,3 +550,114 @@ def test_signed_issuer_provider_does_not_open_circuit_for_client_http_errors(tmp
     with pytest.raises(FeatureProviderError, match="unexpected HTTP status"):
         _invoke_provider(provider, envelope)
     assert response2.closed is True
+
+
+def test_signed_issuer_provider_handles_concurrent_verified_requests(tmp_path):
+    provider, envelope, _signed, calls = _signed_provider(tmp_path)
+    worker_count = 8
+    barrier = threading.Barrier(worker_count)
+    original_get = provider.request_get
+
+    def concurrent_get(url, **kwargs):
+        barrier.wait(timeout=10)
+        return original_get(url, **kwargs)
+
+    provider.request_get = concurrent_get
+
+    def request_one(_index):
+        return _invoke_provider(provider, envelope)
+
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        results = list(executor.map(request_one, range(worker_count)))
+
+    assert len(calls) == worker_count
+    assert all(result.features == {"Amount": 125.25, "MCC": 5411.0} for result in results)
+    assert all(result.provenance["signature_verified"] is True for result in results)
+
+
+def test_issuer_provider_uses_isolated_pooled_http_sessions_per_thread(tmp_path, monkeypatch):
+    provider, _envelope, _signed, _calls = _signed_provider(tmp_path)
+    worker_count = 6
+    barrier = threading.Barrier(worker_count)
+    created_sessions = []
+    created_lock = threading.Lock()
+
+    class FakeAdapter:
+        def __init__(self, **kwargs):
+            self.options = kwargs
+
+    class FakeSession:
+        def __init__(self):
+            self.adapters = {}
+            self.calls = 0
+            self.closed = False
+            with created_lock:
+                created_sessions.append(self)
+
+        def mount(self, prefix, adapter):
+            self.adapters[prefix] = adapter
+
+        def get(self, _url, **_kwargs):
+            self.calls += 1
+            barrier.wait(timeout=10)
+            return id(self)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr("fraudlens.feature_provider.requests.Session", FakeSession)
+    monkeypatch.setattr(
+        "fraudlens.feature_provider.requests.adapters.HTTPAdapter",
+        FakeAdapter,
+    )
+    provider.request_get = provider._request_get
+
+    def call(_index):
+        return provider.request_get("https://issuer.example/health")
+
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        first_batch = list(executor.map(call, range(worker_count)))
+        second_batch = list(executor.map(call, range(worker_count)))
+
+    assert len(set(first_batch)) == worker_count
+    assert len(set(second_batch)) == worker_count
+    assert set(first_batch) == set(second_batch)
+    assert len(created_sessions) == worker_count
+    assert all(session.calls == 2 for session in created_sessions)
+    assert all(
+        session.adapters["https://"].options
+        == {
+            "pool_connections": 2,
+            "pool_maxsize": 1,
+            "max_retries": 0,
+            "pool_block": True,
+        }
+        for session in created_sessions
+    )
+
+    provider.close()
+    provider.close()
+    assert all(session.closed for session in created_sessions)
+    with pytest.raises(FeatureProviderError, match="HTTP client is closed"):
+        provider.request_get("https://issuer.example/health")
+
+
+def test_issuer_provider_instances_keep_independent_breaker_state(tmp_path):
+    provider_one, _envelope_one, _signed_one, _calls_one = _signed_provider(
+        tmp_path / "worker-one"
+    )
+    provider_two, _envelope_two, _signed_two, _calls_two = _signed_provider(
+        tmp_path / "worker-two"
+    )
+    provider_one.circuit_breaker = _IssuerCircuitBreaker(
+        failure_threshold=1,
+        reset_timeout_seconds=30,
+    )
+
+    provider_one.circuit_breaker.record_failure()
+    with pytest.raises(FeatureProviderError, match="circuit is open"):
+        provider_one.circuit_breaker.before_call()
+
+    # A separate provider object (as constructed in another worker) has fresh state.
+    provider_two.circuit_breaker.before_call()
+    assert provider_two.circuit_breaker._failure_count == 0
