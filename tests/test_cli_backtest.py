@@ -8,6 +8,39 @@ def test_backtest_cli_defaults_to_multiple_complementary_models():
     )
 
 
+
+def test_backtest_cli_defaults_and_accepts_cost_sensitivity_ratios():
+    parser = build_parser()
+    defaults = parser.parse_args(["backtest", "--data", "data/raw/creditcard.csv"])
+    assert defaults.cost_sensitivity_ratios == [10.0, 50.0, 100.0, 500.0]
+
+    custom = parser.parse_args(
+        [
+            "backtest",
+            "--data",
+            "data/raw/creditcard.csv",
+            "--cost-sensitivity-ratios",
+            "5,25,100",
+        ]
+    )
+    assert custom.cost_sensitivity_ratios == [5.0, 25.0, 100.0]
+
+
+def test_backtest_cli_rejects_invalid_cost_sensitivity_ratios():
+    import pytest
+
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            [
+                "backtest",
+                "--data",
+                "data/raw/creditcard.csv",
+                "--cost-sensitivity-ratios",
+                "10,0,100",
+            ]
+        )
+
+
 def test_models_cli_exposes_candidate_inventory():
     args = build_parser().parse_args(["models"])
     assert args.command == "models"
