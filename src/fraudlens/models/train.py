@@ -25,6 +25,7 @@ from fraudlens.metrics import (
 )
 from fraudlens.models.calibration import apply_score_calibrator, fit_score_calibrator
 from fraudlens.models.factory import (
+    MODEL_CATALOG,
     build_isolation_forest,
     build_reconstruction_model,
     build_supervised_models,
@@ -35,7 +36,9 @@ def _model_scores(model, X: pd.DataFrame) -> np.ndarray:
     if hasattr(model, "predict_proba"):
         return np.asarray(model.predict_proba(X)[:, 1], dtype=float)
     if hasattr(model, "decision_function"):
-        return -np.asarray(model.decision_function(X), dtype=float)
+        # Binary classifiers orient positive margins toward class 1. Anomaly
+        # estimators are handled explicitly at their call sites and may invert scores.
+        return np.asarray(model.decision_function(X), dtype=float)
     raise TypeError(f"Model {type(model).__name__} does not expose a supported score method.")
 
 
@@ -328,10 +331,12 @@ def train_and_evaluate(
             "mlp_autoencoder", ae_valid, ae_valid_raw, ae_test, ae_test_raw, ae_threshold
         )
 
-    # Select the champion by validation operating cost, not by test performance.
+    # Rank candidates only on validation data. The final test partition is not
+    # consulted for champion selection or leaderboard ordering.
     validation_costs = {}
+    validation_leaderboard = []
     for name, values in validation_scores.items():
-        _, val_metrics = choose_cost_threshold(
+        validation_threshold, val_metrics = choose_cost_threshold(
             split.y_valid,
             values,
             false_positive_cost,
@@ -339,7 +344,29 @@ def train_and_evaluate(
             review_capacity,
         )
         validation_costs[name] = float(val_metrics["estimated_operating_cost"])
-    champion = min(validation_costs, key=validation_costs.get)
+        validation_leaderboard.append({
+            "model": name,
+            "family": MODEL_CATALOG.get(name, {}).get("family", "anomaly_detection"),
+            "validation_threshold": float(validation_threshold),
+            "validation_average_precision": float(val_metrics["average_precision"]),
+            "validation_roc_auc": float(val_metrics["roc_auc"]),
+            "validation_precision": float(val_metrics["precision"]),
+            "validation_recall": float(val_metrics["recall"]),
+            "validation_alerts": int(val_metrics["alerts"]),
+            "validation_alert_rate": float(val_metrics["alert_rate"]),
+            "validation_estimated_operating_cost": float(val_metrics["estimated_operating_cost"]),
+        })
+    validation_leaderboard.sort(
+        key=lambda row: (
+            row["validation_estimated_operating_cost"],
+            -row["validation_average_precision"],
+            row["validation_alerts"],
+            row["model"],
+        )
+    )
+    for rank, item in enumerate(validation_leaderboard, start=1):
+        item["validation_rank"] = rank
+    champion = validation_leaderboard[0]["model"]
 
     created_at = datetime.now(UTC).isoformat()
     dataset_sha256 = hashlib.sha256(
@@ -351,6 +378,9 @@ def train_and_evaluate(
         "pandas": _package_version("pandas"),
         "scikit_learn": _package_version("scikit-learn"),
         "xgboost": _package_version("xgboost"),
+        "lightgbm": _package_version("lightgbm"),
+        "catboost": _package_version("catboost"),
+        "imbalanced_learn": _package_version("imbalanced-learn"),
         "shap": _package_version("shap"),
         "flask": _package_version("flask"),
         "sqlalchemy": _package_version("SQLAlchemy"),
@@ -438,6 +468,15 @@ def train_and_evaluate(
             "false_negative_cost": float(false_negative_cost),
             "review_capacity": review_capacity,
         },
+        "candidate_models": [
+            {
+                "name": name,
+                "family": metadata["family"],
+                "optional_extra": metadata["extra"],
+                "available": name in fitted,
+            }
+            for name, metadata in MODEL_CATALOG.items()
+        ],
         "model_parameters": {name: _describe_model(model) for name, model in fitted.items()},
         "runtime_versions": runtime_versions,
         "limitations": evaluation_limitations,
@@ -472,6 +511,7 @@ def train_and_evaluate(
         "dataset_profile": profile.__dict__,
         "cost_assumptions": training_manifest["cost_assumptions"],
         "validation_operating_costs": validation_costs,
+        "validation_leaderboard": validation_leaderboard,
         "test_metrics": metrics_by_model,
         "test_confidence_intervals": confidence_intervals,
     }
@@ -489,6 +529,7 @@ def train_and_evaluate(
         "runtime_versions": runtime_versions,
         "dataset_profile": profile.__dict__,
         "validation_operating_costs": validation_costs,
+        "validation_leaderboard": validation_leaderboard,
         "models": result_rows,
         "thresholds": thresholds,
         "training_manifest": training_manifest,

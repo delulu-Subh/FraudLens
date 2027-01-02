@@ -97,6 +97,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fraudlens", description="Fraud scoring and investigation platform")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    sub.add_parser(
+        "models",
+        help="List supervised model candidates and their optional dependency status",
+    )
+
     demo = sub.add_parser("demo-data", help="Generate synthetic smoke-test data")
     demo.add_argument("--output", default="data/raw/demo_transactions.csv")
     demo.add_argument("--rows", type=int, default=12000)
@@ -141,7 +146,11 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument("--time-column", default="Time")
     backtest.add_argument("--folds", type=int, default=3)
     backtest.add_argument("--min-train-fraction", type=float, default=0.50)
-    backtest.add_argument("--models", default="logistic_regression,random_forest", help="Comma-separated model names")
+    backtest.add_argument(
+        "--models",
+        default="logistic_regression,random_forest,extra_trees,hist_gradient_boosting",
+        help="Comma-separated model names; optional: xgboost, lightgbm, catboost, balanced_random_forest",
+    )
     backtest.add_argument("--include-isolation-forest", action="store_true")
     backtest.add_argument("--false-positive-cost", type=float, default=5.0)
     backtest.add_argument("--false-negative-cost", type=float, default=500.0)
@@ -276,6 +285,18 @@ def main() -> None:
     args = build_parser().parse_args()
     settings = Settings.from_env()
     ensure_project_dirs(settings)
+
+    if args.command == "models":
+        from fraudlens.models.factory import supervised_model_catalog
+
+        print(json.dumps({
+            "models": supervised_model_catalog(),
+            "note": (
+                "Availability means the package is installed. It does not mean a model "
+                "has been trained, validated, calibrated or approved for deployment."
+            ),
+        }, indent=2, sort_keys=True))
+        return
 
     if args.command == "intelligence-demo-data":
         from fraudlens.intelligence.demo_data import generate_demo_transactions

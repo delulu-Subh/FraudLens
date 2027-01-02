@@ -67,24 +67,82 @@ def _anomaly_ranks(features: pd.DataFrame, contamination: float, seed: int) -> t
         }
     matrix = StandardScaler().fit_transform(features.to_numpy(dtype=float))
     matrix = np.nan_to_num(matrix, nan=0.0, posinf=0.0, neginf=0.0)
+    scores_by_model: dict[str, np.ndarray] = {}
+    model_records = []
+    unavailable_candidates = []
+
     isolation = IsolationForest(
         n_estimators=200, contamination=contamination, random_state=seed, n_jobs=-1
     ).fit(matrix)
+    scores_by_model["isolation_forest"] = _percentile(-isolation.score_samples(matrix))
+    model_records.append({
+        "name": "isolation_forest",
+        "family": "isolation_based",
+        "status": "completed",
+        "purpose": "Isolation-based outlier ranking.",
+    })
+
     local = LocalOutlierFactor(
         n_neighbors=min(20, n - 1), contamination=contamination, novelty=False, n_jobs=-1
     )
     local.fit_predict(matrix)
-    iso_rank = _percentile(-isolation.score_samples(matrix))
-    lof_rank = _percentile(-local.negative_outlier_factor_)
-    return (iso_rank + lof_rank) / 2.0, {
+    scores_by_model["local_outlier_factor"] = _percentile(-local.negative_outlier_factor_)
+    model_records.append({
+        "name": "local_outlier_factor",
+        "family": "local_density",
+        "status": "completed",
+        "purpose": "Local-density outlier ranking.",
+    })
+
+    try:
+        from pyod.models.ecod import ECOD
+        from pyod.models.hbos import HBOS
+
+        optional_models = [
+            ("hbos", HBOS(contamination=contamination, n_bins=10), "Histogram-based outlier scoring."),
+            ("ecod", ECOD(contamination=contamination), "Empirical cumulative-distribution outlier scoring."),
+        ]
+    except ImportError:
+        optional_models = []
+        unavailable_candidates = [
+            {"name": name, "status": "skipped_optional_dependency", "optional_extra": "anomaly"}
+            for name in ("hbos", "ecod")
+        ]
+
+    for name, estimator, purpose in optional_models:
+        try:
+            estimator.fit(matrix)
+            raw_scores = np.asarray(estimator.decision_scores_, dtype=float)
+            if raw_scores.shape != (n,) or not np.isfinite(raw_scores).all():
+                raise ValueError("Detector returned invalid training scores.")
+            scores_by_model[name] = _percentile(raw_scores)
+            model_records.append({
+                "name": name,
+                "family": "density_or_distribution",
+                "status": "completed",
+                "purpose": purpose,
+            })
+        except (ValueError, FloatingPointError) as exc:
+            unavailable_candidates.append({
+                "name": name,
+                "status": "failed",
+                "reason": str(exc)[:240],
+                "optional_extra": "anomaly",
+            })
+
+    ensemble = np.mean(np.vstack(list(scores_by_model.values())), axis=0)
+    return ensemble, {
         "status": "exploratory",
         "method": "mean_of_individual_model_percentile_ranks",
         "calibrated_probability": False,
-        "models": [
-            {"name": "isolation_forest", "status": "completed", "purpose": "Isolation-based outlier ranking."},
-            {"name": "local_outlier_factor", "status": "completed", "purpose": "Local-density outlier ranking."},
-        ],
-        "warning": "Unsupervised ranks are not fraud probabilities. Independent labelled validation is required before operational use.",
+        "models": model_records,
+        "unavailable_candidates": unavailable_candidates,
+        "ensemble_members": list(scores_by_model),
+        "warning": (
+            "Unsupervised ranks are not fraud probabilities. Model availability and "
+            "ensemble ranking do not establish predictive value; independent labelled "
+            "validation and temporal stability testing are required before operational use."
+        ),
     }
 
 

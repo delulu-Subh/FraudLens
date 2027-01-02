@@ -79,6 +79,12 @@ def test_training_writes_manifest_and_test_intervals(tmp_path, monkeypatch):
     assert "precision_at_100" in training_report["models"][0]
     assert 0.0 <= training_report["models"][0]["calibration"]["brier_score"] <= 1.0
     assert "expected_calibration_error" in training_report["models"][0]["calibration"]
+    leaderboard = training_report["validation_leaderboard"]
+    assert leaderboard[0]["model"] == report["champion"]
+    assert leaderboard[0]["validation_rank"] == 1
+    assert all("validation_estimated_operating_cost" in item for item in leaderboard)
+    assert "test_average_precision" not in leaderboard[0]
+    assert "candidate_models" in manifest
 
 
 

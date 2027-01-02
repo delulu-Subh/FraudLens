@@ -6,7 +6,7 @@ FraudLens is an AI-assisted financial-crime intelligence prototype. It combines 
 
 ## Financial-crime intelligence workspace
 
-The first graph-aware investigation slice is available at `/intelligence` in development/testing. It builds a directed account graph, runs Isolation Forest and Local Outlier Factor, and displays evidence-linked indicators.
+The first graph-aware investigation slice is available at `/intelligence` in development/testing. It builds a directed account graph and combines percentile ranks from Isolation Forest and Local Outlier Factor; install the optional `anomaly` extra to add HBOS and ECOD. The ensemble remains an exploratory rank, not a fraud probability.
 
 Generate synthetic data with seeded rapid-dispersal and circular-flow patterns:
 
@@ -20,10 +20,16 @@ Run the investigation and write a JSON report:
 fraudlens investigate --data data/raw/financial_flows_demo.csv --output reports/financial_crime_intelligence.json
 ```
 
-Install optional LightGBM and CatBoost candidates for supervised labelled-data experiments:
+Install additional supervised and unsupervised model families:
 
 ```powershell
-pip install -e ".[boosting]"
+pip install -e ".[boosting,imbalanced,anomaly]"
+```
+
+List the candidate inventory and optional dependency availability:
+
+```powershell
+fraudlens models
 ```
 
 The intelligence workspace screens rapid fund dispersal, high counterparty fan-out, unusual velocity, short chronological cycles, declared shared-entity links and cross-border context. Saved investigations now persist the report and finding evidence under tenant isolation; analyst dispositions and rationale are recorded in an append-only, per-investigation hash chain. The original uploaded CSV is not retained, and production CSV import remains disabled. An amount-proximity screen is disabled unless an organisation explicitly supplies its own review amount; this is not a statutory threshold. See [Financial Crime Intelligence](docs/FINANCIAL_CRIME_INTELLIGENCE.md) for the data contract, methodology and limitations.
@@ -31,7 +37,7 @@ The intelligence workspace screens rapid fund dispersal, high counterparty fan-o
 ## 1. What the project demonstrates
 
 - Rare-event modelling where the fraud class is a tiny fraction of observations.
-- Logistic Regression, Random Forest, optional XGBoost, Isolation Forest, and a reconstruction-based MLP autoencoder.
+- Logistic Regression, SGD-logistic, Linear SVM, Gaussian Naive Bayes, Random Forest, Extra Trees, histogram gradient boosting, optional XGBoost / LightGBM / CatBoost / Balanced Random Forest, Isolation Forest, optional HBOS / ECOD and a reconstruction-based MLP autoencoder.
 - PR-AUC / average precision, precision, recall, F1, ROC-AUC, confusion counts, alert volume, and explicit false-positive / false-negative operating costs.
 - Leakage-aware chronological train / calibration / validation / test splitting when a `Time` column is present. A dedicated calibration partition fits sigmoid probability mappings; validation selects the decision threshold; the final test partition is reserved for one-time reporting.
 - Transaction risk ranking and HIGH / MEDIUM / LOW work-queue bands.
@@ -110,7 +116,7 @@ fraudlens train --data data/raw/creditcard.csv --review-capacity 150
 
 The cost values are **illustrative assumptions**, not measured bank economics. Run sensitivity experiments with multiple cost ratios and review capacities. The default chronological split uses 50% training, 10% calibration, 20% validation and 20% final test data. Equal `Time` values stay within one partition. Each model is fitted only on training rows; a Platt-style sigmoid calibrator is fitted on the separate calibration partition without class reweighting; the operating threshold is selected on validation probabilities; and the final test period is evaluated once. Do not tune the threshold or calibrator on test results. Datasets with very few fraud events may not contain both classes in every period and will be rejected rather than silently falling back to a random split.
 
-By default the pipeline trains Logistic Regression, Random Forest, XGBoost if installed, Isolation Forest, and an MLP reconstruction model trained on legitimate training rows only. Skip the autoencoder when testing faster baselines:
+By default the pipeline evaluates Logistic Regression, SGD-logistic, Linear SVM, Gaussian Naive Bayes, Random Forest, Extra Trees, histogram gradient boosting, any installed optional XGBoost / LightGBM / CatBoost / Balanced Random Forest models, Isolation Forest, and an MLP reconstruction model trained on legitimate training rows only. Every supervised candidate uses the same train/calibration/validation/test partitions; each gets a separate sigmoid calibrator, its own validation-selected operating threshold, and one final held-out test evaluation. The training report contains a validation-only leaderboard ranked by configured operating cost, then validation average precision. The final test metrics are reported for comparison but never select the champion. Skip the autoencoder when testing faster baselines:
 
 ```powershell
 fraudlens train --data data/raw/creditcard.csv --skip-autoencoder
@@ -141,10 +147,10 @@ Additional training outputs:
 Use expanding chronological windows to test stability across future periods. Each fold fits on historical rows, selects its threshold on the later validation window, and reports metrics on a still-later test window. Timestamp groups are kept intact. There is no random-split fallback for this command.
 
 ```powershell
-fraudlens backtest --data data/raw/creditcard.csv --target-column Class --folds 3 --min-train-fraction 0.50 --models logistic_regression,random_forest --random-seed 42
+fraudlens backtest --data data/raw/creditcard.csv --target-column Class --folds 3 --min-train-fraction 0.50 --models logistic_regression,random_forest,extra_trees,hist_gradient_boosting --random-seed 42
 ```
 
-The command writes `reports/walk_forward_backtest.json` with fold windows, class counts, selected validation thresholds and held-out metrics, plus `reports/walk_forward_backtest_summary.csv` with mean, standard deviation, minimum and maximum metrics by model. Add `--include-isolation-forest` to evaluate the anomaly baseline. Optional XGBoost is available when its dependency is installed.
+The default walk-forward candidate set is Logistic Regression, Random Forest, Extra Trees and histogram gradient boosting. The `--models` argument also accepts `sgd_logistic`, `linear_svc`, `gaussian_nb`, and optional `xgboost`, `lightgbm`, `catboost`, or `balanced_random_forest` when the corresponding extra is installed. The command writes `reports/walk_forward_backtest.json` with fold windows, class counts, selected validation thresholds and held-out metrics, plus `reports/walk_forward_backtest_summary.csv` with mean, standard deviation, minimum and maximum metrics by model. Add `--include-isolation-forest` to evaluate the anomaly baseline. Unknown or unavailable model names are rejected rather than silently skipped.
 
 Walk-forward folds are dependent because later training windows include earlier history; their standard deviation is a stability diagnostic, not an independent-sample confidence interval. The public ULB/Kaggle benchmark spans only about two days, so it cannot establish long-term generalization. Row-bootstrap intervals likewise do not model temporal or entity dependence. See [`docs/EVALUATION_PROTOCOL.md`](docs/EVALUATION_PROTOCOL.md).
 

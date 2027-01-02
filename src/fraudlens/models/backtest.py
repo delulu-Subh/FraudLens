@@ -14,7 +14,12 @@ from fraudlens.data.schema import validate_binary_dataset
 from fraudlens.data.split import rolling_origin_splits
 from fraudlens.metrics import choose_cost_threshold, evaluate_calibration, evaluate_scores
 from fraudlens.models.calibration import apply_score_calibrator, fit_score_calibrator
-from fraudlens.models.factory import build_isolation_forest, build_supervised_models
+from fraudlens.models.factory import (
+    DEFAULT_BACKTEST_MODELS,
+    MODEL_CATALOG,
+    build_isolation_forest,
+    build_supervised_models,
+)
 
 SUMMARY_METRICS = (
     "average_precision",
@@ -44,7 +49,9 @@ def _model_scores(model, X: pd.DataFrame) -> np.ndarray:
     if hasattr(model, "predict_proba"):
         return np.asarray(model.predict_proba(X)[:, 1], dtype=float)
     if hasattr(model, "decision_function"):
-        return -np.asarray(model.decision_function(X), dtype=float)
+        # Binary classifier margins are oriented toward class 1. Anomaly
+        # estimators are handled explicitly and invert their scores separately.
+        return np.asarray(model.decision_function(X), dtype=float)
     raise TypeError(f"Model {type(model).__name__} does not expose a supported score method.")
 
 
@@ -133,10 +140,10 @@ def run_walk_forward_backtest(
         n_splits=n_splits,
         min_train_fraction=min_train_fraction,
     )
-    requested_models = model_names or ["logistic_regression", "random_forest"]
+    requested_models = model_names or list(DEFAULT_BACKTEST_MODELS)
     if not requested_models or len(set(requested_models)) != len(requested_models):
         raise ValueError("Provide one or more unique model names.")
-    supported_names = {"logistic_regression", "random_forest", "xgboost"}
+    supported_names = set(MODEL_CATALOG)
     unknown = sorted(set(requested_models) - supported_names)
     if unknown:
         raise ValueError(f"Unsupported supervised model names: {unknown}")
@@ -256,6 +263,9 @@ def run_walk_forward_backtest(
             "pandas": _package_version("pandas"),
             "scikit_learn": _package_version("scikit-learn"),
             "xgboost": _package_version("xgboost"),
+            "lightgbm": _package_version("lightgbm"),
+            "catboost": _package_version("catboost"),
+            "imbalanced_learn": _package_version("imbalanced-learn"),
         },
         "configuration": {
             "method": "expanding_window_walk_forward",

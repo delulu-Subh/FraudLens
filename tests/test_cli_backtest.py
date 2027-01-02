@@ -1,6 +1,18 @@
 from fraudlens.cli import build_parser
 
 
+def test_backtest_cli_defaults_to_multiple_complementary_models():
+    args = build_parser().parse_args(["backtest", "--data", "data/raw/creditcard.csv"])
+    assert args.models == (
+        "logistic_regression,random_forest,extra_trees,hist_gradient_boosting"
+    )
+
+
+def test_models_cli_exposes_candidate_inventory():
+    args = build_parser().parse_args(["models"])
+    assert args.command == "models"
+
+
 def test_backtest_cli_exposes_expanding_window_controls():
     args = build_parser().parse_args(
         [

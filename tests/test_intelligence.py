@@ -17,7 +17,16 @@ def test_seeded_demo_contains_rapid_dispersal_and_circular_flow():
     assert report["network"]["short_cycles_detected"] >= 1
     assert report["model_evidence"]["status"] == "exploratory"
     assert report["model_evidence"]["calibrated_probability"] is False
-    assert {m["name"] for m in report["model_evidence"]["models"]} == {"isolation_forest","local_outlier_factor"}
+    model_names = {m["name"] for m in report["model_evidence"]["models"]}
+    assert {"isolation_forest", "local_outlier_factor"}.issubset(model_names)
+    optional_names = {"hbos", "ecod"}
+    skipped_names = {
+        item["name"] for item in report["model_evidence"]["unavailable_candidates"]
+    }
+    assert optional_names.issubset(model_names | skipped_names)
+    assert report["model_evidence"]["ensemble_members"] == [
+        item["name"] for item in report["model_evidence"]["models"]
+    ]
 
 def test_configured_threshold_pattern_is_disabled_by_default():
     frame = pd.DataFrame([{

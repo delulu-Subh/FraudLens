@@ -35,6 +35,8 @@ web = [
 ]
 xgboost = ["xgboost>=2.0,<4.0"]
 boosting = ["lightgbm>=4.0,<5.0", "catboost>=1.2,<2.0"]
+imbalanced = ["imbalanced-learn>=0.13,<1.0"]
+anomaly = ["pyod>=2.0,<3.0"]
 explain = ["shap>=0.46,<1.0", "matplotlib>=3.8,<4.0"]
 plots = ["matplotlib>=3.8,<4.0"]
 dev = [
@@ -52,6 +54,10 @@ all = [
   "redis>=5.0,<7.0",
   "gunicorn>=22.0,<24.0; platform_system != 'Windows'",
   "xgboost>=2.0,<4.0",
+  "lightgbm>=4.0,<5.0",
+  "catboost>=1.2,<2.0",
+  "imbalanced-learn>=0.13,<1.0",
+  "pyod>=2.0,<3.0",
   "shap>=0.46,<1.0",
   "matplotlib>=3.8,<4.0",
   "pytest>=8.0,<10.0",
