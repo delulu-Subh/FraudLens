@@ -699,6 +699,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -728,6 +731,19 @@ jobs:
             aquasec/trivy:0.77.0 \
             image --format json --output /out/fraudlens-trivy.json \
             --severity HIGH,CRITICAL --exit-code 1 fraudlens:ci
+      - name: Attest CycloneDX SBOM file provenance
+        id: sbom_attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/fraudlens-sbom.cdx.json
+      - name: Upload SBOM provenance bundle
+        if: steps.sbom_attestation.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fraudlens-sbom-provenance
+          path: ${{ steps.sbom_attestation.outputs.bundle-path }}
+          if-no-files-found: error
+          retention-days: 90
       - name: Upload container security reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -737,4 +753,4 @@ jobs:
             ${{ runner.temp }}/fraudlens-sbom.cdx.json
             ${{ runner.temp }}/fraudlens-trivy.json
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 90
