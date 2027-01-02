@@ -626,6 +626,77 @@ def test_matured_label_drift_compares_closed_cohorts_and_emits_advisory_alerts(t
         assert deployment.active_model_version_id == champion
 
 
+def test_feature_population_drift_is_separate_from_labelled_performance(tmp_path):
+    sessions, ids, champion, challenger = _make_database(tmp_path)
+    evaluated_at = datetime(2027, 1, 2, 12, tzinfo=UTC)
+    latest_end = (evaluated_at - timedelta(hours=24)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    first_start = latest_end - timedelta(days=28)
+    index = 3000
+
+    # Keep score/label performance constant while shifting one model input.
+    for cohort_index in range(4):
+        created_at = first_start + timedelta(days=cohort_index * 7 + 2)
+        for row_index in range(30):
+            is_fraud = row_index < 15
+            label_code = "CONFIRMED_FRAUD" if is_fraud else "FALSE_POSITIVE"
+            amount = float(row_index + 1 + (1000 if cohort_index == 3 else 0))
+            velocity = float((row_index % 7) + 1)
+            score = 0.9 if is_fraud else 0.1
+            _insert_realtime_case(
+                sessions,
+                ids=ids,
+                champion=champion,
+                challenger=challenger,
+                index=index,
+                label_code=label_code,
+                created_at=created_at,
+                shadow_score=score,
+                champion_score=score,
+                payload={"amount": amount, "velocity": velocity},
+            )
+            index += 1
+
+    report = evaluate_matured_label_drift(
+        sessions,
+        tenant_id=ids["tenant"],
+        environment="testing",
+        cohort_count=4,
+        cohort_days=7,
+        baseline_cohorts=3,
+        maturation_hours=24,
+        minimum_labeled_events=30,
+        minimum_class_count=15,
+        minimum_feature_events=30,
+        evaluated_at=evaluated_at,
+    )
+
+    assert report["status"] == "ALERTS_PRESENT"
+    assert report["feature_drift"]["status"] == "DRIFT_PRESENT"
+    assert report["feature_drift"]["reference_event_count"] == 90
+    assert report["feature_drift"]["current_event_count"] == 30
+    feature_rows = {
+        item["feature"]: item for item in report["feature_drift"]["features"]
+    }
+    assert feature_rows["amount"]["status"] == "drift"
+    assert feature_rows["amount"]["psi"] >= 0.25
+    assert feature_rows["velocity"]["status"] == "stable"
+    assert report["latest_cohort"]["metrics"]["average_precision"] == pytest.approx(1.0)
+    assert report["latest_cohort"]["metrics"]["brier_score"] == pytest.approx(0.01)
+    assert report["monitoring_domains"]["input_feature_drift"]["status"] == "DRIFT_PRESENT"
+    assert (
+        report["monitoring_domains"]["labelled_model_performance"]["status"]
+        == "NO_DEGRADATION_ALERT"
+    )
+    assert {item["code"] for item in report["alerts"]} == {
+        "FEATURE_DISTRIBUTION_DRIFT"
+    }
+    # Raw transaction values are never copied into the monitoring result.
+    assert "1001.0" not in str(report)
+    assert "1002.0" not in str(report)
+
+
 def test_matured_label_drift_suppresses_performance_alerts_without_baseline_evidence(tmp_path):
     sessions, ids, champion, challenger = _make_database(tmp_path)
     evaluated_at = datetime(2027, 1, 2, 12, tzinfo=UTC)
