@@ -28,23 +28,31 @@ def _wait_until(predicate, *, timeout: float, description: str):
 
 @pytest.fixture()
 def sentinel_manager():
-    sentinel_url = os.getenv("FRAUDLENS_TEST_REDIS_SENTINEL_URL")
-    if not sentinel_url:
-        pytest.skip("FRAUDLENS_TEST_REDIS_SENTINEL_URL is required for Sentinel integration tests")
+    sentinel_urls = os.getenv("FRAUDLENS_TEST_REDIS_SENTINEL_URLS") or os.getenv(
+        "FRAUDLENS_TEST_REDIS_SENTINEL_URL"
+    )
+    if not sentinel_urls:
+        pytest.skip(
+            "FRAUDLENS_TEST_REDIS_SENTINEL_URLS or FRAUDLENS_TEST_REDIS_SENTINEL_URL "
+            "is required for Sentinel integration tests"
+        )
 
     import urllib.parse
 
     from redis.sentinel import Sentinel
 
-    parsed = urllib.parse.urlsplit(sentinel_url)
-    if parsed.scheme != "redis" or not parsed.hostname:
-        pytest.fail("FRAUDLENS_TEST_REDIS_SENTINEL_URL must be a redis://host:port URL.")
+    sentinel_addresses = []
+    for sentinel_url in sentinel_urls.split(","):
+        parsed = urllib.parse.urlsplit(sentinel_url.strip())
+        if parsed.scheme != "redis" or not parsed.hostname:
+            pytest.fail("Sentinel URLs must be redis://host:port URLs.")
+        sentinel_addresses.append((parsed.hostname, parsed.port or 26379))
+    if not sentinel_addresses or len(set(sentinel_addresses)) != len(sentinel_addresses):
+        pytest.fail("At least one unique Sentinel address is required.")
 
-    sentinel_host = parsed.hostname
-    sentinel_port = parsed.port or 26379
     primary_host = os.getenv("FRAUDLENS_TEST_REDIS_PRIMARY_HOST", "redis-primary")
     sentinel = Sentinel(
-        [(sentinel_host, sentinel_port)],
+        sentinel_addresses,
         socket_connect_timeout=2,
         socket_timeout=2,
         sentinel_kwargs={"socket_connect_timeout": 2, "socket_timeout": 2},

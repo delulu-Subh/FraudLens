@@ -157,7 +157,7 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
-      - name: Start isolated Redis primary, replica and Sentinel
+      - name: Start Redis primary, replica and three Sentinel peers
         run: |
           set -eu
           docker network create fraudlens-sentinel-itg
@@ -171,43 +171,64 @@ jobs:
             redis:7.4-alpine redis-server --protected-mode no \
             --replicaof "$PRIMARY_IP" 6379 --replica-priority 100
           REPLICA_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' fraudlens-redis-replica)"
-          test -n "$PRIMARY_IP"
           test -n "$REPLICA_IP"
           echo "FRAUDLENS_TEST_REDIS_PRIMARY_HOST=$PRIMARY_IP" >> "$GITHUB_ENV"
           echo "FRAUDLENS_TEST_REDIS_REPLICA_HOST=$REPLICA_IP" >> "$GITHUB_ENV"
-          SENTINEL_DIR="$RUNNER_TEMP/fraudlens-sentinel"
-          mkdir -p "$SENTINEL_DIR"
-          cat > "$SENTINEL_DIR/sentinel.conf" <<SENTINEL
+          for index in 1 2 3; do
+            SENTINEL_DIR="$RUNNER_TEMP/fraudlens-sentinel-$index"
+            mkdir -p "$SENTINEL_DIR"
+            cat > "$SENTINEL_DIR/sentinel.conf" <<SENTINEL
           port 26379
           bind 0.0.0.0
           protected-mode no
-          sentinel monitor fraudlens-master $PRIMARY_IP 6379 1
+          sentinel monitor fraudlens-master $PRIMARY_IP 6379 2
           sentinel down-after-milliseconds fraudlens-master 10000
           sentinel failover-timeout fraudlens-master 90000
           sentinel parallel-syncs fraudlens-master 1
           SENTINEL
-          chmod 777 "$SENTINEL_DIR"
-          chmod 666 "$SENTINEL_DIR/sentinel.conf"
-          docker run -d --name fraudlens-redis-sentinel \
-            --network fraudlens-sentinel-itg --network-alias redis-sentinel \
-            -v "$SENTINEL_DIR:/data/sentinel" \
-            redis:7.4-alpine redis-server /data/sentinel/sentinel.conf --sentinel
-          for attempt in $(seq 1 30); do
-            if docker exec fraudlens-redis-sentinel \
-              redis-cli -p 26379 sentinel get-master-addr-by-name fraudlens-master >/dev/null 2>&1; then
-              exit 0
+            chmod 777 "$SENTINEL_DIR"
+            chmod 666 "$SENTINEL_DIR/sentinel.conf"
+            docker run -d --name "fraudlens-redis-sentinel-$index" \
+              --network fraudlens-sentinel-itg --network-alias "redis-sentinel-$index" \
+              -v "$SENTINEL_DIR:/data/sentinel" \
+              redis:7.4-alpine redis-server /data/sentinel/sentinel.conf --sentinel
+          done
+          all_ready=0
+          for attempt in $(seq 1 60); do
+            all_ready=1
+            for index in 1 2 3; do
+              sentinel_name="fraudlens-redis-sentinel-$index"
+              if ! docker exec "$sentinel_name" redis-cli -p 26379 sentinel get-master-addr-by-name fraudlens-master >/dev/null 2>&1; then
+                all_ready=0
+                break
+              fi
+              peer_count="$(docker exec "$sentinel_name" redis-cli --raw -p 26379 sentinel master fraudlens-master | awk 'previous == "num-other-sentinels" { print; exit } { previous = $0 }' || true)"
+              if [ "$peer_count" != "2" ]; then
+                all_ready=0
+                break
+              fi
+            done
+            if [ "$all_ready" -eq 1 ]; then
+              break
             fi
             sleep 1
           done
-          docker logs fraudlens-redis-primary
-          docker logs fraudlens-redis-replica
-          docker logs fraudlens-redis-sentinel
-          exit 1
-      - name: Prove primary-loss promotion and application recovery
+          if [ "$all_ready" -ne 1 ]; then
+            docker logs fraudlens-redis-primary || true
+            docker logs fraudlens-redis-replica || true
+            for index in 1 2 3; do
+              docker logs "fraudlens-redis-sentinel-$index" || true
+            done
+            exit 1
+          fi
+          # Exercise 2-of-3 quorum tolerance: one Sentinel is unavailable
+          # before the actual primary loss is injected by the test.
+          docker stop fraudlens-redis-sentinel-3
+      - name: Prove quorum-based promotion and application recovery
         run: |
           docker run --rm --network fraudlens-sentinel-itg \
             -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
-            -e FRAUDLENS_TEST_REDIS_SENTINEL_URL=redis://redis-sentinel:26379/0 \
+            -e FRAUDLENS_TEST_REDIS_SENTINEL_URLS=redis://redis-sentinel-1:26379/0,redis://redis-sentinel-2:26379/0,redis://redis-sentinel-3:26379/0 \
             -e FRAUDLENS_TEST_REDIS_PRIMARY_HOST="$FRAUDLENS_TEST_REDIS_PRIMARY_HOST" \
             -e FRAUDLENS_TEST_REDIS_REPLICA_HOST="$FRAUDLENS_TEST_REDIS_REPLICA_HOST" \
             python:3.12-slim sh -euxc '
@@ -215,20 +236,22 @@ jobs:
               python -m pytest -q tests/integration/test_redis_sentinel_failover.py
               ruff check tests/integration
             '
-      - name: Capture Redis Sentinel failover state
+      - name: Capture Redis Sentinel quorum and failover state
         if: failure()
         run: |
-          docker exec fraudlens-redis-sentinel redis-cli -p 26379 sentinel master fraudlens-master || true
-          docker exec fraudlens-redis-sentinel redis-cli -p 26379 sentinel replicas fraudlens-master || true
-          docker exec fraudlens-redis-sentinel redis-cli -p 26379 sentinel get-master-addr-by-name fraudlens-master || true
-          docker exec fraudlens-redis-sentinel redis-cli -p 26379 info sentinel || true
-          docker logs fraudlens-redis-sentinel || true
+          for index in 1 2 3; do
+            docker exec "fraudlens-redis-sentinel-$index" redis-cli -p 26379 sentinel master fraudlens-master || true
+            docker exec "fraudlens-redis-sentinel-$index" redis-cli -p 26379 sentinel replicas fraudlens-master || true
+            docker exec "fraudlens-redis-sentinel-$index" redis-cli -p 26379 sentinel sentinels fraudlens-master || true
+            docker exec "fraudlens-redis-sentinel-$index" redis-cli -p 26379 info sentinel || true
+            docker logs "fraudlens-redis-sentinel-$index" || true
+          done
           docker logs fraudlens-redis-replica || true
           docker logs fraudlens-redis-primary || true
       - name: Stop isolated Redis HA topology
         if: always()
         run: |
-          docker rm -f fraudlens-redis-sentinel fraudlens-redis-replica fraudlens-redis-primary || true
+          docker rm -f fraudlens-redis-sentinel-1 fraudlens-redis-sentinel-2 fraudlens-redis-sentinel-3 fraudlens-redis-replica fraudlens-redis-primary || true
           docker network rm fraudlens-sentinel-itg || true
 
   container-security-sbom:
