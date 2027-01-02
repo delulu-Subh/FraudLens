@@ -123,6 +123,7 @@ def test_walk_forward_reports_separate_time_block_and_entity_uncertainty(monkeyp
     assert report["configuration"]["bootstrap_replicates"] == 40
     assert report["configuration"]["time_block_size"] == 5
     assert "account_id" not in report["dataset_profile"]["feature_columns"]
+    assert "acct-000" not in str(report)
 
     for fold in report["fold_results"]:
         uncertainty = fold["test_uncertainty"]
