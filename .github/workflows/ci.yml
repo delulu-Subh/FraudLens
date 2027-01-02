@@ -299,6 +299,205 @@ jobs:
           docker rm -f fraudlens-redis-sentinel-1 fraudlens-redis-sentinel-2 fraudlens-redis-sentinel-3 fraudlens-redis-replica fraudlens-redis-primary || true
           docker network rm fraudlens-sentinel-itg || true
 
+  redis-sentinel-tls-auth:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Generate disposable CA and Redis/Sentinel server certificate
+        run: |
+          set -eu
+          TLS_DIR="$RUNNER_TEMP/fraudlens-redis-tls"
+          mkdir -p "$TLS_DIR"
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$TLS_DIR/ca.key" -out "$TLS_DIR/ca.crt" \
+            -days 2 -subj "/CN=FraudLens disposable Redis CI CA"
+          openssl req -newkey rsa:2048 -nodes \
+            -keyout "$TLS_DIR/server.key" -out "$TLS_DIR/server.csr" \
+            -subj "/CN=redis-primary"
+          cat > "$TLS_DIR/server.ext" <<'CERT'
+          basicConstraints=critical,CA:FALSE
+          keyUsage=critical,digitalSignature,keyEncipherment
+          extendedKeyUsage=serverAuth
+          subjectAltName=DNS:redis-primary,DNS:redis-replica,DNS:sentinel-1,DNS:sentinel-2,DNS:sentinel-3
+          CERT
+          openssl x509 -req -in "$TLS_DIR/server.csr" \
+            -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" \
+            -CAcreateserial -out "$TLS_DIR/server.crt" \
+            -days 2 -sha256 -extfile "$TLS_DIR/server.ext"
+          chmod 644 "$TLS_DIR/ca.crt" "$TLS_DIR/server.crt" "$TLS_DIR/server.key"
+          echo "FRAUDLENS_TEST_REDIS_TLS_DIR=$TLS_DIR" >> "$GITHUB_ENV"
+      - name: Create isolated Redis and Sentinel ACL profiles
+        run: |
+          set -eu
+          DATA_DIR="$RUNNER_TEMP/fraudlens-redis-acl"
+          mkdir -p "$DATA_DIR"
+          cat > "$DATA_DIR/redis-users.acl" <<'ACL'
+          user default off
+          user fraudlens on >fraudlens-data-ci-password ~fraudlens:* &* -@all +ping +set +get +del +xadd +xrange +client|setinfo
+          user sentinel-node on >sentinel-node-ci-password resetchannels &__sentinel__:hello +multi +slaveof +ping +exec +subscribe +config|rewrite +role +publish +info +client|setname +client|kill +client|setinfo +script|kill +psync +replconf
+          ACL
+          cat > "$DATA_DIR/sentinel-users.acl" <<'ACL'
+          user default off
+          user sentinel-app on >sentinel-app-ci-password ~* &* -@all +auth +client|getname +client|id +client|setname +client|setinfo +command +hello +ping +role +sentinel|get-master-addr-by-name +sentinel|master +sentinel|myid +sentinel|replicas +sentinel|sentinels +sentinel|masters
+          user sentinel-peer on >sentinel-peer-ci-password allchannels +@all
+          ACL
+          chmod 644 "$DATA_DIR/redis-users.acl" "$DATA_DIR/sentinel-users.acl"
+          echo "FRAUDLENS_TEST_REDIS_ACL_DIR=$DATA_DIR" >> "$GITHUB_ENV"
+      - name: Start TLS-only ACL-protected Redis primary and replica
+        run: |
+          set -eu
+          docker network create fraudlens-sentinel-tls-itg
+          for node in primary replica; do
+            NODE_DIR="$FRAUDLENS_TEST_REDIS_ACL_DIR/$node"
+            mkdir -p "$NODE_DIR"
+            cp "$FRAUDLENS_TEST_REDIS_ACL_DIR/redis-users.acl" "$NODE_DIR/users.acl"
+            chmod 777 "$NODE_DIR"
+            if [ "$node" = "primary" ]; then
+              NODE_ALIAS=redis-primary
+              EXTRA_ARGS=""
+            else
+              NODE_ALIAS=redis-replica
+              EXTRA_ARGS="--replicaof redis-primary 6379 --masteruser sentinel-node --masterauth sentinel-node-ci-password --replica-announce-ip redis-replica"
+            fi
+            # shellcheck disable=SC2086
+            docker run -d --name "fraudlens-tls-$node" \
+              --network fraudlens-sentinel-tls-itg --network-alias "$NODE_ALIAS" \
+              -v "$FRAUDLENS_TEST_REDIS_TLS_DIR:/tls:ro" \
+              -v "$NODE_DIR:/data" \
+              redis:7.4-alpine redis-server \
+              --port 0 --tls-port 6379 \
+              --tls-cert-file /tls/server.crt \
+              --tls-key-file /tls/server.key \
+              --tls-ca-cert-file /tls/ca.crt \
+              --tls-auth-clients no --tls-replication yes \
+              --aclfile /data/users.acl --dir /data --save "" --appendonly no \
+              --protected-mode no $EXTRA_ARGS
+          done
+          replica_ready=0
+          for attempt in $(seq 1 60); do
+            if docker exec fraudlens-tls-replica redis-cli \
+              --tls --cacert /tls/ca.crt \
+              --user fraudlens --pass fraudlens-data-ci-password \
+              -h redis-replica -p 6379 ping >/dev/null 2>&1; then
+              link="$(docker exec fraudlens-tls-replica redis-cli \
+                --tls --cacert /tls/ca.crt \
+                --user fraudlens --pass fraudlens-data-ci-password \
+                -h redis-replica -p 6379 --raw info replication \
+                | awk -F: '$1 == "master_link_status" { gsub("\r", "", $2); print $2 }')"
+              if [ "$link" = "up" ]; then
+                replica_ready=1
+                break
+              fi
+            fi
+            sleep 1
+          done
+          if [ "$replica_ready" -ne 1 ]; then
+            docker logs fraudlens-tls-primary || true
+            docker logs fraudlens-tls-replica || true
+            exit 1
+          fi
+      - name: Start three TLS Sentinel peers with independent ACL users
+        run: |
+          set -eu
+          for index in 1 2 3; do
+            SENTINEL_DIR="$RUNNER_TEMP/fraudlens-sentinel-tls-$index"
+            mkdir -p "$SENTINEL_DIR"
+            cp "$FRAUDLENS_TEST_REDIS_ACL_DIR/sentinel-users.acl" "$SENTINEL_DIR/users.acl"
+            cat > "$SENTINEL_DIR/sentinel.conf" <<SENTINEL
+          port 0
+          tls-port 26379
+          bind 0.0.0.0
+          protected-mode no
+          tls-cert-file /tls/server.crt
+          tls-key-file /tls/server.key
+          tls-ca-cert-file /tls/ca.crt
+          tls-auth-clients no
+          tls-replication yes
+          aclfile /data/users.acl
+          sentinel resolve-hostnames yes
+          sentinel announce-hostnames yes
+          sentinel announce-ip sentinel-$index
+          sentinel monitor fraudlens-master redis-primary 6379 2
+          sentinel down-after-milliseconds fraudlens-master 10000
+          sentinel failover-timeout fraudlens-master 90000
+          sentinel parallel-syncs fraudlens-master 1
+          sentinel auth-user fraudlens-master sentinel-node
+          sentinel auth-pass fraudlens-master sentinel-node-ci-password
+          sentinel sentinel-user sentinel-peer
+          sentinel sentinel-pass sentinel-peer-ci-password
+          SENTINEL
+            chmod 777 "$SENTINEL_DIR"
+            chmod 666 "$SENTINEL_DIR/sentinel.conf" "$SENTINEL_DIR/users.acl"
+            docker run -d --name "fraudlens-tls-sentinel-$index" \
+              --network fraudlens-sentinel-tls-itg --network-alias "sentinel-$index" \
+              -v "$FRAUDLENS_TEST_REDIS_TLS_DIR:/tls:ro" \
+              -v "$SENTINEL_DIR:/data" \
+              redis:7.4-alpine redis-server /data/sentinel.conf --sentinel
+          done
+          ready=0
+          for attempt in $(seq 1 90); do
+            ready=1
+            for index in 1 2 3; do
+              master="$(docker exec "fraudlens-tls-sentinel-$index" redis-cli \
+                --tls --cacert /tls/ca.crt \
+                --user sentinel-app --pass sentinel-app-ci-password \
+                -h "sentinel-$index" -p 26379 --raw \
+                sentinel get-master-addr-by-name fraudlens-master 2>/dev/null | head -n 1 || true)"
+              peer_count="$(docker exec "fraudlens-tls-sentinel-$index" redis-cli \
+                --tls --cacert /tls/ca.crt \
+                --user sentinel-app --pass sentinel-app-ci-password \
+                -h "sentinel-$index" -p 26379 --raw \
+                sentinel master fraudlens-master 2>/dev/null \
+                | awk 'previous == "num-other-sentinels" { print; exit } { previous = $0 }' || true)"
+              if [ "$master" != "redis-primary" ] || [ "$peer_count" != "2" ]; then
+                ready=0
+                break
+              fi
+            done
+            if [ "$ready" -eq 1 ]; then
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            for name in fraudlens-tls-primary fraudlens-tls-replica fraudlens-tls-sentinel-1 fraudlens-tls-sentinel-2 fraudlens-tls-sentinel-3; do
+              docker logs "$name" || true
+            done
+            exit 1
+          fi
+      - name: Prove live TLS, hostname verification, separate ACLs and worker broker access
+        run: |
+          docker run --rm --network fraudlens-sentinel-tls-itg \
+            -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
+            -v "$FRAUDLENS_TEST_REDIS_TLS_DIR:/tls:ro" \
+            -e FRAUDLENS_BROKER_SENTINEL_URLS="rediss://sentinel-app:sentinel-app-ci-password@sentinel-1:26379/0?ssl_cert_reqs=required&ssl_ca_certs=/tls/ca.crt,rediss://sentinel-app:sentinel-app-ci-password@sentinel-2:26379/0?ssl_cert_reqs=required&ssl_ca_certs=/tls/ca.crt,rediss://sentinel-app:sentinel-app-ci-password@sentinel-3:26379/0?ssl_cert_reqs=required&ssl_ca_certs=/tls/ca.crt" \
+            -e FRAUDLENS_BROKER_SENTINEL_MASTER_NAME=fraudlens-master \
+            -e FRAUDLENS_BROKER_SENTINEL_DATA_URL="rediss://fraudlens:fraudlens-data-ci-password@unused-seed:6379/0?ssl_cert_reqs=required&ssl_ca_certs=/tls/ca.crt" \
+            -e FRAUDLENS_BROKER_SENTINEL_MIN_OTHER_SENTINELS=1 \
+            python:3.12-slim sh -euxc '
+              python -m pip install --disable-pip-version-check -e ".[dev,web]"
+              python -m pytest -q tests/integration/test_redis_sentinel_tls_auth.py
+              ruff check tests/integration
+            '
+      - name: Capture TLS Redis and Sentinel state
+        if: failure()
+        run: |
+          for index in 1 2 3; do
+            docker exec "fraudlens-tls-sentinel-$index" redis-cli \
+              --tls --cacert /tls/ca.crt \
+              --user sentinel-app --pass sentinel-app-ci-password \
+              -h "sentinel-$index" -p 26379 sentinel master fraudlens-master || true
+            docker logs "fraudlens-tls-sentinel-$index" || true
+          done
+          docker logs fraudlens-tls-primary || true
+          docker logs fraudlens-tls-replica || true
+      - name: Stop TLS Sentinel topology
+        if: always()
+        run: |
+          docker rm -f fraudlens-tls-sentinel-1 fraudlens-tls-sentinel-2 fraudlens-tls-sentinel-3 fraudlens-tls-replica fraudlens-tls-primary || true
+          docker network rm fraudlens-sentinel-tls-itg || true
+
   container-security-sbom:
     runs-on: ubuntu-24.04
     permissions:

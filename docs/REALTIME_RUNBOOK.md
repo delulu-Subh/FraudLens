@@ -408,7 +408,13 @@ Use separate least-privilege ACL users: one allowed only the Sentinel commands r
 
 The application uses redis-py's \`Sentinel.master_for\` client, not a static primary connection. It discovers the current master when the connection pool establishes new connections and disconnects cached old-master connections when the advertised address changes. An in-flight command can still fail during transition; the outbox, idempotent consumers and operator verification remain necessary because publishing is at-least-once.
 
-CI #947's real-primary test constructs the managed client through the same broker factory used by publisher, consumer and DLQ replay CLI workers. The CI topology itself is disposable and unauthenticated; production configuration requires independent Sentinel/data ACL identities and TLS verification, followed by a live authenticated TLS integration test against the actual deployment endpoints.
+CI #947's real-primary test constructs the managed client through the same broker factory used by publisher, consumer and DLQ replay CLI workers. A separate `redis-sentinel-tls-auth` CI job starts TLS-only Redis and Sentinel services with a disposable CA, separate Sentinel/data ACL users and the default ACL user disabled; it exercises real certificate/hostname verification, authenticated master discovery, broker reads/writes and unauthenticated-client rejection. `tls-auth-clients no` is used in this test, so it validates TLS server authentication plus ACL authentication, not mutual TLS. The CI ACLs are scoped for the test commands; production must provision its own least-privilege ACLs and secret material.
+
+### Live TLS and ACL Sentinel CI test
+
+CI's \`redis-sentinel-tls-auth\` job creates a disposable certificate authority and a server certificate whose SAN covers the Redis and Sentinel service names. The primary, replica and all three Sentinel peers have TCP disabled and listen on TLS. The job uses separate Redis data-node ACL and Sentinel ACL profiles, and disables the default user on both services. The application connects through the same \`create_broker_client\` factory used by the publisher, consumer and DLQ replay commands.
+
+The live test verifies Sentinel master discovery over TLS, writes and reads a Redis key and Stream entry with the Redis data-node ACL identity, checks the redis-py SSL connection classes and hostname-verification options, and confirms that an unauthenticated client is rejected by both Sentinel and Redis data nodes. It does not use client certificates (\`tls-auth-clients no\`), so this is TLS server authentication plus Redis ACL authentication, not mutual TLS. The CI credentials and ACL profiles are ephemeral; production must use secret-manager-provisioned credentials and command/key/channel ACLs scoped to the actual workloads.
 
 ### Migration and runtime role separation
 
