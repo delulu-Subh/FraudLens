@@ -15,6 +15,9 @@ def test_real_sentinel_broker_uses_verified_tls_and_separate_acl_identities():
     if not os.getenv("FRAUDLENS_BROKER_SENTINEL_URLS"):
         pytest.skip("Live TLS Sentinel endpoints are supplied only by the dedicated CI job.")
     settings = Settings.from_env()
+    assert settings.broker_sentinel_urls
+    assert all("ssl_check_hostname=true" in url for url in settings.broker_sentinel_urls)
+    assert "ssl_check_hostname=true" in (settings.broker_sentinel_data_url or "")
     client = create_broker_client(settings)
     marker = f"fraudlens:tls-itg:{uuid.uuid4().hex}"
     stream = f"{marker}:events"
