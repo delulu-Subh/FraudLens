@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -19,6 +20,7 @@ class ManagedSentinelRedis:
         )
         self._sentinel_addresses = tuple(sentinel_addresses)
         self._closed = False
+        self._refresh_lock = threading.RLock()
 
     @property
     def sentinel_manager(self):
@@ -36,8 +38,42 @@ class ManagedSentinelRedis:
     def sentinel_addresses(self):
         return self._sentinel_addresses
 
+    def _refresh_master_connection_pool(self) -> None:
+        """Discard cached Sentinel connections so the next connect re-discovers the master."""
+        pool = getattr(self._client, "connection_pool", None)
+        disconnect = getattr(pool, "disconnect", None)
+        reset = getattr(pool, "reset", None)
+        if not callable(disconnect) or not callable(reset):
+            raise RuntimeError("Redis Sentinel connection pool cannot be refreshed safely.")
+        with self._refresh_lock:
+            # Close stale connections before resetting the Sentinel proxy's cached address.
+            disconnect(inuse_connections=True)
+            reset()
+
+    @staticmethod
+    def _is_no_replicas_error(error: Exception) -> bool:
+        # Redis returns NOREPLICAS before executing a write when replica fencing is enabled.
+        # That explicit rejection is safe to retry after Sentinel master rediscovery.
+        return type(error).__name__ == "ResponseError" and str(error).startswith("NOREPLICAS")
+
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._client, name)
+        target = getattr(self._client, name)
+        if not callable(target):
+            return target
+
+        def managed_call(*args, **kwargs):
+            try:
+                return target(*args, **kwargs)
+            except Exception as exc:
+                if not self._is_no_replicas_error(exc):
+                    raise
+                self._refresh_master_connection_pool()
+                # Retrying is safe only for NOREPLICAS: Redis explicitly rejected the
+                # command, so it did not apply a possibly non-idempotent write.
+                refreshed_target = getattr(self._client, name)
+                return refreshed_target(*args, **kwargs)
+
+        return managed_call
 
     def close(self) -> None:
         if self._closed:
