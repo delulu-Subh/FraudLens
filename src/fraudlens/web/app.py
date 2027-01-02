@@ -37,14 +37,14 @@ from werkzeug.security import check_password_hash
 
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.explain import explain_with_shap
-from fraudlens.intelligence import analyze_transactions
-from fraudlens.intelligence.demo_data import generate_demo_transactions
 from fraudlens.feature_provider import (
     DevelopmentFeatureVectorProvider,
     FeatureProviderError,
     load_feature_provider,
     validate_provider_result,
 )
+from fraudlens.intelligence import analyze_transactions
+from fraudlens.intelligence.demo_data import generate_demo_transactions
 from fraudlens.model_monitoring import (
     evaluate_delayed_label_performance,
     evaluate_matured_label_drift,
