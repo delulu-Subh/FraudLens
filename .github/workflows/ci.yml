@@ -382,7 +382,7 @@ jobs:
               -h redis-replica -p 6379 ping >/dev/null 2>&1; then
               link="$(docker exec fraudlens-tls-replica redis-cli \
                 --tls --cacert /tls/ca.crt \
-                --user fraudlens --pass fraudlens-data-ci-password \
+                --user sentinel-node --pass sentinel-node-ci-password \
                 -h redis-replica -p 6379 --raw info replication \
                 | awk -F: '$1 == "master_link_status" { gsub("\r", "", $2); print $2 }')"
               if [ "$link" = "up" ]; then
