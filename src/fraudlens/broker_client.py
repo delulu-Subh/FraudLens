@@ -124,6 +124,7 @@ def create_broker_client(settings: Settings):
             raise RuntimeError("Redis Sentinel control-plane URLs must use database 0.")
         if (any(existing_host == host and existing_port == port for existing_host, existing_port in addresses)):
             raise RuntimeError("Redis Sentinel addresses must be unique.")
+        addresses.append((host, port))
         if connection_class.__name__ == "SSLConnection":
             # Sentinel control nodes are constructed as Redis clients, whose public
             # constructor accepts ssl=True and chooses SSLConnection internally.

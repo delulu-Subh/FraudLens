@@ -49,6 +49,11 @@ def test_sentinel_client_uses_separate_tls_acl_credentials():
         ("sentinel-3.example", 26379),
     )
     assert manager.min_other_sentinels == 1
+    assert client.sentinel_addresses == (
+        ("sentinel-1.example", 26379),
+        ("sentinel-2.example", 26379),
+        ("sentinel-3.example", 26379),
+    )
     assert manager.sentinel_kwargs["username"] == "sentinel-app"
     assert manager.sentinel_kwargs["password"] == "sentinel-secret"
     assert manager.sentinel_kwargs["ssl"] is True
