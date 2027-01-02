@@ -173,6 +173,10 @@ def test_outbox_circuit_breaker_releases_unattempted_leases_without_burning_retr
         assert len(not_attempted) == 3
         assert all(row.status == "pending" for row in rows)
         assert all(row.lease_token is None and row.lease_until is None for row in rows)
-        now = datetime.now(UTC).replace(tzinfo=None)
-        assert all(row.available_at > now for row in attempted)
-        assert all(row.available_at <= now for row in not_attempted)
+        now = datetime.now(UTC)
+
+        def as_utc(value):
+            return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+        assert all(as_utc(row.available_at) > now for row in attempted)
+        assert all(as_utc(row.available_at) <= now for row in not_attempted)
