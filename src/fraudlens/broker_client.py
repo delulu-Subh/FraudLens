@@ -47,8 +47,8 @@ class ManagedSentinelRedis:
             )
 
 
-def _client_connection_kwargs(Redis, url: str) -> dict[str, Any]:
-    """Parse a Redis URL through redis-py's URL parser without opening a connection."""
+def _client_connection_options(Redis, url: str) -> tuple[dict[str, Any], type]:
+    """Parse a Redis URL into Redis constructor options and its pool connection class."""
     parsed = urlsplit(url)
     if parsed.scheme not in {"redis", "rediss"} or not parsed.hostname:
         raise RuntimeError("Redis connection URL must be an absolute redis:// or rediss:// URL.")
@@ -56,14 +56,11 @@ def _client_connection_kwargs(Redis, url: str) -> dict[str, Any]:
     try:
         pool = client.connection_pool
         kwargs = dict(pool.connection_kwargs)
-        # redis-py stores the connection class separately from connection_kwargs.
-        # Preserve it so rediss:// URLs remain SSL connections in Sentinel mode.
-        kwargs["connection_class"] = pool.connection_class
+        connection_class = pool.connection_class
     finally:
         client.close()
     kwargs["decode_responses"] = True
-    return kwargs
-
+    return kwargs, connection_class
 
 def create_broker_client(settings: Settings):
     """Create a direct Redis client or an ACL/TLS Sentinel-managed primary client.
@@ -104,7 +101,7 @@ def create_broker_client(settings: Settings):
             raise RuntimeError("Sentinel URLs must be absolute redis:// or rediss:// URLs.")
         if parsed.fragment:
             raise RuntimeError("Sentinel URLs must not contain fragments.")
-        kwargs = _client_connection_kwargs(Redis, sentinel_url)
+        kwargs, connection_class = _client_connection_options(Redis, sentinel_url)
         host = str(kwargs.pop("host", parsed.hostname))
         port = int(kwargs.pop("port", parsed.port or 26379))
         database = kwargs.pop("db", 0)
@@ -112,7 +109,12 @@ def create_broker_client(settings: Settings):
             raise RuntimeError("Redis Sentinel control-plane URLs must use database 0.")
         if (host, port) in addresses:
             raise RuntimeError("Redis Sentinel addresses must be unique.")
-        addresses.append((host, port))
+        if connection_class.__name__ == "SSLConnection":
+            # Sentinel control nodes are constructed as Redis clients, whose public
+            # constructor accepts ssl=True and chooses SSLConnection internally.
+            kwargs["ssl"] = True
+        elif connection_class.__name__ != "Connection":
+            raise RuntimeError("Unsupported Redis Sentinel connection class.")
         if common_sentinel_kwargs is None:
             common_sentinel_kwargs = kwargs
         elif kwargs != common_sentinel_kwargs:
@@ -123,9 +125,12 @@ def create_broker_client(settings: Settings):
     if not common_sentinel_kwargs:
         raise RuntimeError("Redis Sentinel control-plane connection settings are missing.")
 
-    node_kwargs = _client_connection_kwargs(Redis, settings.broker_sentinel_data_url)
+    node_kwargs, node_connection_class = _client_connection_options(
+        Redis, settings.broker_sentinel_data_url
+    )
     node_kwargs.pop("host", None)
     node_kwargs.pop("port", None)
+    node_kwargs["connection_class"] = node_connection_class
     node_kwargs.setdefault("socket_connect_timeout", 5)
     node_kwargs.setdefault("socket_timeout", 5)
 
