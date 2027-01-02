@@ -759,7 +759,6 @@ def joint_time_entity_bootstrap_metric_intervals(
             invalid_reasons["insufficient_class_support"] += 1
             continue
 
-        true_positives = float(row_weights[(y == 1) & predicted].sum())
         false_positives = float(row_weights[(y == 0) & predicted].sum())
         false_negatives = float(row_weights[(y == 1) & ~predicted].sum())
         operating_cost = (
