@@ -28,8 +28,11 @@ The report uses the model bundle's training-reference sample and its existing op
 | Training-reference tail clipping | Clips feature values to training-reference 0.5th and 99.5th percentiles | Sensitivity to outlying or clipped inputs |
 | Independent feature permutation | Independently shuffles each feature column | Destructive diagnostic that preserves individual marginals but breaks feature relationships |
 | Single-feature median ablation | Replaces one feature at a time with its training-reference median | Measures frozen-model dependence on each feature; not causal importance |
+| Bounded coordinate evasion | On already-alerted holdout rows, score-query the frozen model at each selected feature's lower/upper endpoint within a small IQR budget and retain score-reducing changes | Measures whether a bounded feature-space change can suppress existing alerts; not a plausible transaction generator |
 
 For every scenario, the report provides average precision, ROC-AUC, precision, recall, F1, confusion counts, alert volume, estimated operating cost and deltas relative to the unmodified evaluation set. Score-drift diagnostics include mean and tail absolute change, Spearman rank correlation, decision-flip rate, fraud alerts lost and new legitimate alerts.
+
+The bounded coordinate-evasion diagnostic starts only from rows that the original frozen model flagged. It selects at most the configured number of rows deterministically, considers up to the configured feature count ordered by descending training-reference IQR, and uses repeated score queries to compare the allowed lower and upper endpoints of each feature. Each feature remains within its original value plus/minus the configured IQR budget and the training-reference 0.5th–99.5th percentile range. Only a candidate that lowers the score is retained. The report gives the evasion rate among sampled baseline-alerted rows, fraud-alert evasion and legitimate-alert suppression separately, feature-change magnitude in IQR units, selected features, passes and query count. The model, calibrator, threshold and labels remain fixed.
 
 The report includes `model_score_kind`: `calibrated_fraud_probability` when the bundle includes a calibrator for the chosen model, otherwise `uncalibrated_model_score`. The report also records that single-feature median ablations are selected by descending training-reference IQR. This is a selection heuristic for stress coverage, not a feature-importance ranking.
 
@@ -45,6 +48,8 @@ The threshold and cost assumptions remain fixed. A changed alert rate is not hid
 - No raw transaction identifiers or complete source rows are copied into the report.
 
 ## Interpretation limits
+
+The bounded coordinate-evasion result is a feature-space score-query stress test, not a demonstrated real-world fraud bypass. It does not preserve transaction semantics, business constraints, account balances, time order or causal relationships between features. A high measured evasion rate means only that the frozen scoring function can be pushed below its fixed threshold by the specified synthetic feature budget on the sampled rows. A low rate does not establish security against adaptive behavior or compromised data sources.
 
 A synthetic perturbation suite is not a proof of adversarial robustness. An adaptive attacker can change transaction behavior, exploit feature-provider semantics, compromise upstream data, or target workflow controls that this model-only diagnostic cannot represent. Independent permutation intentionally destroys cross-feature structure and should not be mistaken for realistic financial activity.
 
