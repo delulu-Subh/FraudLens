@@ -101,6 +101,7 @@ def test_sentinel_client_closes_master_and_control_plane_clients(monkeypatch):
     client = create_broker_client(_settings())
     master = client.managed_client
     sentinel_clients = list(client.sentinel_manager.sentinels)
+    assert len(sentinel_clients) == 3
     close_calls = []
 
     monkeypatch.setattr(master, "close", lambda: close_calls.append("master"))

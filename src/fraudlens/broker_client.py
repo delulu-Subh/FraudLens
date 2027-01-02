@@ -107,7 +107,7 @@ def create_broker_client(settings: Settings):
         database = kwargs.pop("db", 0)
         if int(database) != 0:
             raise RuntimeError("Redis Sentinel control-plane URLs must use database 0.")
-        if (host, port) in addresses:
+        if (any(existing_host == host and existing_port == port for existing_host, existing_port in addresses)):
             raise RuntimeError("Redis Sentinel addresses must be unique.")
         if connection_class.__name__ == "SSLConnection":
             # Sentinel control nodes are constructed as Redis clients, whose public
@@ -141,12 +141,21 @@ def create_broker_client(settings: Settings):
     sentinel_kwargs = dict(common_sentinel_kwargs)
     sentinel_kwargs.setdefault("socket_connect_timeout", 5)
     sentinel_kwargs.setdefault("socket_timeout", 5)
+    # Create and own the control-plane clients explicitly. This keeps the
+    # configured Sentinel endpoints visible to the manager and gives the
+    # wrapper deterministic cleanup ownership.
     sentinel_manager = Sentinel(
-        addresses,
+        [],
         min_other_sentinels=settings.broker_sentinel_min_other_sentinels,
         sentinel_kwargs=sentinel_kwargs,
         **node_kwargs,
     )
+    sentinel_clients = [
+        Redis(hostname, port, **sentinel_kwargs)
+        for hostname, port in addresses
+    ]
+    sentinel_manager.sentinels = sentinel_clients
+
     client = sentinel_manager.master_for(
         settings.broker_sentinel_master_name,
         decode_responses=True,
