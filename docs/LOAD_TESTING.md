@@ -43,7 +43,7 @@ For a paced run, add a target rate and an explicit in-flight bound:
 python scripts/load_test.py --base-url http://127.0.0.1:5000 --payload reports/loadtest-payload.json --requests 5000 --concurrency 50 --target-rps 100 --max-in-flight 100 --include-development-features --output reports/loadtest-paced.json
 ~~~
 
-The target is a requested pacing rate, not a guaranteed arrival rate or capacity claim. Compare \`target_requests_per_second\`, achieved \`throughput_requests_per_second\`, \`schedule_lag_ms\`, response latency and errors. If the client reaches its in-flight bound, it applies backpressure rather than producing a catch-up burst.
+The target is a requested pacing rate, not a guaranteed arrival rate or capacity claim. Compare `target_requests_per_second`, achieved `throughput_requests_per_second`, `schedule_lag_ms`, response latency and errors. If the client reaches its in-flight bound, it applies backpressure rather than producing a catch-up burst.
 
 ## Measure a staging path using production OAuth2
 

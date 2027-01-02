@@ -99,7 +99,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Engineering threat model with explicit trust boundaries, implemented controls and residual-risk register.
 - [x] CI container image build, CycloneDX SBOM generation and Trivy HIGH/CRITICAL scanning with retained artifacts.
 - [x] Synthetic issuer-adapter concurrency benchmark: 192 signed responses across 12 threads, per-thread session verification, and p50/p95/p99/throughput reporting; does not substitute for partner or production-network load evidence.
-- [x] Latest CI checkpoint: production container build, SBOM generation and Trivy HIGH/CRITICAL scan gate passed. Re-run against every release candidate; this is not a substitute for ongoing image/dependency maintenance.
+- [x] Latest CI checkpoint (#934): production container build, non-root smoke test, SBOM generation and Trivy HIGH/CRITICAL scan gate passed. Re-run against every release candidate; this is not a substitute for ongoing image/dependency maintenance. [CI evidence](https://github.com/delulu-Subh/FraudLens/actions/runs/53263615492).
 - [ ] Independent penetration test and deployment-specific security review.
 
 ## Portfolio acceptance criteria
