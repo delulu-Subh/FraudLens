@@ -560,3 +560,9 @@ The Redis integration suite also launches a separate consumer process against a 
 
 This test validates the specific crash window after the database commit and before Redis acknowledgement. It does not make arbitrary external HTTP side effects atomic with the database; external receivers must still durably deduplicate the stable event ID. It also does not establish recovery from database host loss or Redis host/volume loss.
 
+### Publisher process-crash recovery after Redis XADD
+
+The Redis integration suite launches a separate publisher process against a file-backed SQLite database and real Redis 7.4. The publisher commits its outbox lease, successfully appends the event to Redis, then is forcibly terminated before it can commit the outbox row as published. The test waits for the lease to expire and runs the normal dispatcher again. It verifies that the second attempt republishes the same stable outbox event ID under a distinct Redis Stream entry ID, marks the outbox row published, and increments the attempt count. The consumer then processes the first entry and classifies the second as a duplicate using the durable tenant/group/event receipt; both stream entries are acknowledged and the handler's durable effect occurs exactly once.
+
+This confirms at-least-once publication across the XADD/DB-state crash window; it does not claim exactly-once transport. Duplicate Redis entries are expected in this failure window, so every consumer must retain durable idempotency for its logical consumer group.
+
