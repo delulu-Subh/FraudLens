@@ -12,9 +12,13 @@ First train and validate a model bundle using the normal training workflow. Then
 
     fraudlens robustness --data data/evaluation/holdout.csv --bundle artifacts/model_bundle.joblib --target-column Class
 
-Select a registered model and change the controlled noise levels or number of one-feature ablations:
+Select a registered model and change the controlled noise levels, one-feature ablations or bounded evasion budget:
 
     fraudlens robustness --data data/evaluation/holdout.csv --bundle artifacts/model_bundle.joblib --model random_forest --noise-levels 0.01,0.05,0.10 --max-feature-ablations 20 --random-seed 42
+
+The bounded evasion search defaults to a 0.05-IQR per-feature budget, up to 1,000 already-alerted holdout rows, 10 features selected by training-reference IQR, and two coordinate passes. Override these caps explicitly:
+
+    fraudlens robustness --data data/evaluation/holdout.csv --bundle artifacts/model_bundle.joblib --evasion-budget-iqr 0.10 --max-evasion-rows 500 --max-evasion-features 12 --evasion-passes 3
 
 The default model is the bundle champion. The default noise levels are 1% and 5% of the training-reference IQR for each feature. The command writes \`reports/robustness_report.json\`.
 
@@ -32,7 +36,7 @@ The report uses the model bundle's training-reference sample and its existing op
 
 For every scenario, the report provides average precision, ROC-AUC, precision, recall, F1, confusion counts, alert volume, estimated operating cost and deltas relative to the unmodified evaluation set. Score-drift diagnostics include mean and tail absolute change, Spearman rank correlation, decision-flip rate, fraud alerts lost and new legitimate alerts.
 
-The bounded coordinate-evasion diagnostic starts only from rows that the original frozen model flagged. It selects at most the configured number of rows deterministically, considers up to the configured feature count ordered by descending training-reference IQR, and uses repeated score queries to compare the allowed lower and upper endpoints of each feature. Each feature remains within its original value plus/minus the configured IQR budget and the training-reference 0.5th–99.5th percentile range. Only a candidate that lowers the score is retained. The report gives the evasion rate among sampled baseline-alerted rows, fraud-alert evasion and legitimate-alert suppression separately, feature-change magnitude in IQR units, selected features, passes and query count. The model, calibrator, threshold and labels remain fixed.
+The bounded coordinate-evasion diagnostic starts only from rows that the original frozen model flagged. It selects at most the configured number of rows deterministically, considers up to the configured feature count ordered by descending training-reference IQR, and uses repeated score queries to compare the allowed lower and upper endpoints of each feature. Each feature remains within its original value plus/minus the configured IQR budget and the training-reference 0.5th–99.5th percentile range. If these constraints have no intersection for an out-of-range evaluation value, the feature is left unchanged and counted. Only a candidate that lowers the score is retained. The report gives the evasion rate among sampled baseline-alerted rows, fraud-alert evasion and legitimate-alert suppression separately, feature-change magnitude in IQR units, selected features, passes and query count. The model, calibrator, threshold and labels remain fixed.
 
 The report includes `model_score_kind`: `calibrated_fraud_probability` when the bundle includes a calibrator for the chosen model, otherwise `uncalibrated_model_score`. The report also records that single-feature median ablations are selected by descending training-reference IQR. This is a selection heuristic for stress coverage, not a feature-importance ranking.
 
