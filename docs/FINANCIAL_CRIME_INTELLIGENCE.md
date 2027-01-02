@@ -12,7 +12,7 @@ This is an analyst decision-support prototype. It does not determine that a pers
 2. The investigator downloads the synthetic demonstration ledger or supplies an authorised CSV.
 3. FraudLens validates the schema, timezone semantics, row/column limits and prohibited sensitive fields.
 4. The analysis builds directed account relationships and behavioural features.
-5. Isolation Forest and Local Outlier Factor generate independent anomaly rankings. Their percentile ranks are combined; they are not probabilities.
+5. Isolation Forest and Local Outlier Factor always generate independent anomaly rankings. Install the optional `anomaly` extra to add HBOS and ECOD. Available model percentile ranks are combined; they are not probabilities.
 6. Typology-oriented checks identify rapid dispersal, high counterparty fan-out, unusual velocity, optional threshold-proximity patterns, short directed cycles and shared declared entity references.
 7. FraudLens persists the report snapshot and each finding under the authenticated tenant. Investigators record a disposition and rationale; those actions append to a per-investigation hash chain. The detail page verifies the chain before displaying it as intact.
 
@@ -42,6 +42,8 @@ Do not upload PAN, card numbers, CVV, CVC, PIN, track data, passwords, secrets o
 |---|---|---|
 | Isolation Forest | Unsupervised transaction outlier percentile | Not a fraud probability |
 | Local Outlier Factor | Local-density outlier percentile | Sensitive to neighbourhood composition and sample quality |
+| HBOS (optional `.[anomaly]`) | Histogram-based outlier percentile | Assumes feature-wise structure; correlated features can distort the score |
+| ECOD (optional `.[anomaly]`) | Empirical-distribution outlier percentile | Distributional outlier evidence, not a labelled fraud decision |
 | Rapid fund dispersal | Incoming transfer followed within 24 hours by multiple outflows totalling at least 80% of that inflow | Not proof of layering or illicit intent |
 | High counterparty fan-out | Distinct destination count unusual relative to the sample | May be normal for merchants and aggregators |
 | Unusual transaction velocity | High outgoing count in a rolling 24-hour window | Must be calibrated to legitimate account profiles |
@@ -60,7 +62,14 @@ Generate deterministic synthetic data:
 fraudlens intelligence-demo-data --output data/raw/financial_flows_demo.csv --rows 1200 --random-seed 42
 ```
 
+Install HBOS and ECOD as additional unsupervised candidates when required:
+
+```powershell
+pip install -e ".[anomaly]"
+```
+
 Run the analysis and write a JSON report:
+
 
 ```powershell
 fraudlens investigate --data data/raw/financial_flows_demo.csv --output reports/financial_crime_intelligence.json
@@ -86,7 +95,7 @@ Open `http://127.0.0.1:5000/intelligence` and sign in using an authorised analys
 - The graph contains only relationships in the supplied file. No bank, company, beneficial ownership, device, trade, customs, sanctions or intelligence connectors exist in this slice.
 - Shared entity identifiers are declarations in the input, not verified identity resolution.
 - Cycle search is bounded to two- and three-edge cycles within seven days.
-- Models are exploratory; no independent labelled evaluation, time holdout, calibrated operating policy or adjudicated feedback exists for these typologies.
+- Graph-typology anomaly scores are exploratory; no independent labelled evaluation, time holdout, calibrated operating policy or adjudicated feedback exists for these typologies. The separate labelled fraud-training pipeline has its own temporal calibration and evaluation workflow.
 - Graph neural networks and temporal sequence models are deferred until representative, multi-entity event data and rigorous evaluation protocols exist.
 - Institutional ingestion requires an approved partner contract, authentication, signed provenance, tenant-safe persistence, retention rules and operational review.
 - Findings require corroboration, alternative-explanation review and an authorised human decision.
