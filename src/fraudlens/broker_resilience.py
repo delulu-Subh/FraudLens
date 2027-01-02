@@ -84,7 +84,7 @@ class BrokerCircuitBreaker:
                 return
             if now - opened_at < self.reset_timeout_seconds:
                 raise BrokerCircuitOpen(
-                    f"Redis broker circuit for {command} is open; retry later."
+                    f"Redis broker circuit is open for {command}; retry later."
                 )
             if command in self._probe_in_flight:
                 raise BrokerCircuitOpen(
