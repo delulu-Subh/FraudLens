@@ -154,7 +154,7 @@ def test_joint_time_entity_bootstrap_reports_insufficient_cluster_dimensions():
         labels, scores, 0.5, times, too_few_entities, n_bootstrap=30
     )
     insufficient_times = joint_time_entity_bootstrap_metric_intervals(
-        labels, scores, 0.5, np.repeat(np.arange(9), 240 // 9)[:240], enough_entities[:240], n_bootstrap=30
+        labels, scores, 0.5, np.repeat(np.arange(9), 27)[:240], enough_entities[:240], n_bootstrap=30
     )
 
     assert insufficient_entities["status"] == "insufficient_entities"
