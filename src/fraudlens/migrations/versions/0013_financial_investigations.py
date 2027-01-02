@@ -151,7 +151,7 @@ def upgrade() -> None:
                    OR NEW.dataset_fingerprint_sha256 IS DISTINCT FROM OLD.dataset_fingerprint_sha256
                    OR NEW.transaction_count IS DISTINCT FROM OLD.transaction_count
                    OR NEW.finding_count IS DISTINCT FROM OLD.finding_count
-                   OR NEW.report IS DISTINCT FROM OLD.report
+                   OR NEW.report::text IS DISTINCT FROM OLD.report::text
                    OR NEW.created_at IS DISTINCT FROM OLD.created_at
                    OR NEW.status NOT IN ('OPEN', 'IN_REVIEW', 'ESCALATED', 'CLOSED') THEN
                     RAISE EXCEPTION 'financial investigation evidence is immutable';
