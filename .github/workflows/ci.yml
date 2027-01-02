@@ -584,23 +584,23 @@ jobs:
         run: docker build --pull --tag fraudlens:ci .
       - name: Smoke-test minimal runtime dependencies and non-root identity
         run: |
-          docker run --rm --entrypoint /app/.venv/bin/python fraudlens:ci -c \\
+          docker run --rm --entrypoint /app/.venv/bin/python fraudlens:ci -c \
             "import os, numpy, pandas, scipy, sklearn, sqlalchemy, alembic, cryptography, psycopg, flask, authlib, gunicorn, fraudlens.monitoring_receiver; assert os.geteuid() != 0, 'container must run as non-root'; print('runtime imports and non-root identity passed')"
       - name: Generate CycloneDX SBOM
         run: |
-          docker run --rm \\
-            -v /var/run/docker.sock:/var/run/docker.sock \\
-            -v "$RUNNER_TEMP:/out" \\
-            anchore/syft:v1.58.0 \\
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP:/out" \
+            anchore/syft:v1.58.0 \
             fraudlens:ci -o cyclonedx-json=/out/fraudlens-sbom.cdx.json
           test -s "$RUNNER_TEMP/fraudlens-sbom.cdx.json"
       - name: Scan container for HIGH and CRITICAL vulnerabilities
         run: |
-          docker run --rm \\
-            -v /var/run/docker.sock:/var/run/docker.sock \\
-            -v "$RUNNER_TEMP:/out" \\
-            aquasec/trivy:0.77.0 \\
-            image --format json --output /out/fraudlens-trivy.json \\
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$RUNNER_TEMP:/out" \
+            aquasec/trivy:0.77.0 \
+            image --format json --output /out/fraudlens-trivy.json \
             --severity HIGH,CRITICAL --exit-code 1 fraudlens:ci
       - name: Upload container security reports
         if: always()
