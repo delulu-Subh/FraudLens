@@ -4,8 +4,8 @@ import ipaddress
 import os
 import subprocess
 import time
-import uuid
 import urllib.parse
+import uuid
 
 import pytest
 
