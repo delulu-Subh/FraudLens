@@ -350,12 +350,14 @@ def rolling_origin_splits(
         valid_row_end = row_boundary(valid_group_end)
         test_row_end = row_boundary(test_group_end)
         if entity_disjoint:
-            entity_row_keys: list[tuple[str, object]] = []
+            in_fold_window = group_codes < test_group_end
+            entity_row_keys: list[tuple[str, object] | None] = [None] * len(ordered)
             entity_bounds: dict[tuple[str, object], list[int]] = {}
-            for row_index, raw_value in enumerate(ordered[entity_column].to_numpy()):
+            for row_index in np.flatnonzero(in_fold_window):
+                raw_value = ordered.iloc[row_index][entity_column]
                 value = raw_value.item() if isinstance(raw_value, np.generic) else raw_value
                 key = (type(value).__name__, value)
-                entity_row_keys.append(key)
+                entity_row_keys[row_index] = key
                 bounds = entity_bounds.get(key)
                 group_index = int(group_codes[row_index])
                 if bounds is None:
@@ -382,11 +384,10 @@ def rolling_origin_splits(
                     partition = "test"
                 entity_assignment[key] = partition
 
-            row_assignments = np.asarray(
-                [entity_assignment[key] for key in entity_row_keys],
-                dtype=object,
-            )
-            in_fold_window = group_codes < test_group_end
+            row_assignments = np.full(len(ordered), "outside", dtype=object)
+            for row_index in np.flatnonzero(in_fold_window):
+                entity_key = entity_row_keys[row_index]
+                row_assignments[row_index] = entity_assignment[entity_key]
             partitions = {
                 name: ordered.iloc[
                     np.flatnonzero((row_assignments == name) & in_fold_window)
@@ -410,11 +411,7 @@ def rolling_origin_splits(
             purged_keys = {
                 key for key, assigned in entity_assignment.items() if assigned == "purged"
             }
-            source_entity_keys = {
-                key
-                for key, (first_group, _last_group, _row_count) in entity_bounds.items()
-                if first_group < test_group_end
-            }
+            source_entity_keys = set(entity_bounds)
             purged_rows = int(
                 sum(
                     row_assignments[row_index] == "purged" and in_fold_window[row_index]
