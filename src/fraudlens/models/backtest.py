@@ -529,6 +529,9 @@ def run_walk_forward_backtest(
                             "method": "whole_entity_cluster_bootstrap_conditioned_on_cluster_label_composition",
                             "entity_count": int(split.entity_test.nunique()),
                             "accounts_for_time_block_dependence": False,
+                            "train_test_entity_disjointness_checked": False,
+                            "entity_values_included_in_report": False,
+                            "conditional_on_cluster_class_composition": True,
                             "intervals": entity_intervals,
                         }
                     except ValueError as exc:
@@ -641,7 +644,7 @@ def run_walk_forward_backtest(
             "bootstrap_replicates": int(bootstrap_replicates),
             "time_block_size": time_block_size,
             "time_block_size_policy": "ceil_cube_root_timestamp_groups" if time_block_size is None else "user_supplied_timestamp_groups",
-            "uncertainty_methods": ["moving_block_bootstrap_timestamp_groups"] + (["whole_entity_cluster_bootstrap"] if entity_column else []),
+            "uncertainty_methods": (["moving_block_bootstrap_timestamp_groups"] if bootstrap_replicates else []) + (["whole_entity_cluster_bootstrap"] if bootstrap_replicates and entity_column else []),
         },
         "fold_results": fold_results,
         "model_summary": summaries,
@@ -655,6 +658,7 @@ def run_walk_forward_backtest(
             "Fold-local sigmoid calibrators can differ; probabilities are not pooled across folds.",
             "Time-block intervals are conditional on each held-out fold, its fitted model and its validation-selected threshold; they do not include model-refit or threshold-selection uncertainty.",
             "Moving-block intervals assume locally stable dependence within each held-out window and are suppressed when too few timestamp groups or successful class-support replicates exist.",
+            "Entity-cluster intervals condition on observed cluster label-composition strata and do not enforce entity-disjoint training/test periods or account for temporal dependence.",
             "Entity-cluster and time-block intervals are separate marginal diagnostics; neither accounts for the other dependence dimension, and no joint time/entity interval is claimed.",
             "Costs are user-supplied assumptions, not verified bank economics.",
             "Cost-sensitivity scenarios normalize false-positive cost to 1.0 and vary false-negative cost by the configured ratio; rankings are validation-only and scenario outputs are not verified bank economics.",
