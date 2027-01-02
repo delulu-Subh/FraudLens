@@ -519,8 +519,9 @@ jobs:
           docker run -d --name fraudlens-redis-partition-primary \
             --cap-add NET_ADMIN --network fraudlens-sentinel-partition \
             --network-alias redis-primary -p 127.0.0.1:6379:6379 \
-            redis:7.4-alpine sh -c \
-            'apk add --no-cache iptables >/dev/null && exec redis-server --protected-mode no --min-replicas-to-write 1 --min-replicas-max-lag 5'
+            redis:7.4-alpine redis-server --protected-mode no \
+            --min-replicas-to-write 1 --min-replicas-max-lag 5
+          docker exec -u root fraudlens-redis-partition-primary apk add --no-cache iptables
           PRIMARY_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' fraudlens-redis-partition-primary)"
           test -n "$PRIMARY_IP"
           docker run -d --name fraudlens-redis-partition-replica \
@@ -585,13 +586,6 @@ jobs:
             exit 1
           fi
       - name: Exercise live-primary partition, stale-writer fencing and Sentinel recovery
-        env:
-          FRAUDLENS_TEST_REDIS_SENTINEL_URLS: ${{ env.FRAUDLENS_TEST_REDIS_SENTINEL_URLS }}
-          FRAUDLENS_TEST_REDIS_PRIMARY_URL: ${{ env.FRAUDLENS_TEST_REDIS_PRIMARY_URL }}
-          FRAUDLENS_TEST_REDIS_PRIMARY_HOST: ${{ env.FRAUDLENS_TEST_REDIS_PRIMARY_HOST }}
-          FRAUDLENS_TEST_REDIS_REPLICA_HOST: ${{ env.FRAUDLENS_TEST_REDIS_REPLICA_HOST }}
-          FRAUDLENS_TEST_REDIS_PARTITION_PEERS: ${{ env.FRAUDLENS_TEST_REDIS_PARTITION_PEERS }}
-          FRAUDLENS_TEST_REDIS_PRIMARY_CONTAINER: ${{ env.FRAUDLENS_TEST_REDIS_PRIMARY_CONTAINER }}
         run: pytest -q tests/integration/test_redis_network_partition.py
       - name: Lint network-partition and broker-client tests
         run: ruff check tests/integration/test_redis_network_partition.py tests/test_broker_client.py
