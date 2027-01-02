@@ -31,6 +31,8 @@ The report uses the model bundle's training-reference sample and its existing op
 
 For every scenario, the report provides average precision, ROC-AUC, precision, recall, F1, confusion counts, alert volume, estimated operating cost and deltas relative to the unmodified evaluation set. Score-drift diagnostics include mean and tail absolute change, Spearman rank correlation, decision-flip rate, fraud alerts lost and new legitimate alerts.
 
+The report includes `model_score_kind`: `calibrated_fraud_probability` when the bundle includes a calibrator for the chosen model, otherwise `uncalibrated_model_score`. The report also records that single-feature median ablations are selected by descending training-reference IQR. This is a selection heuristic for stress coverage, not a feature-importance ranking.
+
 The threshold and cost assumptions remain fixed. A changed alert rate is not hidden by selecting a new threshold. The score-ranking correlation is distinct from probability calibration: a high rank correlation does not imply calibrated probabilities.
 
 ## Data and leakage controls
