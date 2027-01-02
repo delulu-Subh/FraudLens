@@ -14,7 +14,11 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select, update
 
-from fraudlens.broker_resilience import BrokerCircuitOpen, BrokerCircuitBreaker, CircuitBreakingRedis
+from fraudlens.broker_resilience import (
+    BrokerCircuitBreaker,
+    BrokerCircuitOpen,
+    CircuitBreakingRedis,
+)
 from fraudlens.storage import OutboxEvent, Tenant, tenant_session
 
 

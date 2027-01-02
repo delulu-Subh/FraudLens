@@ -14,9 +14,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from fraudlens.broker_resilience import (
+    BrokerCircuitBreaker,
     BrokerCircuitOpen,
     BrokerCommandError,
-    BrokerCircuitBreaker,
     CircuitBreakingRedis,
 )
 from fraudlens.storage import ConsumedEventReceipt, Tenant, tenant_session
