@@ -14,6 +14,7 @@ from fraudlens.demo_data import write_demo_transactions
 from fraudlens.drift import compare_drift
 from fraudlens.models.backtest import run_walk_forward_backtest
 from fraudlens.models.train import train_and_evaluate
+from fraudlens.robustness import run_robustness_audit
 from fraudlens.scoring import load_bundle, score_dataframe
 from fraudlens.simulator import run_simulator
 
@@ -32,6 +33,22 @@ def parse_cost_sensitivity_ratios(value: str) -> list[float]:
     if len(set(ratios)) != len(ratios):
         raise argparse.ArgumentTypeError("Cost sensitivity ratios must be unique.")
     return sorted(ratios)
+
+
+def parse_noise_levels(value: str) -> tuple[float, ...]:
+    """Parse comma-separated IQR noise multipliers for robustness diagnostics."""
+    raw_items = [item.strip() for item in value.split(",")]
+    if not raw_items or any(not item for item in raw_items):
+        raise argparse.ArgumentTypeError("Supply comma-separated noise levels without empty entries.")
+    try:
+        levels = tuple(float(item) for item in raw_items)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Noise levels must be numeric.") from exc
+    if any(not math.isfinite(level) or not 0 < level <= 1 for level in levels):
+        raise argparse.ArgumentTypeError("Noise levels must be in the interval (0, 1].")
+    if len(set(levels)) != len(levels):
+        raise argparse.ArgumentTypeError("Noise levels must be unique.")
+    return tuple(sorted(levels))
 
 
 def build_issuer_smoke_report(
@@ -184,6 +201,24 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument("--time-block-size", type=int, default=None, help="Moving-block length in distinct timestamp groups; default uses the cube-root rule")
     backtest.add_argument("--random-seed", type=int, default=42)
     backtest.add_argument("--output", default="reports/walk_forward_backtest.json")
+
+    robustness = sub.add_parser(
+        "robustness",
+        help="Run fixed-model synthetic perturbation stress evaluation on labelled holdout data",
+    )
+    robustness.add_argument("--data", required=True, help="Separate labelled evaluation CSV")
+    robustness.add_argument("--bundle", default="artifacts/model_bundle.joblib")
+    robustness.add_argument("--target-column", default=None)
+    robustness.add_argument("--model", default=None)
+    robustness.add_argument(
+        "--noise-levels",
+        type=parse_noise_levels,
+        default=parse_noise_levels("0.01,0.05"),
+        help="Comma-separated Gaussian-noise standard deviations in feature-IQR units",
+    )
+    robustness.add_argument("--max-feature-ablations", type=int, default=20)
+    robustness.add_argument("--random-seed", type=int, default=42)
+    robustness.add_argument("--output", default="reports/robustness_report.json")
 
     score = sub.add_parser("score", help="Score a CSV and rank transactions for investigation")
     score.add_argument("--data", required=True)
@@ -776,6 +811,25 @@ def main() -> None:
         print(f"Model summary written to {summary_path}")
         print(f"Cost-sensitivity summary written to {sensitivity_path}")
         print(pd.DataFrame(report["model_summary"]).to_string(index=False))
+        return
+    if args.command == "robustness":
+        report = run_robustness_audit(
+            read_transactions(args.data),
+            load_bundle(args.bundle),
+            target_column=args.target_column,
+            model_name=args.model,
+            random_state=args.random_seed,
+            noise_levels=args.noise_levels,
+            max_feature_ablations=args.max_feature_ablations,
+        )
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, indent=2, default=list), encoding="utf-8")
+        print(f"Robustness report written to {output}")
+        print(
+            f"Evaluated {report['evaluation_dataset']['rows']} rows using "
+            f"{report['model']} at fixed threshold {report['model_threshold']:.6g}."
+        )
         return
     if args.command == "score":
         result = score_dataframe(read_transactions(args.data), load_bundle(args.bundle), args.model)
