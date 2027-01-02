@@ -535,10 +535,10 @@ jobs:
           FRAUDLENS_TEST_REDIS_URL: redis://127.0.0.1:6379/15
           FRAUDLENS_TEST_REDIS_PERSISTENCE_PHASE: seed
         run: pytest -q tests/integration/test_redis_persistence.py
-      - name: Restart Redis using the same durable data volume
+      - name: Crash Redis and restart with the same durable data volume
         run: |
           set -eu
-          docker stop fraudlens-redis-aof
+          docker kill --signal=KILL fraudlens-redis-aof
           docker start fraudlens-redis-aof
           ready=0
           for attempt in $(seq 1 45); do
