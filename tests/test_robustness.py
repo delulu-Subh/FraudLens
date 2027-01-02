@@ -99,7 +99,66 @@ def test_robustness_audit_reports_fixed_threshold_synthetic_scenarios():
             -1.0 <= scenario["score_drift"]["spearman_rank_correlation"] <= 1.0
         )
     assert len(report["single_feature_median_ablations"]) == 3
+    evasion = report["bounded_evasion_stress"]
+    assert evasion["status"] == "available"
+    assert evasion["method"] == "bounded_score_query_coordinate_search"
+    assert evasion["rows_evaluated"] <= 1_000
+    assert evasion["threshold_reselected"] is False
+    assert evasion["model_refitted"] is False
+    assert evasion["calibrator_refitted"] is False
+    assert evasion["maximum_observed_feature_delta_iqr"] <= 0.05 + 1e-9
+    assert 0.0 <= evasion["evasion_rate"] <= 1.0
+    assert all(name in frame.columns for name in evasion["features_considered"])
     assert report["evaluation_dataset"]["overlap_with_training_data_verified"] is False
+
+
+def test_bounded_evasion_stress_is_reproducible_and_budgeted():
+    frame = make_evaluation_frame(rows=450)
+    bundle = make_bundle()
+    first = run_robustness_audit(
+        frame,
+        bundle,
+        random_state=121,
+        evasion_budget_iqr=0.10,
+        max_evasion_rows=80,
+        max_evasion_features=2,
+        evasion_passes=2,
+    )
+    second = run_robustness_audit(
+        frame,
+        bundle,
+        random_state=121,
+        evasion_budget_iqr=0.10,
+        max_evasion_rows=80,
+        max_evasion_features=2,
+        evasion_passes=2,
+    )
+
+    evasion = first["bounded_evasion_stress"]
+    assert evasion == second["bounded_evasion_stress"]
+    assert evasion["status"] == "available"
+    assert evasion["rows_evaluated"] <= 80
+    assert len(evasion["features_considered"]) <= 2
+    assert evasion["maximum_observed_feature_delta_iqr"] <= 0.10 + 1e-9
+    assert evasion["threshold_reselected"] is False
+    assert evasion["model_refitted"] is False
+    assert evasion["calibrator_refitted"] is False
+    assert evasion["score_queries"] <= 2 * 2 * 2
+    assert 0.0 <= evasion["evasion_rate"] <= 1.0
+
+
+def test_bounded_evasion_stress_reports_no_alerts_without_querying_model():
+    frame = make_evaluation_frame(rows=120)
+    bundle = make_bundle()
+    bundle["thresholds"]["simple"] = 1.1
+
+    report = run_robustness_audit(frame, bundle, random_state=19)
+
+    evasion = report["bounded_evasion_stress"]
+    assert evasion["status"] == "no_baseline_alerts"
+    assert evasion["rows_evaluated"] == 0
+    assert evasion["evasion_rate"] is None
+    assert evasion["threshold_reselected"] is False
 
 
 def test_robustness_audit_is_reproducible_for_fixed_seed():
@@ -149,3 +208,9 @@ def test_robustness_audit_validates_noise_and_ablation_parameters():
         run_robustness_audit(frame, bundle, max_feature_ablations=-1)
     with pytest.raises(ValueError, match="random_state"):
         run_robustness_audit(frame, bundle, random_state=-1)
+    with pytest.raises(ValueError, match="evasion_budget_iqr"):
+        run_robustness_audit(frame, bundle, evasion_budget_iqr=0.0)
+    with pytest.raises(ValueError, match="max_evasion_rows"):
+        run_robustness_audit(frame, bundle, max_evasion_rows=0)
+    with pytest.raises(ValueError, match="evasion_passes"):
+        run_robustness_audit(frame, bundle, evasion_passes=4)
