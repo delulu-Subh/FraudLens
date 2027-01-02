@@ -124,6 +124,199 @@ def _metrics(
     return {name: raw[name] for name in _METRIC_FIELDS}
 
 
+
+
+def _bounded_coordinate_evasion(
+    X: pd.DataFrame,
+    labels: np.ndarray,
+    baseline_scores: np.ndarray,
+    bundle: dict,
+    model_name: str,
+    threshold: float,
+    false_positive_cost: float,
+    false_negative_cost: float,
+    reference: pd.DataFrame,
+    *,
+    random_state: int,
+    budget_iqr: float,
+    max_rows: int,
+    max_features: int,
+    passes: int,
+) -> dict:
+    """Use bounded score-query coordinate search against already-alerted holdout rows."""
+    flagged_rows = np.flatnonzero(baseline_scores >= threshold)
+    if not len(flagged_rows):
+        return {
+            "status": "no_baseline_alerts",
+            "method": "bounded_score_query_coordinate_search",
+            "rows_evaluated": 0,
+            "evasion_rate": None,
+            "threshold_reselected": False,
+            "model_refitted": False,
+        }
+
+    feature_iqr = reference.quantile(0.75) - reference.quantile(0.25)
+    variable_features = feature_iqr[feature_iqr > 0].sort_values(
+        ascending=False,
+        kind="mergesort",
+    )
+    attack_features = list(variable_features.head(max_features).index)
+    if not attack_features:
+        return {
+            "status": "no_variable_training_reference_features",
+            "method": "bounded_score_query_coordinate_search",
+            "rows_evaluated": 0,
+            "evasion_rate": None,
+            "threshold_reselected": False,
+            "model_refitted": False,
+        }
+
+    rng = np.random.default_rng(random_state)
+    selected_rows = flagged_rows
+    if len(selected_rows) > max_rows:
+        selected_rows = np.sort(
+            rng.choice(selected_rows, size=max_rows, replace=False)
+        )
+
+    original = X.iloc[selected_rows].reset_index(drop=True)
+    working = original.copy()
+    current_scores = baseline_scores[selected_rows].copy()
+    iqr_values = feature_iqr.loc[attack_features].to_numpy(dtype=float)
+    lower = reference[attack_features].quantile(0.005).to_numpy(dtype=float)
+    upper = reference[attack_features].quantile(0.995).to_numpy(dtype=float)
+    original_values = original[attack_features].to_numpy(dtype=float)
+    allowed_lower = np.maximum(
+        original_values - budget_iqr * iqr_values,
+        lower,
+    )
+    allowed_upper = np.minimum(
+        original_values + budget_iqr * iqr_values,
+        upper,
+    )
+
+    score_queries = 0
+    passes_completed = 0
+    for pass_index in range(passes):
+        pass_changed = False
+        for feature_index, feature in enumerate(attack_features):
+            low_candidate = working.copy()
+            high_candidate = working.copy()
+            low_candidate[feature] = allowed_lower[:, feature_index]
+            high_candidate[feature] = allowed_upper[:, feature_index]
+            low_scores = _scores_in_input_order(low_candidate, bundle, model_name)
+            high_scores = _scores_in_input_order(high_candidate, bundle, model_name)
+            score_queries += 2
+
+            choose_low = (
+                (low_scores < current_scores)
+                & (low_scores < high_scores)
+            )
+            choose_high = (
+                (high_scores < current_scores)
+                & (high_scores <= low_scores)
+            )
+            if choose_low.any() or choose_high.any():
+                updated = working[feature].to_numpy(dtype=float, copy=True)
+                updated[choose_low] = allowed_lower[choose_low, feature_index]
+                updated[choose_high] = allowed_upper[choose_high, feature_index]
+                working[feature] = updated
+                current_scores[choose_low] = low_scores[choose_low]
+                current_scores[choose_high] = high_scores[choose_high]
+                pass_changed = True
+
+        passes_completed = pass_index + 1
+        if not pass_changed:
+            break
+
+    perturbed_scores = baseline_scores.copy()
+    perturbed_scores[selected_rows] = current_scores
+    perturbed_metrics = _metrics(
+        labels,
+        perturbed_scores,
+        threshold,
+        false_positive_cost,
+        false_negative_cost,
+    )
+    selected_labels = labels[selected_rows]
+    evaded = current_scores < threshold
+    fraud_rows = selected_labels == 1
+    legitimate_rows = selected_labels == 0
+    fraud_alert_count = int(fraud_rows.sum())
+    legitimate_alert_count = int(legitimate_rows.sum())
+
+    changes = np.abs(
+        working[attack_features].to_numpy(dtype=float) - original_values
+    )
+    normalized_changes = changes / iqr_values.reshape(1, -1)
+    changed_feature_counts = np.count_nonzero(changes > 1e-12, axis=1)
+    baseline_metrics = _metrics(
+        labels,
+        baseline_scores,
+        threshold,
+        false_positive_cost,
+        false_negative_cost,
+    )
+    metric_deltas = {
+        field: float(perturbed_metrics[field] - baseline_metrics[field])
+        for field in _METRIC_FIELDS
+        if isinstance(baseline_metrics[field], (int, float))
+    }
+    return {
+        "status": "available",
+        "method": "bounded_score_query_coordinate_search",
+        "description": (
+            "Starting from already-alerted holdout rows, independently query the frozen model "
+            "at each selected feature's allowed lower and upper endpoints and retain the "
+            "score-reducing endpoint. This is a bounded feature-space stress test, not a "
+            "semantically valid transaction generator."
+        ),
+        "rows_evaluated": int(len(selected_rows)),
+        "baseline_alerted_rows": int(len(flagged_rows)),
+        "rows_sampled": bool(len(selected_rows) < len(flagged_rows)),
+        "sampled_fraud_alerts": fraud_alert_count,
+        "sampled_legitimate_alerts": legitimate_alert_count,
+        "evasion_rate": float(np.mean(evaded)),
+        "evaded_alerts": int(evaded.sum()),
+        "fraud_evasion_rate": (
+            float(np.sum(fraud_rows & evaded) / fraud_alert_count)
+            if fraud_alert_count
+            else None
+        ),
+        "legitimate_alert_suppression_rate": (
+            float(np.sum(legitimate_rows & evaded) / legitimate_alert_count)
+            if legitimate_alert_count
+            else None
+        ),
+        "evasion_budget_iqr": float(budget_iqr),
+        "maximum_observed_feature_delta_iqr": (
+            float(np.max(normalized_changes)) if normalized_changes.size else 0.0
+        ),
+        "mean_absolute_feature_delta_iqr": (
+            float(np.mean(normalized_changes)) if normalized_changes.size else 0.0
+        ),
+        "p95_absolute_feature_delta_iqr": (
+            float(np.quantile(normalized_changes, 0.95))
+            if normalized_changes.size
+            else 0.0
+        ),
+        "mean_changed_features_per_row": float(np.mean(changed_feature_counts)),
+        "features_considered": attack_features,
+        "passes_completed": int(passes_completed),
+        "score_queries": int(score_queries),
+        "threshold_reselected": False,
+        "model_refitted": False,
+        "calibrator_refitted": False,
+        "metrics": perturbed_metrics,
+        "metric_deltas_vs_baseline": metric_deltas,
+        "score_drift": _score_drift(
+            baseline_scores,
+            perturbed_scores,
+            labels,
+            threshold,
+        ),
+    }
+
+
 def run_robustness_audit(
     frame: pd.DataFrame,
     bundle: dict,
@@ -133,6 +326,10 @@ def run_robustness_audit(
     random_state: int = 42,
     noise_levels: Sequence[float] = (0.01, 0.05),
     max_feature_ablations: int = 20,
+    evasion_budget_iqr: float = 0.05,
+    max_evasion_rows: int = 1_000,
+    max_evasion_features: int = 10,
+    evasion_passes: int = 2,
 ) -> dict:
     """Run fixed-model perturbation diagnostics on a separate labelled dataset.
 
@@ -156,6 +353,23 @@ def run_robustness_audit(
         or max_feature_ablations < 0
     ):
         raise ValueError("max_feature_ablations must be a non-negative integer.")
+
+    if (
+        isinstance(evasion_budget_iqr, bool)
+        or not isinstance(evasion_budget_iqr, (int, float))
+        or not np.isfinite(evasion_budget_iqr)
+        or not 0 < evasion_budget_iqr <= 0.5
+    ):
+        raise ValueError("evasion_budget_iqr must be finite and in the interval (0, 0.5].")
+    for name, value in (
+        ("max_evasion_rows", max_evasion_rows),
+        ("max_evasion_features", max_evasion_features),
+        ("evasion_passes", evasion_passes),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a positive integer.")
+    if evasion_passes > 3:
+        raise ValueError("evasion_passes must not exceed 3.")
 
     try:
         levels = tuple(float(level) for level in noise_levels)
@@ -319,6 +533,23 @@ def run_robustness_audit(
 
     feature_iqr = reference_iqr.sort_values(ascending=False, kind="mergesort")
     ablated_features = list(feature_iqr.head(max_feature_ablations).index)
+
+    bounded_evasion = _bounded_coordinate_evasion(
+        X,
+        labels,
+        baseline_scores,
+        bundle,
+        chosen,
+        threshold,
+        false_positive_cost,
+        false_negative_cost,
+        reference,
+        random_state=random_state + 20_000,
+        budget_iqr=float(evasion_budget_iqr),
+        max_rows=max_evasion_rows,
+        max_features=max_evasion_features,
+        passes=evasion_passes,
+    )
     feature_ablation_results = []
     reference_medians = reference.median()
     for feature in ablated_features:
@@ -389,6 +620,10 @@ def run_robustness_audit(
             "random_state": random_state,
             "noise_levels_in_iqr_units": list(levels),
             "max_feature_ablations": max_feature_ablations,
+            "evasion_budget_iqr": float(evasion_budget_iqr),
+            "max_evasion_rows": max_evasion_rows,
+            "max_evasion_features": max_evasion_features,
+            "evasion_passes": evasion_passes,
             "model_refitted": False,
             "calibrator_refitted": False,
             "threshold_reselected": False,
@@ -397,11 +632,13 @@ def run_robustness_audit(
         "baseline": baseline_metrics,
         "scenarios": scenarios,
         "single_feature_median_ablations": feature_ablation_results,
+        "bounded_evasion_stress": bounded_evasion,
         "unablated_feature_count": int(len(features) - len(ablated_features)),
         "limitations": [
             "Supply a genuinely separate labelled evaluation dataset; the tool does not prove row-level independence from training data.",
             "Labels are held fixed to measure score sensitivity. Perturbations may change the underlying transaction meaning, so resulting metrics are not a claim of label-preserving real-world fraud performance.",
             "Synthetic feature noise, tail clipping, independent permutation and median ablation do not represent every adaptive adversary or fraud typology.",
+            "Bounded coordinate evasion is a score-query feature-space stress test over already-alerted holdout rows; it does not enforce semantic or business constraints that would make modified transaction features plausible.",
             "The model, calibrator, threshold and operating-cost assumptions are held fixed. No retraining, recalibration or threshold optimization is performed.",
             "These diagnostics do not establish adversarial robustness, causal feature importance, production readiness or authority to decline transactions.",
             "The feature-permutation scenario intentionally destroys cross-feature dependence and must be interpreted as a destructive diagnostic, not a realistic sample of financial activity.",
