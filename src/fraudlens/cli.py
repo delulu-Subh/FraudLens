@@ -19,6 +19,74 @@ from fraudlens.scoring import load_bundle, score_dataframe
 from fraudlens.simulator import run_simulator
 
 
+def build_issuer_smoke_report(
+    provider,
+    *,
+    tenant_id: int,
+    producer_id: str,
+    transaction_id: str,
+    event_time: str,
+    schema_version: str,
+    expected_feature_columns: list[str],
+) -> dict:
+    """Fetch one sandbox record and verify its signed features against the model schema.
+
+    The provider call is read-only. Feature values are deliberately excluded from the
+    returned report so the command can be used in CI/deployment diagnostics safely.
+    """
+    from fraudlens.feature_provider import validate_provider_result
+
+    if not isinstance(tenant_id, int) or isinstance(tenant_id, bool) or tenant_id < 1:
+        raise ValueError("Issuer smoke test requires a positive tenant ID.")
+    if not all(
+        isinstance(value, str) and value.strip()
+        for value in (producer_id, transaction_id, event_time, schema_version)
+    ):
+        raise ValueError("Issuer smoke test request identifiers and schema values are required.")
+
+    feature_map = getattr(provider, "feature_map", None)
+    expected = list(expected_feature_columns)
+    if (
+        not isinstance(feature_map, dict)
+        or not feature_map
+        or not expected
+        or len(expected) != len(set(expected))
+        or set(feature_map) != set(expected)
+    ):
+        raise ValueError(
+            "Issuer feature map does not exactly match the signed model bundle feature schema."
+        )
+
+    provider_result = provider.build_features(
+        tenant_id=tenant_id,
+        producer_id=producer_id,
+        transaction_id=transaction_id,
+        facts=None,
+        event_time=event_time,
+        schema_version=schema_version,
+    )
+    features, provenance = validate_provider_result(
+        provider_result,
+        expected,
+        require_provenance=True,
+    )
+    if provenance is None:
+        raise ValueError("Issuer smoke test did not return verified source provenance.")
+
+    return {
+        "status": "PASS",
+        "signature_verified": True,
+        "source_system": provenance["source_system"],
+        "source_record_id": provenance["source_record_id"],
+        "source_version": provenance["source_version"],
+        "signing_key_id": provenance["signing_key_id"],
+        "source_event_time": provenance["source_event_time"],
+        "source_schema_version": provenance["source_schema_version"],
+        "feature_count": len(features),
+        "feature_names": expected,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fraudlens", description="Fraud scoring and investigation platform")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -90,6 +158,16 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch_scope.add_argument("--tenant-id", type=int, action="append", help="Tenant ID; repeat for multiple tenants")
     dispatch_scope.add_argument("--all-active-tenants", action="store_true", help="Dispatch for every active tenant")
     dispatch.add_argument("--batch-size", type=int, default=25)
+
+    issuer_smoke = sub.add_parser(
+        "issuer-smoke-test",
+        help="Read one issuer sandbox transaction and verify signed features against the model schema",
+    )
+    issuer_smoke.add_argument("--tenant-id", type=int, required=True)
+    issuer_smoke.add_argument("--producer-id", required=True)
+    issuer_smoke.add_argument("--transaction-id", required=True)
+    issuer_smoke.add_argument("--event-time", required=True, help="Exact timezone-aware issuer event timestamp")
+    issuer_smoke.add_argument("--schema-version", required=True)
 
     plot = sub.add_parser("plot", help="Create PR-curve and champion confusion-matrix plots")
     plot.add_argument("--bundle", default="artifacts/model_bundle.joblib")
@@ -174,6 +252,40 @@ def main() -> None:
     args = build_parser().parse_args()
     settings = Settings.from_env()
     ensure_project_dirs(settings)
+
+    if args.command == "issuer-smoke-test":
+        if settings.environment == "production":
+            settings.validate_production()
+        expected_provider = "fraudlens.feature_provider:create_issuer_feature_provider"
+        if settings.feature_provider != expected_provider:
+            raise SystemExit(
+                "issuer-smoke-test requires FRAUDLENS_FEATURE_PROVIDER="
+                + expected_provider
+            )
+        try:
+            from fraudlens.feature_provider import create_issuer_feature_provider
+
+            bundle = load_bundle(
+                settings.model_bundle,
+                public_key_file=settings.model_public_key_file,
+                require_signature=settings.environment == "production",
+            )
+            provider = create_issuer_feature_provider()
+            report = build_issuer_smoke_report(
+                provider,
+                tenant_id=args.tenant_id,
+                producer_id=args.producer_id,
+                transaction_id=args.transaction_id,
+                event_time=args.event_time,
+                schema_version=args.schema_version,
+                expected_feature_columns=bundle["feature_columns"],
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise SystemExit(f"Issuer sandbox smoke test failed: {exc}") from None
+        report["environment"] = settings.environment
+        report["model_feature_schema"] = "MATCHED"
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return
 
     if args.command == "db-upgrade":
         if settings.migration_database_url:
