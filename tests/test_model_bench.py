@@ -80,6 +80,15 @@ def test_end_to_end_benchmark_trains_core_models_and_ranks_only_on_validation(tm
     assert robustness_report["model"] == report["champion"]
     assert robustness_report["evaluation_dataset"]["rows"] == len(evaluation_frame)
     assert robustness_report["evaluation_dataset"]["sha256"] != dataset_digest
+    assert robustness_report["model_score_kind"] == "calibrated_fraud_probability"
     assert len(robustness_report["scenarios"]) == 4
     assert robustness_report["protocol"]["model_refitted"] is False
     assert robustness_report["protocol"]["threshold_reselected"] is False
+    evasion = robustness_report["bounded_evasion_stress"]
+    assert evasion["status"] in {"available", "no_baseline_alerts"}
+    assert evasion["model_refitted"] is False
+    assert evasion["threshold_reselected"] is False
+    if evasion["status"] == "available":
+        assert evasion["maximum_observed_feature_delta_iqr"] <= (
+            robustness_report["protocol"]["evasion_budget_iqr"] + 1e-9
+        )
