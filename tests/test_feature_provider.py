@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -665,3 +667,105 @@ def test_issuer_provider_instances_keep_independent_breaker_state(tmp_path):
     # A separate provider object (as constructed in another worker) has fresh state.
     provider_two.circuit_breaker.before_call()
     assert provider_two.circuit_breaker._failure_count == 0
+
+
+
+def test_signed_issuer_adapter_synthetic_concurrency_load(
+    tmp_path,
+    monkeypatch,
+    record_property,
+):
+    """Exercise signature verification and per-thread sessions under synthetic load."""
+    provider, envelope, signed, _calls = _signed_provider(tmp_path)
+    worker_count = 12
+    request_count = 192
+    first_request_barrier = threading.Barrier(worker_count)
+    sessions = []
+    sessions_lock = threading.Lock()
+
+    class SyntheticIssuerSession:
+        def __init__(self):
+            self.calls = 0
+            self.closed = False
+            self.mounts = {}
+            with sessions_lock:
+                sessions.append(self)
+
+        def mount(self, prefix, adapter):
+            self.mounts[prefix] = adapter
+
+        def get(self, _url, **kwargs):
+            self.calls += 1
+            assert kwargs["cert"] == provider.client_certificate
+            assert kwargs["verify"] == provider.ca_file
+            assert kwargs["timeout"] == (3.0, provider.timeout_seconds)
+            assert kwargs["allow_redirects"] is False
+            assert kwargs["stream"] is True
+            if self.calls == 1:
+                first_request_barrier.wait(timeout=15)
+            return FakeResponse(signed)
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(
+        "fraudlens.feature_provider.requests.Session",
+        SyntheticIssuerSession,
+    )
+    provider.request_get = provider._request_get
+
+    def measured_request(_index):
+        started_at = time.perf_counter()
+        result = _invoke_provider(provider, envelope)
+        return result, (time.perf_counter() - started_at) * 1000
+
+    started_at = time.perf_counter()
+    try:
+        with ThreadPoolExecutor(max_workers=worker_count) as executor:
+            outcomes = list(executor.map(measured_request, range(request_count)))
+    finally:
+        provider.close()
+    elapsed_seconds = time.perf_counter() - started_at
+
+    results = [item[0] for item in outcomes]
+    latencies = sorted(item[1] for item in outcomes)
+
+    def nearest_rank(quantile):
+        return latencies[max(0, math.ceil(quantile * len(latencies)) - 1)]
+
+    assert len(results) == request_count
+    assert all(
+        result.features == {"Amount": 125.25, "MCC": 5411.0}
+        and result.provenance["signature_verified"] is True
+        for result in results
+    )
+    assert len(sessions) == worker_count
+    assert sum(session.calls for session in sessions) == request_count
+    assert all(session.calls > 0 and session.closed for session in sessions)
+
+    report = {
+        "transport": "synthetic in-process signed responses; no network traffic",
+        "requests": request_count,
+        "concurrency": worker_count,
+        "successful": len(results),
+        "failed": 0,
+        "duration_seconds": round(elapsed_seconds, 4),
+        "throughput_requests_per_second": round(request_count / elapsed_seconds, 2),
+        "latency_ms": {
+            "p50": round(nearest_rank(0.50), 3),
+            "p95": round(nearest_rank(0.95), 3),
+            "p99": round(nearest_rank(0.99), 3),
+            "max": round(latencies[-1], 3),
+        },
+        "thread_local_sessions": len(sessions),
+    }
+    for name, value in (
+        ("issuer_synthetic_requests", request_count),
+        ("issuer_synthetic_concurrency", worker_count),
+        ("issuer_synthetic_throughput_rps", report["throughput_requests_per_second"]),
+        ("issuer_synthetic_p50_ms", report["latency_ms"]["p50"]),
+        ("issuer_synthetic_p95_ms", report["latency_ms"]["p95"]),
+        ("issuer_synthetic_p99_ms", report["latency_ms"]["p99"]),
+    ):
+        record_property(name, value)
+    print("ISSUER_SYNTHETIC_LOAD " + json.dumps(report, sort_keys=True))

@@ -405,3 +405,53 @@ def test_consumer_group_already_exists_is_not_counted_as_broker_failure():
     with pytest.raises(RuntimeError, match="BUSYGROUP"):
         redis.xgroup_create("fraudlens:events", "workers")
     assert breaker.is_open is False
+
+
+
+def test_consumer_circuit_recovers_after_successful_half_open_read():
+    sessions = init_database("sqlite:///:memory:")
+    raw_redis = FakeRedisConsumer()
+    now = [100.0]
+    read_calls = {"count": 0}
+
+    def unavailable_read(*_args, **_kwargs):
+        read_calls["count"] += 1
+        raise ConnectionError("synthetic broker outage")
+
+    raw_redis.xreadgroup = unavailable_read
+    breaker = BrokerCircuitBreaker(
+        failure_threshold=1,
+        reset_timeout_seconds=5,
+        clock=lambda: now[0],
+    )
+    redis = CircuitBreakingRedis(raw_redis, breaker=breaker)
+
+    with pytest.raises(BrokerCommandError):
+        consume_once(
+            sessions,
+            redis,
+            RecordingHandler(),
+            consumer_name="consumer-recovery",
+            block_ms=0,
+        )
+    assert breaker.is_open is True
+
+    now[0] += 5
+
+    def recovered_read(*_args, **_kwargs):
+        read_calls["count"] += 1
+        return []
+
+    raw_redis.xreadgroup = recovered_read
+    result = consume_once(
+        sessions,
+        redis,
+        RecordingHandler(),
+        consumer_name="consumer-recovery",
+        block_ms=0,
+    )
+
+    assert result["received"] == 0
+    assert result["processed"] == 0
+    assert read_calls["count"] == 2
+    assert breaker.is_open is False

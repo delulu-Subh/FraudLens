@@ -18,6 +18,24 @@ When the publisher circuit opens, already-claimed but not-yet-published outbox r
 
 This circuit breaker is process-local. Separate worker processes have independent breaker state; it is not a distributed lock or a broker failover mechanism. Redis availability, persistence, replication, backup and failover must still be provisioned and tested in the deployment environment. During an outage, do not manually delete pending stream entries or outbox records. Restore broker service, verify worker recovery and queue drainage, then inspect DLQ growth and replay records only through the guarded replay commands.
 
+### Worker isolation, broker recovery and synthetic issuer load checks
+
+Run the process-isolation and broker-recovery regression tests:
+
+~~~powershell
+python -m pytest -q tests/test_worker_process_isolation.py tests/test_broker_resilience.py tests/test_outbox.py tests/test_stream_consumer.py
+~~~
+
+The process-isolation test starts independent Python workers with the `spawn` start method and verifies issuer and Redis circuit-breaker state is process-local. The publisher and consumer recovery tests simulate an outage, advance a deterministic monotonic clock through the reset interval, and verify that a successful half-open probe restores publishing or reading.
+
+Run the synthetic issuer-adapter load check with its latency report:
+
+~~~powershell
+python -m pytest -s -q tests/test_feature_provider.py -k synthetic_concurrency_load
+~~~
+
+This test submits 192 synthetic signed responses through 12 concurrent threads. It exercises the adapter's per-thread HTTP-session allocation, response parsing, Ed25519 signature verification, identity/schema checks and numeric feature mapping. It prints throughput and p50/p95/p99/max request latency, and verifies that all sessions close. The fake transport performs no network I/O and uses no issuer credentials. These measurements are a local code-path benchmark only: they do not represent partner network latency, a real issuer's rate limits, full application ingestion, sustained production traffic or an SLA.
+
 ## Prerequisites
 
 - Python 3.11–3.13.

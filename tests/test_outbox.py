@@ -180,3 +180,48 @@ def test_outbox_circuit_breaker_releases_unattempted_leases_without_burning_retr
 
         assert all(as_utc(row.available_at) > now for row in attempted)
         assert all(as_utc(row.available_at) <= now for row in not_attempted)
+
+
+
+def test_outbox_circuit_recovers_after_successful_half_open_publish():
+    sessions = init_database("sqlite:///:memory:")
+    _record(sessions, 1, "tenant-1:broker-recovery")
+    now = [100.0]
+    breaker = BrokerCircuitBreaker(
+        failure_threshold=1,
+        reset_timeout_seconds=5,
+        clock=lambda: now[0],
+    )
+    raw_broker = FakeRedisStreams(fail_stream="fraudlens:events")
+    broker = CircuitBreakingRedis(raw_broker, breaker=breaker)
+
+    failed = dispatch_once(
+        sessions,
+        broker,
+        tenant_id=1,
+        base_backoff_seconds=0.01,
+        max_backoff_seconds=0.1,
+    )
+    assert failed["retried"] == 1
+    assert breaker.is_open is True
+
+    with sessions() as session:
+        row = session.scalar(select(OutboxEvent))
+        row.available_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+
+    now[0] += 5
+    raw_broker.fail_stream = None
+    recovered = dispatch_once(sessions, broker, tenant_id=1)
+
+    assert recovered["claimed"] == 1
+    assert recovered["published"] == 1
+    assert recovered["retried"] == 0
+    assert recovered["errors"] == 0
+    assert breaker.is_open is False
+    assert [stream for stream, _fields in raw_broker.records] == ["fraudlens:events"]
+    with sessions() as session:
+        row = session.scalar(select(OutboxEvent))
+        assert row.status == "published"
+        assert row.attempts == 2
+        assert row.lease_token is None

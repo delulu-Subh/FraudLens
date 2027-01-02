@@ -77,7 +77,7 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Reference monitoring webhook receiver with freshness-bounded HMAC verification, bounded JSON parsing, durable PostgreSQL/SQLite idempotency receipts and replay/conflict handling.
 - [ ] Provision the production monitoring schedule, webhook receiver and on-call routing; validate delivery, deduplication and response procedures.
 - [x] Documented operator-controlled single-record replay for publisher and consumer DLQs, including validation and duplicate-delivery caveats.
-- [ ] Complete circuit-breaker coverage for upstream dependencies and graceful degradation under broker/provider outages. The issuer REST adapter now has a thread-safe, per-process availability breaker for transport failures, HTTP 429 and HTTP 5xx; broker protection, cross-worker coordination and deployment-level recovery validation remain open.
+- [x] Add deterministic half-open recovery tests for Redis Streams publisher and consumer workers, plus spawned-process verification that issuer and broker circuit-breaker state is process-local. The issuer REST adapter has a thread-safe, per-process availability breaker for transport failures, HTTP 429 and HTTP 5xx.
 - [ ] Online/offline feature store, trusted entity history and cold-start policies.
 - [x] Signed content-addressed model registry, independent registration/approval separation, approved-only promotion, prior-version rollback and hash-chained governance history.
 - [x] Controlled champion/challenger shadow scoring and same-event, latest-revision matured-label comparison.
@@ -92,9 +92,10 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [ ] Configure and exercise the production cron service, external receiver, idempotency store and on-call response.
 - [ ] Broader feedback governance and governed retraining from adjudicated outcomes.
 - [ ] External immutable audit replication, production backup retention and disaster-recovery verification.
-- [ ] p50/p95/p99 latency, concurrency, sustained load and failure-recovery evidence.
+- [ ] p50/p95/p99 latency, concurrency, sustained load and failure-recovery evidence at production-like network and deployment scale.
 - [x] Engineering threat model with explicit trust boundaries, implemented controls and residual-risk register.
 - [x] CI container image build, CycloneDX SBOM generation and Trivy HIGH/CRITICAL scanning with retained artifacts.
+- [x] Synthetic issuer-adapter concurrency benchmark: 192 signed responses across 12 threads, per-thread session verification, and p50/p95/p99/throughput reporting; does not substitute for partner or production-network load evidence.
 - [x] Latest CI checkpoint: production container build, SBOM generation and Trivy HIGH/CRITICAL scan gate passed. Re-run against every release candidate; this is not a substitute for ongoing image/dependency maintenance.
 - [ ] Independent penetration test and deployment-specific security review.
 
