@@ -5,12 +5,12 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import pytest
-import requests
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import Ed25519PrivateKey, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+import pytest
+import requests
 
 from fraudlens.feature_provider import (
     FeatureProviderError,
@@ -107,7 +107,10 @@ def _signed_provider(
     key_path = tmp_path / "client.key"
     ca_path = tmp_path / "issuer-ca.pem"
     public_path.write_bytes(
-        private_key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+        private_key.public_key().public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
     )
     client_certificate, client_private_key, ca_certificate = _valid_mtls_material(
         expired_client_certificate=expired_client_certificate,
