@@ -17,6 +17,22 @@ from fraudlens.scoring import load_bundle, score_dataframe
 from fraudlens.simulator import run_simulator
 
 
+
+def parse_cost_sensitivity_ratios(value: str) -> list[float]:
+    """Parse a comma-separated list of positive false-negative/false-positive cost ratios."""
+    try:
+        ratios = [float(item.strip()) for item in value.split(",") if item.strip()]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Cost sensitivity ratios must be numeric.") from exc
+    import math
+
+    if not ratios or any(not math.isfinite(item) or item <= 0 for item in ratios):
+        raise argparse.ArgumentTypeError("Supply one or more positive finite cost ratios.")
+    if len(set(ratios)) != len(ratios):
+        raise argparse.ArgumentTypeError("Cost sensitivity ratios must be unique.")
+    return sorted(ratios)
+
+
 def build_issuer_smoke_report(
     provider,
     *,
@@ -154,6 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument("--include-isolation-forest", action="store_true")
     backtest.add_argument("--false-positive-cost", type=float, default=5.0)
     backtest.add_argument("--false-negative-cost", type=float, default=500.0)
+    backtest.add_argument(
+        "--cost-sensitivity-ratios",
+        type=parse_cost_sensitivity_ratios,
+        default=parse_cost_sensitivity_ratios("10,50,100,500"),
+        help="Comma-separated false-negative/false-positive cost ratios for validation-only sensitivity analysis",
+    )
     backtest.add_argument("--review-capacity", type=int, default=None)
     backtest.add_argument("--random-seed", type=int, default=42)
     backtest.add_argument("--output", default="reports/walk_forward_backtest.json")
@@ -724,14 +746,26 @@ def main() -> None:
             false_negative_cost=args.false_negative_cost,
             review_capacity=args.review_capacity,
             random_state=args.random_seed,
+            cost_sensitivity_ratios=args.cost_sensitivity_ratios,
         )
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(report, indent=2, default=list), encoding="utf-8")
         summary_path = output.with_name(f"{output.stem}_summary.csv")
         pd.DataFrame(report["model_summary"]).to_csv(summary_path, index=False)
+        sensitivity_path = output.with_name(f"{output.stem}_cost_sensitivity.csv")
+        sensitivity_rows = [
+            {
+                "false_negative_to_false_positive_ratio": scenario["false_negative_to_false_positive_ratio"],
+                **model_summary,
+            }
+            for scenario in report["cost_sensitivity"]["scenarios"]
+            for model_summary in scenario["model_summary"]
+        ]
+        pd.DataFrame(sensitivity_rows).to_csv(sensitivity_path, index=False)
         print(f"Walk-forward report written to {output}")
         print(f"Model summary written to {summary_path}")
+        print(f"Cost-sensitivity summary written to {sensitivity_path}")
         print(pd.DataFrame(report["model_summary"]).to_string(index=False))
         return
     if args.command == "score":
