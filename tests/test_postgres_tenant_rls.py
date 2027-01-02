@@ -34,7 +34,6 @@ from fraudlens.storage import (
     tenant_session,
 )
 
-
 POSTGRES_URL = os.getenv("FRAUDLENS_TEST_POSTGRES_URL")
 pytestmark = pytest.mark.skipif(
     not POSTGRES_URL,

@@ -7,7 +7,6 @@ import json
 from getpass import getpass
 from pathlib import Path
 
-
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.data.loader import read_transactions
 from fraudlens.demo_data import write_demo_transactions
