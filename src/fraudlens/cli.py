@@ -179,6 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backtest.add_argument("--review-capacity", type=int, default=None)
     backtest.add_argument("--entity-column", default=None, help="Optional entity ID column for entity-cluster and joint time/entity test uncertainty; never used as a model feature")
+    backtest.add_argument("--entity-disjoint", action="store_true", help="Purge entities that cross training, calibration, validation or test boundaries in each walk-forward fold")
     backtest.add_argument("--bootstrap-replicates", type=int, default=200, help="Time-block, entity-cluster and joint time/entity bootstrap replicates; use 0 to disable")
     backtest.add_argument("--time-block-size", type=int, default=None, help="Moving-block length in distinct timestamp groups; default uses the cube-root rule")
     backtest.add_argument("--random-seed", type=int, default=42)
@@ -752,6 +753,7 @@ def main() -> None:
             random_state=args.random_seed,
             cost_sensitivity_ratios=args.cost_sensitivity_ratios,
             entity_column=args.entity_column,
+            entity_disjoint=args.entity_disjoint,
             bootstrap_replicates=args.bootstrap_replicates,
             time_block_size=args.time_block_size,
         )
