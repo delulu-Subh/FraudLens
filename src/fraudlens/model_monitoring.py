@@ -428,6 +428,7 @@ DRIFT_AP_DROP_THRESHOLD = 0.05
 DRIFT_BRIER_INCREASE_THRESHOLD = 0.02
 DRIFT_PREVALENCE_RATIO_BOUNDS = (0.5, 2.0)
 DEFAULT_DRIFT_MINIMUM_FEATURE_EVENTS = 100
+MAX_MONITORING_FEATURE_COLUMNS = 256
 FEATURE_DRIFT_WATCH_THRESHOLD = 0.10
 FEATURE_DRIFT_THRESHOLD = 0.25
 FEATURE_MISSINGNESS_DELTA_THRESHOLD = 0.05
@@ -447,6 +448,12 @@ def _feature_population_frame(events: list[TransactionEvent]) -> dict:
         return {"status": "FEATURE_SCHEMA_MISMATCH", "frame": None, "feature_columns": []}
 
     feature_columns = sorted(key_sets[0])
+    if len(feature_columns) > MAX_MONITORING_FEATURE_COLUMNS:
+        return {
+            "status": "FEATURE_COUNT_EXCEEDED",
+            "frame": None,
+            "feature_columns": [],
+        }
     if prohibited_sensitive_columns(feature_columns):
         return {
             "status": "PROHIBITED_FEATURE_NAMES",
@@ -944,6 +951,7 @@ def evaluate_matured_label_drift(
             elif feature_drift["status"] in {
                 "FEATURE_SCHEMA_MISMATCH",
                 "SOURCE_SCHEMA_VERSION_MISMATCH",
+                "FEATURE_COUNT_EXCEEDED",
                 "FEATURE_PAYLOAD_UNAVAILABLE",
                 "PROHIBITED_FEATURE_NAMES",
             }:
