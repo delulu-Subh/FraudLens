@@ -193,6 +193,7 @@ def test_robustness_audit_is_reproducible_for_fixed_seed():
     assert first["baseline"] == second["baseline"]
     assert first["scenarios"] == second["scenarios"]
     assert first["single_feature_median_ablations"] == second["single_feature_median_ablations"]
+    assert first["bounded_evasion_stress"] == second["bounded_evasion_stress"]
 
 
 def test_robustness_audit_does_not_mutate_input_or_training_reference():
