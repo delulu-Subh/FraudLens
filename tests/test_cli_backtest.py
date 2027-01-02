@@ -41,6 +41,32 @@ def test_backtest_cli_rejects_invalid_cost_sensitivity_ratios():
         )
 
 
+
+def test_backtest_cli_exposes_time_and_entity_uncertainty_options():
+    args = build_parser().parse_args(
+        [
+            "backtest",
+            "--data",
+            "data/raw/creditcard.csv",
+            "--entity-column",
+            "account_id",
+            "--bootstrap-replicates",
+            "300",
+            "--time-block-size",
+            "12",
+        ]
+    )
+    assert args.entity_column == "account_id"
+    assert args.bootstrap_replicates == 300
+    assert args.time_block_size == 12
+
+
+def test_backtest_cli_defaults_uncertainty_to_200_replicates_and_automatic_blocks():
+    args = build_parser().parse_args(["backtest", "--data", "data/raw/creditcard.csv"])
+    assert args.bootstrap_replicates == 200
+    assert args.time_block_size is None
+
+
 def test_models_cli_exposes_candidate_inventory():
     args = build_parser().parse_args(["models"])
     assert args.command == "models"
