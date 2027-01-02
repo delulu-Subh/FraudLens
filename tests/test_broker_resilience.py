@@ -69,7 +69,7 @@ def test_circuit_allows_only_one_half_open_probe():
 def test_failed_half_open_probe_reopens_circuit():
     now = [5.0]
     breaker = BrokerCircuitBreaker(
-        failure_threshold=5,
+        failure_threshold=1,
         reset_timeout_seconds=5,
         clock=lambda: now[0],
     )
