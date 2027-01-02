@@ -178,6 +178,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated false-negative/false-positive cost ratios for validation-only sensitivity analysis",
     )
     backtest.add_argument("--review-capacity", type=int, default=None)
+    backtest.add_argument("--entity-column", default=None, help="Optional entity ID column for whole-entity test uncertainty; never used as a model feature")
+    backtest.add_argument("--bootstrap-replicates", type=int, default=200, help="Time-block and optional entity-cluster uncertainty replicates; use 0 to disable")
+    backtest.add_argument("--time-block-size", type=int, default=None, help="Moving-block length in distinct timestamp groups; default uses the cube-root rule")
     backtest.add_argument("--random-seed", type=int, default=42)
     backtest.add_argument("--output", default="reports/walk_forward_backtest.json")
 
@@ -748,6 +751,9 @@ def main() -> None:
             review_capacity=args.review_capacity,
             random_state=args.random_seed,
             cost_sensitivity_ratios=args.cost_sensitivity_ratios,
+            entity_column=args.entity_column,
+            bootstrap_replicates=args.bootstrap_replicates,
+            time_block_size=args.time_block_size,
         )
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
