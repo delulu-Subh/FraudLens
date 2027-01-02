@@ -13,125 +13,128 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.create_table(
-        "financial_investigations",
-        sa.Column("id", sa.String(length=36), primary_key=True),
-        sa.Column("tenant_id", sa.Integer(), sa.ForeignKey("tenants.id"), nullable=False),
-        sa.Column("created_by_user_id", sa.Integer(), sa.ForeignKey("users.id"), nullable=False),
-        sa.Column("title", sa.String(length=160), nullable=False),
-        sa.Column("status", sa.String(length=24), nullable=False, server_default="OPEN"),
-        sa.Column("source_filename", sa.String(length=255), nullable=True),
-        sa.Column("report_version", sa.String(length=16), nullable=False),
-        sa.Column("dataset_fingerprint_sha256", sa.String(length=64), nullable=False),
-        sa.Column("transaction_count", sa.Integer(), nullable=False),
-        sa.Column("finding_count", sa.Integer(), nullable=False),
-        sa.Column("report", sa.JSON(), nullable=False),
-        sa.Column("last_event_hash", sa.String(length=64), nullable=False, server_default="0000000000000000000000000000000000000000000000000000000000000000"),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
-    )
-    op.create_index(
-        "ix_financial_investigations_tenant_created",
-        "financial_investigations",
-        ["tenant_id", "created_at"],
-    )
-    op.create_index(
-        "ix_financial_investigations_tenant_status",
-        "financial_investigations",
-        ["tenant_id", "status"],
-    )
-    op.create_index("ix_financial_investigations_tenant_id", "financial_investigations", ["tenant_id"])
-    op.create_index("ix_financial_investigations_status", "financial_investigations", ["status"])
-    op.create_index(
-        "ix_financial_investigations_dataset_fingerprint_sha256",
-        "financial_investigations",
-        ["dataset_fingerprint_sha256"],
-    )
-    op.create_index("ix_financial_investigations_created_at", "financial_investigations", ["created_at"])
-
-    op.create_table(
-        "financial_investigation_findings",
-        sa.Column("id", sa.Integer(), primary_key=True),
-        sa.Column(
-            "investigation_id",
-            sa.String(length=36),
-            sa.ForeignKey("financial_investigations.id", ondelete="RESTRICT"),
-            nullable=False,
-        ),
-        sa.Column("tenant_id", sa.Integer(), sa.ForeignKey("tenants.id"), nullable=False),
-        sa.Column("finding_key", sa.String(length=40), nullable=False),
-        sa.Column("code", sa.String(length=80), nullable=False),
-        sa.Column("category", sa.String(length=24), nullable=False),
-        sa.Column("severity", sa.String(length=12), nullable=False),
-        sa.Column("subject_type", sa.String(length=24), nullable=False),
-        sa.Column("subject_ref", sa.Text(), nullable=False),
-        sa.Column("description", sa.Text(), nullable=False),
-        sa.Column("transaction_refs", sa.JSON(), nullable=False),
-        sa.Column("evidence", sa.JSON(), nullable=False),
-        sa.Column("priority_score", sa.Float(), nullable=False),
-        sa.Column("priority_band", sa.String(length=12), nullable=False),
-        sa.Column("status", sa.String(length=24), nullable=False, server_default="UNREVIEWED"),
-        sa.Column("review_rationale", sa.Text(), nullable=True),
-        sa.Column("reviewed_by_user_id", sa.Integer(), sa.ForeignKey("users.id"), nullable=True),
-        sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
-        sa.UniqueConstraint(
-            "investigation_id",
-            "finding_key",
-            name="uq_financial_investigation_finding",
-        ),
-    )
-    op.create_index(
-        "ix_financial_investigation_findings_tenant_status",
-        "financial_investigation_findings",
-        ["tenant_id", "status"],
-    )
-    op.create_index(
-        "ix_financial_investigation_findings_investigation_status",
-        "financial_investigation_findings",
-        ["investigation_id", "status"],
-    )
-    op.create_index("ix_financial_investigation_findings_investigation_id", "financial_investigation_findings", ["investigation_id"])
-    op.create_index("ix_financial_investigation_findings_tenant_id", "financial_investigation_findings", ["tenant_id"])
-    op.create_index("ix_financial_investigation_findings_code", "financial_investigation_findings", ["code"])
-    op.create_index("ix_financial_investigation_findings_status", "financial_investigation_findings", ["status"])
-
-    op.create_table(
-        "financial_investigation_events",
-        sa.Column("id", sa.String(length=36), primary_key=True),
-        sa.Column(
-            "investigation_id",
-            sa.String(length=36),
-            sa.ForeignKey("financial_investigations.id", ondelete="RESTRICT"),
-            nullable=False,
-        ),
-        sa.Column("tenant_id", sa.Integer(), sa.ForeignKey("tenants.id"), nullable=False),
-        sa.Column("sequence", sa.Integer(), nullable=False),
-        sa.Column("actor_user_id", sa.Integer(), sa.ForeignKey("users.id"), nullable=True),
-        sa.Column("actor", sa.String(length=120), nullable=False),
-        sa.Column("action", sa.String(length=60), nullable=False),
-        sa.Column("details", sa.JSON(), nullable=False),
-        sa.Column("previous_hash", sa.String(length=64), nullable=False),
-        sa.Column("event_hash", sa.String(length=64), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-        sa.UniqueConstraint(
-            "investigation_id",
-            "sequence",
-            name="uq_financial_investigation_event_sequence",
-        ),
-        sa.UniqueConstraint("event_hash", name="uq_financial_investigation_event_hash"),
-    )
-    op.create_index(
-        "ix_financial_investigation_events_tenant_investigation",
-        "financial_investigation_events",
-        ["tenant_id", "investigation_id", "sequence"],
-    )
-    op.create_index("ix_financial_investigation_events_investigation_id", "financial_investigation_events", ["investigation_id"])
-    op.create_index("ix_financial_investigation_events_tenant_id", "financial_investigation_events", ["tenant_id"])
-    op.create_index("ix_financial_investigation_events_created_at", "financial_investigation_events", ["created_at"])
-
     connection = op.get_bind()
+    if not sa.inspect(connection).has_table("financial_investigations"):
+        op.create_table(
+            "financial_investigations",
+            sa.Column("id", sa.String(length=36), primary_key=True),
+            sa.Column("tenant_id", sa.Integer(), sa.ForeignKey("tenants.id"), nullable=False),
+            sa.Column("created_by_user_id", sa.Integer(), sa.ForeignKey("users.id"), nullable=False),
+            sa.Column("title", sa.String(length=160), nullable=False),
+            sa.Column("status", sa.String(length=24), nullable=False, server_default="OPEN"),
+            sa.Column("source_filename", sa.String(length=255), nullable=True),
+            sa.Column("report_version", sa.String(length=16), nullable=False),
+            sa.Column("dataset_fingerprint_sha256", sa.String(length=64), nullable=False),
+            sa.Column("transaction_count", sa.Integer(), nullable=False),
+            sa.Column("finding_count", sa.Integer(), nullable=False),
+            sa.Column("report", sa.JSON(), nullable=False),
+            sa.Column("last_event_hash", sa.String(length=64), nullable=False, server_default="0000000000000000000000000000000000000000000000000000000000000000"),
+            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+            sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        )
+        op.create_index(
+            "ix_financial_investigations_tenant_created",
+            "financial_investigations",
+            ["tenant_id", "created_at"],
+        )
+        op.create_index(
+            "ix_financial_investigations_tenant_status",
+            "financial_investigations",
+            ["tenant_id", "status"],
+        )
+        op.create_index("ix_financial_investigations_tenant_id", "financial_investigations", ["tenant_id"])
+        op.create_index("ix_financial_investigations_status", "financial_investigations", ["status"])
+        op.create_index(
+            "ix_financial_investigations_dataset_fingerprint_sha256",
+            "financial_investigations",
+            ["dataset_fingerprint_sha256"],
+        )
+        op.create_index("ix_financial_investigations_created_at", "financial_investigations", ["created_at"])
+
+    if not sa.inspect(connection).has_table("financial_investigation_findings"):
+        op.create_table(
+            "financial_investigation_findings",
+            sa.Column("id", sa.Integer(), primary_key=True),
+            sa.Column(
+                "investigation_id",
+                sa.String(length=36),
+                sa.ForeignKey("financial_investigations.id", ondelete="RESTRICT"),
+                nullable=False,
+            ),
+            sa.Column("tenant_id", sa.Integer(), sa.ForeignKey("tenants.id"), nullable=False),
+            sa.Column("finding_key", sa.String(length=40), nullable=False),
+            sa.Column("code", sa.String(length=80), nullable=False),
+            sa.Column("category", sa.String(length=24), nullable=False),
+            sa.Column("severity", sa.String(length=12), nullable=False),
+            sa.Column("subject_type", sa.String(length=24), nullable=False),
+            sa.Column("subject_ref", sa.Text(), nullable=False),
+            sa.Column("description", sa.Text(), nullable=False),
+            sa.Column("transaction_refs", sa.JSON(), nullable=False),
+            sa.Column("evidence", sa.JSON(), nullable=False),
+            sa.Column("priority_score", sa.Float(), nullable=False),
+            sa.Column("priority_band", sa.String(length=12), nullable=False),
+            sa.Column("status", sa.String(length=24), nullable=False, server_default="UNREVIEWED"),
+            sa.Column("review_rationale", sa.Text(), nullable=True),
+            sa.Column("reviewed_by_user_id", sa.Integer(), sa.ForeignKey("users.id"), nullable=True),
+            sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+            sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+            sa.UniqueConstraint(
+                "investigation_id",
+                "finding_key",
+                name="uq_financial_investigation_finding",
+            ),
+        )
+        op.create_index(
+            "ix_financial_investigation_findings_tenant_status",
+            "financial_investigation_findings",
+            ["tenant_id", "status"],
+        )
+        op.create_index(
+            "ix_financial_investigation_findings_investigation_status",
+            "financial_investigation_findings",
+            ["investigation_id", "status"],
+        )
+        op.create_index("ix_financial_investigation_findings_investigation_id", "financial_investigation_findings", ["investigation_id"])
+        op.create_index("ix_financial_investigation_findings_tenant_id", "financial_investigation_findings", ["tenant_id"])
+        op.create_index("ix_financial_investigation_findings_code", "financial_investigation_findings", ["code"])
+        op.create_index("ix_financial_investigation_findings_status", "financial_investigation_findings", ["status"])
+
+    if not sa.inspect(connection).has_table("financial_investigation_events"):
+        op.create_table(
+            "financial_investigation_events",
+            sa.Column("id", sa.String(length=36), primary_key=True),
+            sa.Column(
+                "investigation_id",
+                sa.String(length=36),
+                sa.ForeignKey("financial_investigations.id", ondelete="RESTRICT"),
+                nullable=False,
+            ),
+            sa.Column("tenant_id", sa.Integer(), sa.ForeignKey("tenants.id"), nullable=False),
+            sa.Column("sequence", sa.Integer(), nullable=False),
+            sa.Column("actor_user_id", sa.Integer(), sa.ForeignKey("users.id"), nullable=True),
+            sa.Column("actor", sa.String(length=120), nullable=False),
+            sa.Column("action", sa.String(length=60), nullable=False),
+            sa.Column("details", sa.JSON(), nullable=False),
+            sa.Column("previous_hash", sa.String(length=64), nullable=False),
+            sa.Column("event_hash", sa.String(length=64), nullable=False),
+            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+            sa.UniqueConstraint(
+                "investigation_id",
+                "sequence",
+                name="uq_financial_investigation_event_sequence",
+            ),
+            sa.UniqueConstraint("event_hash", name="uq_financial_investigation_event_hash"),
+        )
+        op.create_index(
+            "ix_financial_investigation_events_tenant_investigation",
+            "financial_investigation_events",
+            ["tenant_id", "investigation_id", "sequence"],
+        )
+        op.create_index("ix_financial_investigation_events_investigation_id", "financial_investigation_events", ["investigation_id"])
+        op.create_index("ix_financial_investigation_events_tenant_id", "financial_investigation_events", ["tenant_id"])
+        op.create_index("ix_financial_investigation_events_created_at", "financial_investigation_events", ["created_at"])
+
     if connection.dialect.name == "postgresql":
         connection.execute(text("""
             CREATE OR REPLACE FUNCTION fraudlens_guard_financial_investigation()
