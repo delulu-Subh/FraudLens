@@ -167,8 +167,10 @@ def _insert_realtime_case(
     champion_score: float | None = None,
     shadow_error: bool = False,
     correct_label: bool = False,
+    payload: dict | None = None,
 ):
     tenant_id = ids["tenant"]
+    event_payload = dict(payload) if payload is not None else {"Amount": 90.0}
     case = Case(
         transaction_ref=f"monitor-transaction-{index:03d}",
         tenant_id=tenant_id,
@@ -177,7 +179,7 @@ def _insert_realtime_case(
         risk_percentile=99.0,
         risk_tier="HIGH",
         status="FALSE_POSITIVE" if correct_label else label_code,
-        payload={"Amount": 90.0},
+        payload=event_payload,
         created_at=created_at,
         updated_at=created_at,
     )
@@ -203,7 +205,7 @@ def _insert_realtime_case(
             risk_tier="HIGH",
             source="monitoring-test",
             case_id=case.id,
-            payload={"Amount": 90.0},
+            payload=event_payload,
             created_at=created_at,
         )
         session.add(event)
