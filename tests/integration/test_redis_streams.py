@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
+import multiprocessing
 import os
+import time
 import uuid
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from fraudlens.broker_resilience import (
     BrokerCircuitBreaker,
@@ -243,3 +246,170 @@ def test_real_redis_outbox_consumer_roundtrip_is_idempotent(redis_client):
         assert duplicate_entry_id != original[0][0]
     finally:
         redis_client.delete(stream, dead_letter)
+
+class _CrashBeforeAckRedis:
+    """Delegate real Redis commands but terminate the worker at the ACK boundary."""
+
+    def __init__(self, client):
+        self._client = client
+
+    def __getattr__(self, name):
+        if name == "xack":
+            return self._crash_before_ack
+        return getattr(self._client, name)
+
+    @staticmethod
+    def _crash_before_ack(*_args, **_kwargs):
+        # The consumer has already returned from process_stream_event, whose DB
+        # transaction includes both the idempotency receipt and handler effect.
+        os._exit(73)
+
+
+class _DurableSideEffectHandler:
+    def handle_event(self, session, event):
+        session.execute(
+            text(
+                "INSERT INTO ci_consumer_crash_effects (event_id) VALUES (:event_id)"
+            ),
+            {"event_id": event["event_id"]},
+        )
+
+
+def _crash_consumer_after_commit(
+    database_url: str,
+    redis_url: str,
+    stream_name: str,
+    group_name: str,
+) -> None:
+    import redis
+
+    from fraudlens.storage import init_database
+    from fraudlens.stream_consumer import consume_once
+
+    sessions = init_database(database_url)
+    client = redis.Redis.from_url(
+        redis_url,
+        decode_responses=True,
+        socket_connect_timeout=3,
+        socket_timeout=3,
+    )
+    consume_once(
+        sessions,
+        _CrashBeforeAckRedis(client),
+        _DurableSideEffectHandler(),
+        consumer_name="crashed-consumer",
+        group_name=group_name,
+        stream_name=stream_name,
+        dead_letter_stream=f"{stream_name}:dead",
+        block_ms=0,
+        claim_idle_ms=1000,
+    )
+    # A normal return means the intended crash boundary was not reached.
+    os._exit(74)
+
+
+def test_real_redis_recovers_after_consumer_process_crashes_after_commit_before_ack(
+    redis_client,
+    tmp_path,
+):
+    database_path = tmp_path / "consumer-crash.sqlite"
+    database_url = f"sqlite:///{database_path.as_posix()}"
+    sessions = init_database(database_url)
+    engine = sessions.kw["bind"]
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE ci_consumer_crash_effects "
+                "(event_id VARCHAR(36) PRIMARY KEY)"
+            )
+        )
+
+    stream = _unique_stream("consumer-crash")
+    dead_letter = f"{stream}:dead"
+    group = f"ci-{uuid.uuid4().hex[:20]}"
+    event_id = str(uuid.uuid4())
+    fields = {
+        "event_id": event_id,
+        "tenant_id": "1",
+        "event_type": "transaction.scored",
+        "payload": json.dumps({"transaction_ref": "crash-window-test", "risk_tier": "HIGH"}),
+        "created_at": datetime.now(UTC).isoformat(),
+    }
+
+    try:
+        entry_id = redis_client.xadd(stream, fields)
+        context = multiprocessing.get_context("spawn")
+        worker = context.Process(
+            target=_crash_consumer_after_commit,
+            args=(database_url, os.environ["FRAUDLENS_TEST_REDIS_URL"], stream, group),
+        )
+        worker.start()
+        worker.join(timeout=25)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(timeout=5)
+            pytest.fail("Consumer process did not reach the deliberate pre-ACK crash boundary.")
+        assert worker.exitcode == 73
+
+        pending = redis_client.xpending_range(
+            stream,
+            group,
+            min=entry_id,
+            max=entry_id,
+            count=1,
+        )
+        assert len(pending) == 1
+        assert pending[0]["consumer"] == "crashed-consumer"
+        assert redis_client.xpending(stream, group)["pending"] == 1
+
+        with sessions() as session:
+            receipt = session.scalar(
+                select(ConsumedEventReceipt).where(
+                    ConsumedEventReceipt.tenant_id == 1,
+                    ConsumedEventReceipt.consumer_group == group,
+                    ConsumedEventReceipt.event_id == event_id,
+                )
+            )
+            side_effect_count = session.execute(
+                text("SELECT COUNT(*) FROM ci_consumer_crash_effects")
+            ).scalar_one()
+            assert receipt is not None
+            assert side_effect_count == 1
+
+        # XAUTOCLAIM requires the pending delivery to be idle for at least 1s.
+        time.sleep(1.1)
+        recovered = consume_once(
+            sessions,
+            redis_client,
+            _DurableSideEffectHandler(),
+            consumer_name="recovery-consumer",
+            group_name=group,
+            stream_name=stream,
+            dead_letter_stream=dead_letter,
+            block_ms=0,
+            claim_idle_ms=1000,
+        )
+        assert recovered["received"] == 1
+        assert recovered["processed"] == 0
+        assert recovered["duplicates"] == 1
+        assert recovered["acknowledged"] == 1
+        assert recovered["failed"] == 0
+        assert redis_client.xpending(stream, group)["pending"] == 0
+
+        with sessions() as session:
+            receipts = session.scalars(
+                select(ConsumedEventReceipt).where(
+                    ConsumedEventReceipt.tenant_id == 1,
+                    ConsumedEventReceipt.consumer_group == group,
+                    ConsumedEventReceipt.event_id == event_id,
+                )
+            ).all()
+            side_effect_count = session.execute(
+                text("SELECT COUNT(*) FROM ci_consumer_crash_effects")
+            ).scalar_one()
+            assert len(receipts) == 1
+            assert side_effect_count == 1
+    finally:
+        redis_client.delete(stream, dead_letter)
+        engine.dispose()
+
