@@ -16,6 +16,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from fraudlens.feature_provider import (
     FeatureProviderError,
     FeatureProviderResult,
+    _IssuerCircuitBreaker,
     SignedIssuerRestFeatureProvider,
     _canonical_json,
     validate_provider_result,
@@ -461,3 +462,89 @@ def test_signed_issuer_adapter_rejects_mismatched_mtls_client_key(tmp_path):
 def test_signed_issuer_adapter_rejects_expired_mtls_client_certificate(tmp_path):
     with pytest.raises(RuntimeError, match="expired or not yet valid"):
         _signed_provider(tmp_path, expired_client_certificate=True)
+
+def test_issuer_circuit_breaker_opens_after_threshold_and_allows_one_recovery_probe():
+    now = [100.0]
+    breaker = _IssuerCircuitBreaker(
+        failure_threshold=2,
+        reset_timeout_seconds=10,
+        clock=lambda: now[0],
+    )
+
+    breaker.record_failure()
+    breaker.before_call()
+    breaker.record_failure()
+    with pytest.raises(FeatureProviderError, match="circuit is open"):
+        breaker.before_call()
+
+    now[0] += 10
+    breaker.before_call()
+    with pytest.raises(FeatureProviderError, match="probe is in progress"):
+        breaker.before_call()
+
+    breaker.record_success()
+    breaker.before_call()
+
+
+def test_issuer_circuit_breaker_reopens_after_failed_recovery_probe():
+    now = [50.0]
+    breaker = _IssuerCircuitBreaker(
+        failure_threshold=1,
+        reset_timeout_seconds=5,
+        clock=lambda: now[0],
+    )
+    breaker.record_failure()
+    now[0] += 5
+    breaker.before_call()
+    breaker.record_failure()
+    with pytest.raises(FeatureProviderError, match="circuit is open"):
+        breaker.before_call()
+
+
+@pytest.mark.parametrize(
+    "threshold, reset_timeout",
+    [(0, 5), (21, 5), (True, 5), (2, 0), (2, 301), (2, float("nan"))],
+)
+def test_issuer_circuit_breaker_rejects_unsafe_configuration(threshold, reset_timeout):
+    with pytest.raises(RuntimeError, match="circuit-breaker"):
+        _IssuerCircuitBreaker(
+            failure_threshold=threshold,
+            reset_timeout_seconds=reset_timeout,
+        )
+
+
+def test_signed_issuer_provider_circuit_breaker_fails_fast_after_transport_failures(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(tmp_path)
+    provider.circuit_breaker = _IssuerCircuitBreaker(
+        failure_threshold=1,
+        reset_timeout_seconds=30,
+    )
+    calls = []
+
+    def timeout(_url, **_kwargs):
+        calls.append(True)
+        raise requests.Timeout("upstream private detail")
+
+    provider.request_get = timeout
+    with pytest.raises(FeatureProviderError, match="lookup failed"):
+        _invoke_provider(provider, envelope)
+    with pytest.raises(FeatureProviderError, match="circuit is open"):
+        _invoke_provider(provider, envelope)
+    assert len(calls) == 1
+
+
+def test_signed_issuer_provider_does_not_open_circuit_for_client_http_errors(tmp_path):
+    provider, envelope, _signed, calls = _signed_provider(tmp_path)
+    response = RawIssuerResponse(b"{}", status_code=404)
+    provider.request_get = lambda _url, **kwargs: (calls.append(kwargs) or response)
+
+    with pytest.raises(FeatureProviderError, match="unexpected HTTP status"):
+        _invoke_provider(provider, envelope)
+    assert response.closed is True
+
+    # A client-side 4xx is not an availability failure and must not trip the breaker.
+    response2 = RawIssuerResponse(b"{}", status_code=404)
+    provider.request_get = lambda _url, **kwargs: (calls.append(kwargs) or response2)
+    with pytest.raises(FeatureProviderError, match="unexpected HTTP status"):
+        _invoke_provider(provider, envelope)
+    assert response2.closed is True
