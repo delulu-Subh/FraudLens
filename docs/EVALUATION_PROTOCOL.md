@@ -101,6 +101,10 @@ The monitoring path evaluates the active champion on non-overlapping, complete U
 
 For each cohort, the report uses only the latest append-only adjudication revision and reports event count, label coverage, score coverage, class counts, AP, ROC-AUC, operating-point metrics, and calibrated Brier/log-loss where score semantics permit. A cohort is eligible for a metric comparison only when it has at least 100 scored labelled events, at least 10 positives, at least 10 negatives, and a defined AP. A truncated sample (20,000 events) suppresses all drift comparisons rather than issuing alerts from a biased partial sample. Insufficient baseline or current-cohort evidence is reported explicitly; missing evidence is not interpreted as stable performance.
 
+Input-population monitoring is evaluated separately from labelled model performance. It compares numeric feature payloads from all events in the latest cohort against the pooled events in the immediately preceding baseline cohorts, so it does not wait for label adjudication. The default minimum is 100 baseline and 100 latest-cohort events. The report includes per-feature PSI, valid counts, missing rates, source schema versions, and event-payload hashes; raw feature values are not copied into the monitoring report. PSI below 0.10 is stable, 0.10–0.25 is a watch, and at least 0.25 is drift. A missing-rate increase of at least 5 percentage points is also treated as drift. If payload keys differ, contain prohibited fields, or cannot be compared as numeric features, PSI is suppressed and a schema/payload issue is raised instead of silently comparing incompatible inputs.
+
+The report exposes two independent domains: `input_feature_drift` and `labelled_model_performance`. Feature PSI is a population-shift statistic, not proof that fraud-detection performance has degraded. AP/Brier degradation alerts still require sufficient matured labels and the existing cohort evidence gates. A feature-drift alert can therefore coexist with stable AP/Brier, and the inverse is also possible.
+
 The initial advisory signals are:
 
 - AVERAGE_PRECISION_DEGRADATION: latest-cohort AP is at least 0.05 below the median AP of the preceding three eligible cohorts.
@@ -108,6 +112,8 @@ The initial advisory signals are:
 - LABEL_PREVALENCE_SHIFT: current matured-label prevalence is below half or above twice the median baseline prevalence.
 - LABEL_COVERAGE_LOW: fewer than 80% of events in a sufficiently large latest cohort have an adjudicated label.
 - SCORED_LABEL_COVERAGE_LOW: fewer than 99% of adjudicated events have a valid finite champion score.
+- FEATURE_DISTRIBUTION_DRIFT / FEATURE_DISTRIBUTION_WATCH: one or more numeric input-feature PSI values cross the 0.25 drift or 0.10 watch thresholds, respectively.
+- FEATURE_SCHEMA_OR_PAYLOAD_ISSUE: feature payload keys or numeric comparability changed; PSI comparison is suppressed until the contract is reviewed.
 
 These thresholds are starting operational heuristics, not statistically validated control limits, confidence bounds, or production approval criteria. Alerts require investigator/model-risk review of data quality, label policy, cohort mix, and feature/provider changes. They do not modify thresholds, labels, cases, model assignments, or deployments. They do not replace the stricter 500-paired-label, 25-per-class, 95%-coverage promotion evidence gate.
 
