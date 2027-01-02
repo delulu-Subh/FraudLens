@@ -73,6 +73,8 @@ def test_robustness_audit_reports_fixed_threshold_synthetic_scenarios():
     assert report["report_schema_version"] == 1
     assert report["status"] == "RESEARCH_DIAGNOSTIC_ONLY"
     assert report["model"] == "simple"
+    assert report["model_score_kind"] == "uncalibrated_model_score"
+    assert report["feature_ablation_selection_policy"] == "descending_training_reference_iqr"
     assert report["threshold_source"] == "fixed_training_bundle_threshold"
     assert report["evaluation_dataset"]["rows"] == len(frame)
     assert report["evaluation_dataset"]["fraud_count"] == int(frame["Class"].sum())
