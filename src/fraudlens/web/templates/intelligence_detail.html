@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}FraudLens · {{ investigation.title }}{% endblock %}
+{% block content %}
+  <section class="page-heading">
+    <div>
+      <p class="eyebrow">INVESTIGATION / {{ investigation.id }}</p>
+      <h1>{{ investigation.title }}</h1>
+      <p class="muted">{{ investigation.source_filename or 'Source not recorded' }} · Created {{ investigation.created_at.strftime('%Y-%m-%d %H:%M UTC') }}</p>
+    </div>
+    <a class="button-link" href="{{ url_for('intelligence_workspace') }}">Back to investigations</a>
+  </section>
+
+  {% if chain_verified %}
+    <div class="monitoring-notice"><strong>Activity-chain verification passed.</strong> The stored event sequence, previous hashes and investigation chain head are consistent. This is tamper-evident application history, not an externally anchored signature.</div>
+  {% else %}
+    <div class="flash error" role="alert"><strong>Activity-chain verification failed.</strong> Do not rely on this review history until the integrity issue has been investigated.</div>
+  {% endif %}
+
+  <section class="metrics-grid metrics-grid-four">
+    <article class="metric"><span>Transactions analysed</span><strong>{{ investigation.transaction_count }}</strong><small>Persisted report snapshot</small></article>
+    <article class="metric"><span>Accounts connected</span><strong>{{ report.overview.account_count }}</strong><small>{{ report.overview.connected_components }} components</small></article>
+    <article class="metric"><span>Findings</span><strong>{{ investigation.finding_count }}</strong><small>{{ findings|selectattr('status', 'equalto', 'UNREVIEWED')|list|length }} not yet reviewed</small></article>
+    <article class="metric"><span>Short cycles</span><strong>{{ report.network.short_cycles_detected }}</strong><small>Two- or three-edge patterns</small></article>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading"><div><h2>Model intelligence</h2><p class="muted">Exploratory anomaly ranking; scores are not calibrated fraud probabilities.</p></div><span class="pill">{{ report.model_evidence.status|replace('_', ' ') }}</span></div>
+    {% if report.model_evidence.models %}
+      <div class="metrics-grid">
+        {% for model in report.model_evidence.models %}
+          <article class="metric"><span>{{ model.name|replace('_', ' ') }}</span><strong>{{ model.status|upper }}</strong><small>{{ model.purpose }}</small></article>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="muted">{{ report.model_evidence.reason }}</p>
+    {% endif %}
+    <p class="monitoring-notice">{{ report.model_evidence.warning or "A small sample is not sufficient for meaningful anomaly ranking." }}</p>
+  </section>
+
+  <section class="panel">
+    <h2>Evidence-linked findings and analyst dispositions</h2>
+    <p class="muted">Every finding retains its original evidence snapshot and source transaction references. Dispositions record an analyst interpretation; they do not establish criminality.</p>
+    {% if findings %}
+      {% for finding in findings %}
+        <article class="panel" style="margin: 1rem 0">
+          <div class="panel-heading">
+            <div><h3>{{ finding.code }}</h3><p class="muted">{{ finding.description }}</p></div>
+            <span class="pill">{{ finding.status|replace('_', ' ') }}</span>
+          </div>
+          <div class="detail-list">
+            <div><strong>Priority</strong><p>{{ finding.priority_score }}/100 · {{ finding.priority_band }}</p></div>
+            <div><strong>Subject</strong><p class="mono">{{ finding.subject_type }} · {{ finding.subject_ref }}</p></div>
+            <div><strong>Severity / category</strong><p>{{ finding.severity }} · {{ finding.category }}</p></div>
+            <div><strong>Source transactions</strong><p class="mono">{{ finding.transaction_refs|join(', ') }}</p></div>
+          </div>
+          <details><summary>Inspect original evidence</summary><pre class="monitoring-json">{{ finding.evidence|tojson(indent=2) }}</pre></details>
+          {% if finding.review_rationale %}
+            <p><strong>Latest rationale:</strong> {{ finding.review_rationale }}</p>
+            <p class="muted">Reviewed by {{ reviewer_names.get(finding.reviewed_by_user_id, 'Unavailable user') }} · {{ finding.reviewed_at.strftime('%Y-%m-%d %H:%M UTC') if finding.reviewed_at else 'Time unavailable' }}</p>
+          {% endif %}
+          {% if can_review and finding.status not in ['SUPPORTED_PATTERN', 'NOT_SUPPORTED'] %}
+            <form action="{{ url_for('review_intelligence_finding', investigation_id=investigation.id, finding_id=finding.id) }}" method="post" class="review-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <label for="status-{{ finding.id }}">Record disposition</label>
+              <select id="status-{{ finding.id }}" name="status" required>
+                {% for status in review_statuses %}
+                  <option value="{{ status }}" {% if status == finding.status %}selected{% endif %}>{{ status|replace('_', ' ') }}</option>
+                {% endfor %}
+              </select>
+              <label for="rationale-{{ finding.id }}">Rationale / corroborating evidence</label>
+              <textarea id="rationale-{{ finding.id }}" name="rationale" rows="2" maxlength="2000" required placeholder="Record the basis for this review decision."></textarea>
+              <button type="submit">Save disposition to audit history</button>
+              {% if current_user.role not in ['senior_investigator', 'security_admin'] %}
+                <p class="muted">Final dispositions (supported / not supported) require a senior investigator or security administrator.</p>
+              {% endif %}
+            </form>
+          {% endif %}
+        </article>
+      {% endfor %}
+    {% else %}
+      <div class="empty-state"><strong>No findings were generated</strong><p>This does not establish that the ledger is free of suspicious activity.</p></div>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>Network overview</h2>
+    <div class="metrics-grid metrics-grid-four">
+      <article class="metric"><span>Directed account pairs</span><strong>{{ report.network.directed_account_pairs }}</strong></article>
+      <article class="metric"><span>Largest component</span><strong>{{ report.network.largest_component_accounts }}</strong></article>
+      <article class="metric"><span>Linked entities</span><strong>{{ report.network.linked_entity_nodes }}</strong></article>
+      <article class="metric"><span>Cross-border context</span><strong>{{ report.overview.cross_border_transaction_count }}</strong></article>
+    </div>
+    {% if report.network.top_edges %}
+      <div class="table-wrap"><table><thead><tr><th>Source</th><th>Destination</th><th>Transactions</th><th>Amount total</th><th>Currency</th></tr></thead><tbody>
+        {% for edge in report.network.top_edges[:20] %}
+          <tr><td class="mono">{{ edge.source_account }}</td><td class="mono">{{ edge.destination_account }}</td><td>{{ edge.transaction_count }}</td><td>{{ '%.2f'|format(edge.amount_total) }}</td><td>{{ edge.currency }}</td></tr>
+        {% endfor %}
+      </tbody></table></div>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>Activity history</h2>
+    {% if events %}
+      <div class="table-wrap"><table><thead><tr><th>Sequence</th><th>Time</th><th>Actor</th><th>Action</th><th>Details</th><th>Event hash</th></tr></thead><tbody>
+        {% for event in events %}
+          <tr><td>{{ event.sequence }}</td><td>{{ event.created_at.strftime('%Y-%m-%d %H:%M:%S UTC') }}</td><td>{{ event.actor }}</td><td>{{ event.action }}</td><td><details><summary>View</summary><pre class="monitoring-json">{{ event.details|tojson(indent=2) }}</pre></details></td><td class="mono">{{ event.event_hash[:16] }}…</td></tr>
+        {% endfor %}
+      </tbody></table></div>
+    {% else %}
+      <p class="muted">No activity events were found.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>Report integrity and limitations</h2>
+    <p class="muted">Dataset fingerprint (SHA-256): <span class="mono">{{ investigation.dataset_fingerprint_sha256 }}</span></p>
+    <ul>{% for item in report.limitations %}<li>{{ item }}</li>{% endfor %}</ul>
+    <details><summary>View persisted machine-readable report</summary><pre class="monitoring-json">{{ report|tojson(indent=2) }}</pre></details>
+  </section>
+{% endblock %}

@@ -14,19 +14,26 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
+from fraudlens.security import create_local_user
 from fraudlens.storage import (
     AuditEvent,
     Case,
     ConsumedEventReceipt,
     DuplicateTransactionError,
+    FinancialInvestigation,
+    FinancialInvestigationEvent,
+    FinancialInvestigationFinding,
     ModelMonitoringRun,
     OutboxEvent,
     TransactionEvent,
+    User,
+    create_financial_investigation,
     create_tenant,
     init_database,
     record_realtime_transaction,
     tenant_session,
 )
+
 
 POSTGRES_URL = os.getenv("FRAUDLENS_TEST_POSTGRES_URL")
 pytestmark = pytest.mark.skipif(
@@ -57,7 +64,7 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
                 "SELECT 1 FROM pg_class c "
                 "JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname = 'public' "
-                "AND c.relname IN ('cases', 'transaction_events', 'audit_events', 'outbox_events', 'producer_access_tokens', 'consumed_event_receipts', 'model_shadow_predictions', 'transaction_label_events', 'model_monitoring_runs', 'model_monitoring_alerts', 'model_monitoring_alert_events', 'model_monitoring_notifications') "
+                "AND c.relname IN ('cases', 'transaction_events', 'audit_events', 'outbox_events', 'producer_access_tokens', 'consumed_event_receipts', 'model_shadow_predictions', 'transaction_label_events', 'model_monitoring_runs', 'model_monitoring_alerts', 'model_monitoring_alert_events', 'model_monitoring_notifications', 'financial_investigations', 'financial_investigation_findings', 'financial_investigation_events') "
                 "AND (c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user) OR pg_has_role(current_user, c.relowner, 'MEMBER'))"
                 ") "
                 "FROM pg_roles WHERE rolname = current_user"
@@ -66,24 +73,29 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
         assert flags == (False, False, False, False, False, False)
 
     with sessions() as session:
-        monitoring_tables = {
+        rls_tables = {
             row[0]: (row[1], row[2])
             for row in session.execute(
                 text(
                     "SELECT relname, relrowsecurity, relforcerowsecurity "
                     "FROM pg_class WHERE relname IN ("
                     "'model_monitoring_runs', 'model_monitoring_alerts', "
-                    "'model_monitoring_alert_events', 'model_monitoring_notifications')"
+                    "'model_monitoring_alert_events', 'model_monitoring_notifications', "
+                    "'financial_investigations', 'financial_investigation_findings', "
+                    "'financial_investigation_events')"
                 )
             ).all()
         }
-        assert set(monitoring_tables) == {
+        assert set(rls_tables) == {
             "model_monitoring_runs",
             "model_monitoring_alerts",
             "model_monitoring_alert_events",
             "model_monitoring_notifications",
+            "financial_investigations",
+            "financial_investigation_findings",
+            "financial_investigation_events",
         }
-        assert all(rls and forced for rls, forced in monitoring_tables.values())
+        assert all(rls and forced for rls, forced in rls_tables.values())
 
     suffix = uuid4().hex[:8]
     tenant_a_id = create_tenant(
@@ -99,6 +111,86 @@ def test_postgres_rls_isolates_tenant_reads_and_writes():
     producer_a = "a" * 16
     producer_b = "b" * 16
     event_time = datetime.now(UTC).isoformat()
+
+    create_local_user(
+        sessions,
+        username=f"rls-user-a-{suffix}",
+        password="test-passphrase-strong-123",
+        role="fraud_analyst",
+        tenant_slug=f"rls-tenant-a-{suffix}",
+    )
+    create_local_user(
+        sessions,
+        username=f"rls-user-b-{suffix}",
+        password="test-passphrase-strong-123",
+        role="fraud_analyst",
+        tenant_slug=f"rls-tenant-b-{suffix}",
+    )
+    report = {
+        "report_version": "1.0",
+        "dataset_fingerprint_sha256": "a" * 64,
+        "overview": {"transaction_count": 1},
+        "findings": [{
+            "finding_id": "F-RLS-001",
+            "code": "RLS_TEST",
+            "category": "BEHAVIOURAL",
+            "severity": "medium",
+            "subject_type": "ACCOUNT",
+            "subject_ref": "TEST-ACCOUNT",
+            "description": "Tenant isolation fixture.",
+            "transaction_refs": ["RLS-TXN"],
+            "evidence": {"tenant_test": True},
+            "priority_score": 50.0,
+            "priority_band": "MEDIUM",
+        }],
+    }
+    with tenant_session(sessions, tenant_a_id) as session:
+        inv_a = create_financial_investigation(
+            session,
+            tenant_id=tenant_a_id,
+            created_by_user_id=session.scalar(
+                select(User.id).where(User.username == f"rls-user-a-{suffix}")
+            ),
+            actor=f"rls-user-a-{suffix}",
+            title="RLS tenant A investigation",
+            source_filename="tenant-a.csv",
+            report=report,
+        )
+        inv_a_id = inv_a.id
+        session.commit()
+    with tenant_session(sessions, tenant_b_id) as session:
+        user_b_id = session.scalar(select(User.id).where(User.username == f"rls-user-b-{suffix}"))
+        inv_b = create_financial_investigation(
+            session,
+            tenant_id=tenant_b_id,
+            created_by_user_id=user_b_id,
+            actor=f"rls-user-b-{suffix}",
+            title="RLS tenant B investigation",
+            source_filename="tenant-b.csv",
+            report=report,
+        )
+        inv_b_id = inv_b.id
+        session.commit()
+    with tenant_session(sessions, tenant_a_id) as session:
+        assert {row.id for row in session.scalars(select(FinancialInvestigation)).all()} == {inv_a_id}
+        assert {
+            row.investigation_id
+            for row in session.scalars(select(FinancialInvestigationFinding)).all()
+        } == {inv_a_id}
+        assert {
+            row.investigation_id
+            for row in session.scalars(select(FinancialInvestigationEvent)).all()
+        } == {inv_a_id}
+    with tenant_session(sessions, tenant_b_id) as session:
+        assert {row.id for row in session.scalars(select(FinancialInvestigation)).all()} == {inv_b_id}
+        assert {
+            row.investigation_id
+            for row in session.scalars(select(FinancialInvestigationFinding)).all()
+        } == {inv_b_id}
+        assert {
+            row.investigation_id
+            for row in session.scalars(select(FinancialInvestigationEvent)).all()
+        } == {inv_b_id}
 
     from fraudlens.model_monitoring import persist_matured_label_drift_run
 

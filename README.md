@@ -26,7 +26,7 @@ Install optional LightGBM and CatBoost candidates for supervised labelled-data e
 pip install -e ".[boosting]"
 ```
 
-The intelligence workspace screens rapid fund dispersal, high counterparty fan-out, unusual velocity, short chronological cycles, declared shared-entity links and cross-border context. An amount-proximity screen is disabled unless an organisation explicitly supplies its own review amount; this is not a statutory threshold. See [Financial Crime Intelligence](docs/FINANCIAL_CRIME_INTELLIGENCE.md) for the data contract, methodology and limitations.
+The intelligence workspace screens rapid fund dispersal, high counterparty fan-out, unusual velocity, short chronological cycles, declared shared-entity links and cross-border context. Saved investigations now persist the report and finding evidence under tenant isolation; analyst dispositions and rationale are recorded in an append-only, per-investigation hash chain. The original uploaded CSV is not retained, and production CSV import remains disabled. An amount-proximity screen is disabled unless an organisation explicitly supplies its own review amount; this is not a statutory threshold. See [Financial Crime Intelligence](docs/FINANCIAL_CRIME_INTELLIGENCE.md) for the data contract, methodology and limitations.
 
 ## 1. What the project demonstrates
 

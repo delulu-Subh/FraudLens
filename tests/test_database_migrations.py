@@ -186,6 +186,9 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
             "model_monitoring_alerts",
             "model_monitoring_alert_events",
             "model_monitoring_notifications",
+            "financial_investigations",
+            "financial_investigation_findings",
+            "financial_investigation_events",
         }.issubset(tables)
         with engine.connect() as connection:
             revision = connection.execute(
@@ -205,6 +208,13 @@ def test_alembic_bootstrap_creates_a_versioned_sqlite_schema(tmp_path: Path):
                 "fraudlens_monitoring_alert_events_no_update",
                 "fraudlens_monitoring_alert_update_guard",
                 "fraudlens_monitoring_notifications_no_delete",
+                "financial_investigations_identity_guard",
+                "financial_investigations_no_delete",
+                "financial_investigation_findings_identity_guard",
+                "financial_investigation_findings_no_delete",
+                "financial_investigation_events_insert_guard",
+                "financial_investigation_events_no_update",
+                "financial_investigation_events_no_delete",
             }.issubset(trigger_names)
             active_alert_index = next(
                 item

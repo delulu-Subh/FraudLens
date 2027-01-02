@@ -34,6 +34,7 @@ from flask_login import LoginManager, current_user, login_required, login_user, 
 from flask_wtf.csrf import CSRFProtect
 from sqlalchemy import func, select, text
 from werkzeug.security import check_password_hash
+from werkzeug.utils import secure_filename
 
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.explain import explain_with_shap
@@ -96,19 +97,25 @@ from fraudlens.storage import (
     Case,
     ConsumedEventReceipt,
     DuplicateTransactionError,
+    FinancialInvestigation,
+    FinancialInvestigationEvent,
+    FinancialInvestigationFinding,
     OutboxEvent,
     Tenant,
     TransactionEvent,
     User,
     append_audit_event,
+    append_financial_investigation_event,
     append_transaction_label,
     authenticate_producer_client,
     create_cases,
+    create_financial_investigation,
     init_database,
     issue_producer_access_token,
     record_realtime_transaction,
     revoke_producer_access_token,
     tenant_session,
+    verify_financial_investigation_chain,
 )
 
 ALLOWED_STATUSES = {"NEW", "IN_REVIEW", "CONFIRMED_FRAUD", "FALSE_POSITIVE", "ESCALATED"}
@@ -349,7 +356,7 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                     "SELECT 1 FROM pg_class c "
                     "JOIN pg_namespace n ON n.oid = c.relnamespace "
                     "WHERE n.nspname = 'public' "
-                    "AND c.relname IN ('cases', 'transaction_events', 'audit_events', 'outbox_events', 'producer_access_tokens', 'consumed_event_receipts', 'model_shadow_predictions', 'transaction_label_events') "
+                    "AND c.relname IN ('cases', 'transaction_events', 'audit_events', 'outbox_events', 'producer_access_tokens', 'consumed_event_receipts', 'model_shadow_predictions', 'transaction_label_events', 'financial_investigations', 'financial_investigation_findings', 'financial_investigation_events') "
                     "AND (c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user) OR pg_has_role(current_user, c.relowner, 'MEMBER'))"
                     ") "
                     "FROM pg_roles WHERE rolname = current_user"
@@ -639,17 +646,16 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
 
     @app.route("/intelligence", methods=["GET", "POST"])
     @login_required
-    @require_roles(*BATCH_SCORE_ROLES)
+    @require_roles(*CASE_READ_ROLES, "ml_engineer")
     def intelligence_workspace():
-        report = None
         error = None
-        upload_enabled = cfg.environment != "production"
+        upload_enabled = cfg.environment != "production" and current_user.role in BATCH_SCORE_ROLES
         if request.method == "POST":
             if not upload_enabled:
                 return render_template(
                     "error.html",
                     code=403,
-                    message="CSV investigation uploads are disabled in production. Use an approved institutional source integration.",
+                    message="This role or deployment environment cannot import CSV investigations.",
                 ), 403
             upload = request.files.get("file")
             if upload is None or not upload.filename:
@@ -658,11 +664,16 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                 error = "Only CSV transaction ledgers are accepted."
             else:
                 try:
+                    safe_filename = secure_filename(upload.filename) or "uploaded-ledger.csv"
                     frame = pd.read_csv(upload.stream, nrows=cfg.max_upload_rows + 1)
                     if len(frame) > cfg.max_upload_rows:
-                        raise ValueError(f"Dataset exceeds the configured limit of {cfg.max_upload_rows:,} rows.")
+                        raise ValueError(
+                            f"Dataset exceeds the configured limit of {cfg.max_upload_rows:,} rows."
+                        )
                     if len(frame.columns) > cfg.max_upload_columns:
-                        raise ValueError(f"Dataset exceeds the configured limit of {cfg.max_upload_columns} columns.")
+                        raise ValueError(
+                            f"Dataset exceeds the configured limit of {cfg.max_upload_columns} columns."
+                        )
                     threshold_text = request.form.get("review_threshold", "").strip()
                     review_threshold = float(threshold_text) if threshold_text else None
                     contamination = float(request.form.get("contamination", "0.02"))
@@ -672,16 +683,199 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
                         contamination=contamination,
                         max_rows=cfg.max_upload_rows,
                     )
+                    title = request.form.get("title", "").strip() or Path(safe_filename).stem
+                    with tenant_session(session_factory, current_user.tenant_id) as session:
+                        investigation = create_financial_investigation(
+                            session,
+                            tenant_id=current_user.tenant_id,
+                            created_by_user_id=current_user.id,
+                            actor=current_user.username,
+                            title=title,
+                            source_filename=safe_filename,
+                            report=report,
+                        )
+                        investigation_id = investigation.id
+                        session.commit()
+                    flash("Investigation saved with an auditable review history.", "success")
+                    return redirect(
+                        url_for("intelligence_detail", investigation_id=investigation_id)
+                    )
                 except ValueError as exc:
                     error = str(exc)[:500]
                 except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError):
                     error = "The uploaded file could not be parsed as a valid UTF-8 CSV ledger."
+        with tenant_session(session_factory, current_user.tenant_id) as session:
+            investigations = session.scalars(
+                select(FinancialInvestigation)
+                .where(FinancialInvestigation.tenant_id == current_user.tenant_id)
+                .order_by(FinancialInvestigation.created_at.desc())
+                .limit(50)
+            ).all()
         return render_template(
             "intelligence.html",
-            report=report,
+            investigations=investigations,
             error=error,
             upload_enabled=upload_enabled,
         )
+
+    @app.get("/intelligence/<string:investigation_id>")
+    @login_required
+    @require_roles(*CASE_READ_ROLES, "ml_engineer")
+    def intelligence_detail(investigation_id: str):
+        with tenant_session(session_factory, current_user.tenant_id) as session:
+            investigation = session.scalar(
+                select(FinancialInvestigation).where(
+                    FinancialInvestigation.id == investigation_id,
+                    FinancialInvestigation.tenant_id == current_user.tenant_id,
+                )
+            )
+            if investigation is None:
+                return render_template(
+                    "error.html",
+                    code=404,
+                    message="The requested investigation was not found.",
+                ), 404
+            findings = session.scalars(
+                select(FinancialInvestigationFinding)
+                .where(
+                    FinancialInvestigationFinding.investigation_id == investigation.id,
+                    FinancialInvestigationFinding.tenant_id == current_user.tenant_id,
+                )
+                .order_by(
+                    FinancialInvestigationFinding.priority_score.desc(),
+                    FinancialInvestigationFinding.id.asc(),
+                )
+            ).all()
+            events = session.scalars(
+                select(FinancialInvestigationEvent)
+                .where(
+                    FinancialInvestigationEvent.investigation_id == investigation.id,
+                    FinancialInvestigationEvent.tenant_id == current_user.tenant_id,
+                )
+                .order_by(FinancialInvestigationEvent.sequence.asc())
+            ).all()
+            chain_verified = verify_financial_investigation_chain(
+                session,
+                investigation=investigation,
+            )
+            reviewer_ids = {
+                finding.reviewed_by_user_id
+                for finding in findings
+                if finding.reviewed_by_user_id is not None
+            }
+            reviewers = (
+                session.scalars(select(User).where(User.id.in_(reviewer_ids))).all()
+                if reviewer_ids else []
+            )
+            reviewer_names = {user.id: user.username for user in reviewers}
+            return render_template(
+                "intelligence_detail.html",
+                investigation=investigation,
+                report=investigation.report,
+                findings=findings,
+                events=events,
+                chain_verified=chain_verified,
+                reviewer_names=reviewer_names,
+                can_review=current_user.role in CASE_REVIEW_ROLES,
+                review_statuses=[
+                    "IN_REVIEW",
+                    "NEEDS_MORE_INFO",
+                    "ESCALATED",
+                    "SUPPORTED_PATTERN",
+                    "NOT_SUPPORTED",
+                ],
+            )
+
+    @app.post("/intelligence/<string:investigation_id>/findings/<int:finding_id>/review")
+    @login_required
+    @require_roles(*CASE_REVIEW_ROLES)
+    def review_intelligence_finding(investigation_id: str, finding_id: int):
+        status = request.form.get("status", "").strip().upper()
+        rationale = request.form.get("rationale", "").strip()[:2000]
+        review_statuses = {
+            "IN_REVIEW",
+            "NEEDS_MORE_INFO",
+            "ESCALATED",
+            "SUPPORTED_PATTERN",
+            "NOT_SUPPORTED",
+        }
+        if status not in review_statuses:
+            flash("Invalid finding disposition.", "error")
+            return redirect(url_for("intelligence_detail", investigation_id=investigation_id))
+        final_disposition = status in {"SUPPORTED_PATTERN", "NOT_SUPPORTED"}
+        if len(rationale) < (20 if final_disposition else 10):
+            flash("Provide a meaningful rationale before saving this review.", "error")
+            return redirect(url_for("intelligence_detail", investigation_id=investigation_id))
+        if final_disposition and current_user.role not in {"senior_investigator", "security_admin"}:
+            flash(
+                "Final pattern dispositions require a senior investigator or security administrator.",
+                "error",
+            )
+            return redirect(url_for("intelligence_detail", investigation_id=investigation_id))
+
+        with tenant_session(session_factory, current_user.tenant_id) as session:
+            investigation = session.scalar(
+                select(FinancialInvestigation).where(
+                    FinancialInvestigation.id == investigation_id,
+                    FinancialInvestigation.tenant_id == current_user.tenant_id,
+                ).with_for_update()
+            )
+            if investigation is None:
+                return render_template(
+                    "error.html",
+                    code=404,
+                    message="The requested investigation was not found.",
+                ), 404
+            finding = session.scalar(
+                select(FinancialInvestigationFinding).where(
+                    FinancialInvestigationFinding.id == finding_id,
+                    FinancialInvestigationFinding.investigation_id == investigation.id,
+                    FinancialInvestigationFinding.tenant_id == current_user.tenant_id,
+                )
+            )
+            if finding is None:
+                return render_template(
+                    "error.html",
+                    code=404,
+                    message="The requested finding was not found in this investigation.",
+                ), 404
+            previous_status = finding.status
+            if previous_status in {"SUPPORTED_PATTERN", "NOT_SUPPORTED"}:
+                flash(
+                    "Final pattern dispositions are terminal. A correction must be recorded as a separate investigation event by the institution's review process.",
+                    "error",
+                )
+                return redirect(
+                    url_for("intelligence_detail", investigation_id=investigation_id)
+                )
+            if previous_status == status:
+                flash("The finding already has that disposition.", "warning")
+                return redirect(
+                    url_for("intelligence_detail", investigation_id=investigation_id)
+                )
+            append_financial_investigation_event(
+                session,
+                investigation_id=investigation.id,
+                tenant_id=current_user.tenant_id,
+                actor_user_id=current_user.id,
+                actor=current_user.username,
+                action="FINDING_DISPOSITION_CHANGED",
+                details={
+                    "finding_key": finding.finding_key,
+                    "finding_code": finding.code,
+                    "previous_status": previous_status,
+                    "status": status,
+                    "rationale": rationale,
+                },
+            )
+            finding.status = status
+            finding.review_rationale = rationale
+            finding.reviewed_by_user_id = current_user.id
+            finding.reviewed_at = datetime.now(UTC)
+            finding.updated_at = datetime.now(UTC)
+            session.commit()
+        flash("Finding disposition and rationale recorded in the investigation history.", "success")
+        return redirect(url_for("intelligence_detail", investigation_id=investigation_id))
 
     @app.get("/intelligence/demo-data.csv")
     @login_required

@@ -14,9 +14,9 @@ This is an analyst decision-support prototype. It does not determine that a pers
 4. The analysis builds directed account relationships and behavioural features.
 5. Isolation Forest and Local Outlier Factor generate independent anomaly rankings. Their percentile ranks are combined; they are not probabilities.
 6. Typology-oriented checks identify rapid dispersal, high counterparty fan-out, unusual velocity, optional threshold-proximity patterns, short directed cycles and shared declared entity references.
-7. The investigator receives a prioritised transaction queue and findings linked to source transaction IDs, with evidence values and limitations.
+7. FraudLens persists the report snapshot and each finding under the authenticated tenant. Investigators record a disposition and rationale; those actions append to a per-investigation hash chain. The detail page verifies the chain before displaying it as intact.
 
-CSV import is enabled only in development/testing. Production uploads remain disabled. Production requires an approved institutional ingestion path with authenticated source, provenance verification, tenant scoping and retention controls.
+CSV import is enabled only in development/testing. Production uploads remain disabled. Production requires an approved institutional ingestion path with authenticated source, provenance verification, tenant scoping and retention controls. Persisted investigations are tenant-scoped; report/finding evidence is immutable, and analyst dispositions are recorded as append-only activity events.
 
 ## Canonical input contract
 
@@ -50,7 +50,7 @@ Do not upload PAN, card numbers, CVV, CVC, PIN, track data, passwords, secrets o
 | Shared entity-account link | Multiple accounts tied to one declared entity reference | Source mapping needs independent verification |
 | Cross-border context | Different source/destination country codes | Cross-border activity is not used as an anomaly feature, is not inherently suspicious and does not add rule priority |
 
-The combined queue score is a heuristic combining anomaly percentile and weighted rule indicators. It is not calibrated and must not be described as a probability of fraud, money laundering or criminality.
+The combined queue score is a heuristic combining anomaly percentile and weighted rule indicators. It is not calibrated and must not be described as a probability of fraud, money laundering or criminality. Finding dispositions distinguish review states from the final analyst assessment of whether a pattern is supported or not supported; neither state is a criminality determination.
 
 ## Run locally
 
@@ -82,7 +82,7 @@ Open `http://127.0.0.1:5000/intelligence` and sign in using an authorised analys
 
 ## Known limitations and engineering gates
 
-- This slice is stateless: uploaded ledgers and reports are analysed in memory and are not persisted as investigation cases.
+- The saved investigation stores the report snapshot, findings and analyst activity, but the original uploaded CSV is not retained. It is not a document-management or evidence-file custody system.
 - The graph contains only relationships in the supplied file. No bank, company, beneficial ownership, device, trade, customs, sanctions or intelligence connectors exist in this slice.
 - Shared entity identifiers are declarations in the input, not verified identity resolution.
 - Cycle search is bounded to two- and three-edge cycles within seven days.
@@ -90,3 +90,31 @@ Open `http://127.0.0.1:5000/intelligence` and sign in using an authorised analys
 - Graph neural networks and temporal sequence models are deferred until representative, multi-entity event data and rigorous evaluation protocols exist.
 - Institutional ingestion requires an approved partner contract, authentication, signed provenance, tenant-safe persistence, retention rules and operational review.
 - Findings require corroboration, alternative-explanation review and an authorised human decision.
+
+
+## Investigation persistence and review lifecycle
+
+Each saved investigation has a tenant-scoped UUID, creator, source filename, dataset fingerprint, immutable JSON report snapshot, and persisted finding rows. It does not retain the source CSV.
+
+Finding review statuses:
+
+| Status | Meaning |
+|---|---|
+| `UNREVIEWED` | No analyst disposition has been recorded |
+| `IN_REVIEW` | An analyst is actively reviewing the indicator |
+| `NEEDS_MORE_INFO` | Additional evidence is required |
+| `ESCALATED` | The item has been referred for senior review |
+| `SUPPORTED_PATTERN` | A senior reviewer considers the described pattern supported by the available evidence |
+| `NOT_SUPPORTED` | A senior reviewer considers the described pattern unsupported by the available evidence |
+
+Final pattern dispositions require a senior investigator or security administrator and a rationale of at least 20 characters. Other dispositions require a recorded rationale. These are review decisions about an analytical pattern, not findings that any person or organisation committed a crime.
+
+The activity history uses monotonically increasing per-investigation sequence numbers and SHA-256 links to the preceding event. SQLite and PostgreSQL enforce append-only event history and immutable report/finding evidence. The hash chain is tamper-evident at the application/database layer; it is not an external signature or independently anchored audit service. A privileged database operator could rewrite the complete chain, so production deployments still need external log retention or independent anchoring appropriate to the institution.
+
+## Database migration
+
+The investigation tables are introduced by Alembic revision `0013_financial_investigations`. PostgreSQL enables and forces tenant row-level security on all three tables. Run the standard migration command using the distinct migration credential before starting the application with its restricted runtime role:
+
+```powershell
+fraudlens db-upgrade
+```

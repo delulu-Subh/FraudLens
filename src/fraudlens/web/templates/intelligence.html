@@ -1,113 +1,76 @@
 {% extends "base.html" %}
-{% block title %}FraudLens · Financial crime intelligence{% endblock %}
+{% block title %}FraudLens · Financial crime investigations{% endblock %}
 {% block content %}
   <section class="page-heading">
     <div>
       <p class="eyebrow">FINANCIAL CRIME INTELLIGENCE / INVESTIGATOR WORKSPACE</p>
-      <h1>Transaction network investigation</h1>
-      <p class="muted">Screen authorised transaction ledgers for unusual behaviour, connected accounts, rapid fund dispersal and short circular flows. Every finding links back to source transaction references.</p>
+      <h1>Investigations</h1>
+      <p class="muted">Run a transaction-network analysis, preserve its evidence snapshot and review findings with a recorded rationale and activity history.</p>
     </div>
-    <a class="button-link" href="{{ url_for('intelligence_demo_data') }}">Download synthetic demo ledger</a>
+    {% if upload_enabled %}
+      <a class="button-link" href="{{ url_for('intelligence_demo_data') }}">Download synthetic demo ledger</a>
+    {% endif %}
   </section>
 
-  {% if not upload_enabled %}
-    <div class="monitoring-notice"><strong>Institutional data path required.</strong> CSV investigation uploads are disabled in production. Configure an approved, provenance-verified institutional source before enabling this workflow.</div>
-  {% else %}
+  {% if upload_enabled %}
     <section class="panel">
-      <div class="panel-heading"><div><h2>Start an investigation</h2><p class="muted">Use pseudonymous account/entity references. Do not upload PAN, CVV, PIN, passwords or unnecessary personal data.</p></div><span class="pill">Exploratory analysis</span></div>
+      <div class="panel-heading">
+        <div><h2>Start an investigation</h2><p class="muted">Use pseudonymous account/entity references. Do not upload PAN, CVV, PIN, passwords or unnecessary personal data.</p></div>
+        <span class="pill">Development / testing import</span>
+      </div>
       <form action="{{ url_for('intelligence_workspace') }}" method="post" enctype="multipart/form-data" class="review-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="title">Investigation title</label>
+        <input id="title" name="title" type="text" maxlength="160" placeholder="Example: October transaction-network review">
         <label for="file">Transaction ledger (CSV)</label>
         <input id="file" type="file" name="file" accept=".csv" required>
         <div class="detail-list">
-          <div><label for="contamination">Anomaly-model contamination setting</label><input id="contamination" name="contamination" type="number" min="0.001" max="0.5" step="0.001" value="0.02"></div>
-          <div><label for="review-threshold">Optional organisation review amount</label><input id="review-threshold" name="review_threshold" type="number" min="0.01" step="0.01" placeholder="Leave blank to disable"></div>
+          <div>
+            <label for="contamination">Anomaly-model contamination setting</label>
+            <input id="contamination" name="contamination" type="number" min="0.001" max="0.5" step="0.001" value="0.02">
+          </div>
+          <div>
+            <label for="review-threshold">Optional organisation review amount</label>
+            <input id="review-threshold" name="review_threshold" type="number" min="0.01" step="0.01" placeholder="Leave blank to disable">
+          </div>
         </div>
-        <p class="muted">The review amount is a local screening parameter only; it is not a statutory reporting threshold. Amounts in different currencies are never summed together.</p>
-        <button type="submit">Run intelligence analysis</button>
+        <p class="muted">The optional review amount is an organisation-defined screening parameter, not a statutory reporting threshold. Amounts are never summed across currencies.</p>
+        <button type="submit">Analyse and save investigation</button>
       </form>
       {% if error %}<div class="flash error" role="alert">{{ error }}</div>{% endif %}
     </section>
+  {% else %}
+    <div class="monitoring-notice"><strong>Institutional data path required.</strong> CSV investigation uploads are disabled in production. Use an approved, authenticated and provenance-verified institutional source connector.</div>
   {% endif %}
+
+  <section class="panel">
+    <div class="panel-heading"><div><h2>Recent investigations</h2><p class="muted">Tenant-scoped reports and their persisted review histories.</p></div><span class="pill">{{ investigations|length }} shown</span></div>
+    {% if investigations %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Investigation</th><th>Status</th><th>Transactions</th><th>Findings</th><th>Created</th><th>Dataset fingerprint</th></tr></thead>
+          <tbody>
+            {% for item in investigations %}
+              <tr>
+                <td><a href="{{ url_for('intelligence_detail', investigation_id=item.id) }}"><strong>{{ item.title }}</strong></a><small class="monitoring-table-subtext">{{ item.source_filename or 'Source not recorded' }}</small></td>
+                <td><span class="pill">{{ item.status|replace('_', ' ') }}</span></td>
+                <td>{{ item.transaction_count }}</td>
+                <td>{{ item.finding_count }}</td>
+                <td>{{ item.created_at.strftime('%Y-%m-%d %H:%M UTC') }}</td>
+                <td class="mono">{{ item.dataset_fingerprint_sha256[:16] }}…</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state"><strong>No investigations saved</strong><p>Import an authorised ledger or use the synthetic demo ledger to create the first review.</p></div>
+    {% endif %}
+  </section>
 
   <section class="panel">
     <h2>Accepted transaction schema</h2>
     <p class="muted">Required: transaction_id, event_time (timezone-aware), source_account, destination_account, amount. Optional: currency, source_country, destination_country, source_entity_id, destination_entity_id.</p>
-    <p class="muted">See <a href="https://github.com/delulu-Subh/FraudLens/blob/feat/financial-crime-intelligence-v1/docs/FINANCIAL_CRIME_INTELLIGENCE.md">the data contract and methodology</a> before preparing a real dataset.</p>
+    <p class="muted">Use pseudonymous account and entity references. See <a href="https://github.com/delulu-Subh/FraudLens/blob/feat/financial-crime-intelligence-v1/docs/FINANCIAL_CRIME_INTELLIGENCE.md">the data contract and methodology</a> before preparing a real dataset.</p>
   </section>
-
-  {% if report %}
-    <section class="metrics-grid metrics-grid-four">
-      <article class="metric"><span>Transactions analysed</span><strong>{{ report.overview.transaction_count }}</strong><small>Rows in this ledger</small></article>
-      <article class="metric"><span>Accounts connected</span><strong>{{ report.overview.account_count }}</strong><small>{{ report.overview.connected_components }} components</small></article>
-      <article class="metric"><span>Investigation findings</span><strong>{{ report.overview.finding_count }}</strong><small>Evidence-linked indicators</small></article>
-      <article class="metric"><span>Short cycles</span><strong>{{ report.network.short_cycles_detected }}</strong><small>Two- or three-edge patterns</small></article>
-    </section>
-
-    <section class="panel">
-      <div class="panel-heading"><div><h2>Model intelligence</h2><p class="muted">Unsupervised anomaly ranking. Scores are not calibrated fraud probabilities.</p></div><span class="pill">{{ report.model_evidence.status|replace('_', ' ') }}</span></div>
-      {% if report.model_evidence.models %}
-        <div class="metrics-grid">
-          {% for model in report.model_evidence.models %}
-            <article class="metric"><span>{{ model.name|replace('_', ' ') }}</span><strong>{{ model.status|upper }}</strong><small>{{ model.purpose }}</small></article>
-          {% endfor %}
-        </div>
-      {% else %}
-        <p class="muted">{{ report.model_evidence.reason }}</p>
-      {% endif %}
-      <p class="monitoring-notice">{{ report.model_evidence.warning or "A small sample is not sufficient for meaningful anomaly ranking." }}</p>
-    </section>
-
-    <section class="panel">
-      <h2>Network overview</h2>
-      <p class="muted">The graph is limited to relationships present in this supplied ledger.</p>
-      <div class="metrics-grid metrics-grid-four">
-        <article class="metric"><span>Directed account pairs</span><strong>{{ report.network.directed_account_pairs }}</strong></article>
-        <article class="metric"><span>Largest component</span><strong>{{ report.network.largest_component_accounts }}</strong></article>
-        <article class="metric"><span>Linked entity references</span><strong>{{ report.network.linked_entity_nodes }}</strong></article>
-        <article class="metric"><span>Cross-border transactions</span><strong>{{ report.overview.cross_border_transaction_count }}</strong></article>
-      </div>
-      <h3>Most active account relationships</h3>
-      {% if report.network.top_edges %}
-        <div class="table-wrap"><table><thead><tr><th>Source account</th><th>Destination account</th><th>Transactions</th><th>Amount total</th><th>Currency</th><th>References</th></tr></thead>
-          <tbody>{% for edge in report.network.top_edges[:20] %}
-            <tr><td class="mono">{{ edge.source_account }}</td><td class="mono">{{ edge.destination_account }}</td><td>{{ edge.transaction_count }}</td><td class="mono">{{ '%.2f'|format(edge.amount_total) }}</td><td>{{ edge.currency }}</td><td class="mono">{{ edge.transaction_refs|join(', ') }}</td></tr>
-          {% endfor %}</tbody></table></div>
-        <p class="muted">Amounts are grouped by directed account pair and currency. No currency conversion is performed.</p>
-      {% else %}<p class="muted">No account relationships found.</p>{% endif %}
-    </section>
-
-    <section class="panel">
-      <div class="panel-heading"><div><h2>Evidence-linked findings</h2><p class="muted">A finding identifies a pattern requiring verification; it does not establish criminal conduct.</p></div><span class="pill">{{ report.findings|length }} shown</span></div>
-      {% if report.findings %}
-        <div class="table-wrap"><table><thead><tr><th>Priority</th><th>Indicator</th><th>Subject</th><th>Transactions</th><th>Evidence</th></tr></thead><tbody>
-          {% for finding in report.findings %}
-            <tr>
-              <td><span class="risk risk-{{ finding.priority_band|lower }}">{{ finding.priority_band }}</span><small class="monitoring-table-subtext">{{ finding.priority_score }}/100</small></td>
-              <td><strong>{{ finding.code }}</strong><small class="monitoring-table-subtext">{{ finding.description }}</small></td>
-              <td class="mono">{{ finding.subject_type }} · {{ finding.subject_ref }}</td>
-              <td class="mono">{{ finding.transaction_refs|join(', ') }}</td>
-              <td><details><summary>Inspect evidence</summary><pre class="monitoring-json">{{ finding.evidence|tojson(indent=2) }}</pre></details></td>
-            </tr>
-          {% endfor %}
-        </tbody></table></div>
-      {% else %}<div class="empty-state"><strong>No indicators were produced</strong><p>This does not establish that the ledger is free of suspicious activity.</p></div>{% endif %}
-    </section>
-
-    <section class="panel">
-      <div class="panel-heading"><div><h2>Prioritised transaction queue</h2><p class="muted">Priority scores are heuristic ranks, not probabilities.</p></div><span class="pill">{{ report.prioritized_transactions|length }} shown</span></div>
-      <div class="table-wrap"><table><thead><tr><th>Transaction</th><th>Source → Destination</th><th>Amount</th><th>Anomaly percentile</th><th>Priority</th><th>Indicators</th></tr></thead><tbody>
-        {% for transaction in report.prioritized_transactions[:50] %}
-          <tr><td class="mono">{{ transaction.transaction_id }}</td><td class="mono">{{ transaction.source_account }} → {{ transaction.destination_account }}</td><td>{{ '%.2f'|format(transaction.amount) }} {{ transaction.currency }}</td><td>{{ transaction.anomaly_percentile }}%</td><td><span class="risk risk-{{ transaction.priority_band|lower }}">{{ transaction.priority_score }}/100</span></td><td>{{ transaction.finding_codes|join(', ') or '—' }}</td></tr>
-        {% endfor %}
-      </tbody></table></div>
-    </section>
-
-    <section class="panel">
-      <h2>Report integrity and limitations</h2>
-      <p class="muted">Dataset fingerprint (SHA-256): <span class="mono">{{ report.dataset_fingerprint_sha256 }}</span></p>
-      <ul>{% for item in report.limitations %}<li>{{ item }}</li>{% endfor %}</ul>
-      <details><summary>View machine-readable JSON report</summary><pre class="monitoring-json">{{ report|tojson(indent=2) }}</pre></details>
-    </section>
-  {% endif %}
 {% endblock %}

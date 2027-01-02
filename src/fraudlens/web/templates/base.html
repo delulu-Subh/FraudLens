@@ -11,7 +11,7 @@
   <header class="topbar">
     <div class="topbar-brand-group">
       <a class="brand" href="{{ url_for('dashboard') if current_user.is_authenticated else url_for('login') }}"><span class="brand-mark">F</span> FraudLens</a>
-      {% if current_user.is_authenticated and current_user.role in ['fraud_analyst', 'senior_investigator', 'ml_engineer', 'security_admin'] %}
+      {% if current_user.is_authenticated and current_user.role in ['fraud_analyst', 'senior_investigator', 'ml_engineer', 'security_admin', 'auditor'] %}
         <a class="topbar-nav-link" href="{{ url_for('intelligence_workspace') }}">Financial crime intelligence</a>
       {% endif %}
       {% if current_user.is_authenticated and current_user.role in ['platform_ml_engineer', 'platform_security_admin'] %}
