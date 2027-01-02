@@ -11,9 +11,13 @@ from fraudlens.config import Settings
 class ManagedSentinelRedis:
     """Own a Sentinel-backed Redis client and the Sentinel control-plane clients."""
 
-    def __init__(self, client, sentinel_manager):
+    def __init__(self, client, sentinel_manager, sentinel_clients=None, sentinel_addresses=()):
         self._client = client
         self._sentinel_manager = sentinel_manager
+        self._sentinel_clients = list(
+            sentinel_clients if sentinel_clients is not None else sentinel_manager.sentinels
+        )
+        self._sentinel_addresses = tuple(sentinel_addresses)
         self._closed = False
 
     @property
@@ -23,6 +27,14 @@ class ManagedSentinelRedis:
     @property
     def managed_client(self):
         return self._client
+
+    @property
+    def sentinel_clients(self):
+        return tuple(self._sentinel_clients)
+
+    @property
+    def sentinel_addresses(self):
+        return self._sentinel_addresses
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._client, name)
@@ -36,7 +48,7 @@ class ManagedSentinelRedis:
             self._client.close()
         except Exception as exc:
             errors.append(type(exc).__name__)
-        for sentinel_client in self._sentinel_manager.sentinels:
+        for sentinel_client in self._sentinel_clients:
             try:
                 sentinel_client.close()
             except Exception as exc:
@@ -92,6 +104,9 @@ def create_broker_client(settings: Settings):
         or not settings.broker_sentinel_data_url
     ):
         raise RuntimeError("Redis Sentinel broker configuration is incomplete.")
+
+    if len(set(sentinel_urls)) != len(sentinel_urls):
+        raise RuntimeError("Redis Sentinel URLs must be unique.")
 
     addresses: list[tuple[str, int]] = []
     common_sentinel_kwargs: dict[str, Any] | None = None
@@ -154,6 +169,8 @@ def create_broker_client(settings: Settings):
         Redis(hostname, port, **sentinel_kwargs)
         for hostname, port in addresses
     ]
+    if len(sentinel_clients) != len(addresses) or not sentinel_clients:
+        raise RuntimeError("Redis Sentinel client construction did not retain every configured endpoint.")
     sentinel_manager.sentinels = sentinel_clients
 
     client = sentinel_manager.master_for(
@@ -161,4 +178,14 @@ def create_broker_client(settings: Settings):
         decode_responses=True,
         check_connection=True,
     )
-    return ManagedSentinelRedis(client, sentinel_manager)
+    # Keep the control-plane peer list explicit. redis-py uses this collection
+    # lazily when the master connection is first requested.
+    sentinel_manager.sentinels = sentinel_clients
+    if len(sentinel_manager.sentinels) != len(addresses):
+        raise RuntimeError("Redis Sentinel manager lost its configured peer list.")
+    return ManagedSentinelRedis(
+        client,
+        sentinel_manager,
+        sentinel_clients=sentinel_clients,
+        sentinel_addresses=addresses,
+    )

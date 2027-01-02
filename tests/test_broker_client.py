@@ -42,6 +42,12 @@ def test_sentinel_client_uses_separate_tls_acl_credentials():
     manager = client.sentinel_manager
 
     assert isinstance(client, ManagedSentinelRedis)
+    assert len(client.sentinel_clients) == 3
+    assert client.sentinel_addresses == (
+        ("sentinel-1.example", 26379),
+        ("sentinel-2.example", 26379),
+        ("sentinel-3.example", 26379),
+    )
     assert manager.min_other_sentinels == 1
     assert manager.sentinel_kwargs["username"] == "sentinel-app"
     assert manager.sentinel_kwargs["password"] == "sentinel-secret"
@@ -57,7 +63,7 @@ def test_sentinel_client_uses_separate_tls_acl_credentials():
     assert manager.connection_kwargs["ssl_ca_certs"] == "/run/secrets/redis-ca.pem"
     assert manager.connection_kwargs["db"] == 2
     assert client.managed_client.connection_pool.check_connection is True
-    assert [node.connection_pool.connection_kwargs["host"] for node in manager.sentinels] == [
+    assert [node.connection_pool.connection_kwargs["host"] for node in client.sentinel_clients] == [
         "sentinel-1.example",
         "sentinel-2.example",
         "sentinel-3.example",
@@ -100,7 +106,7 @@ def test_sentinel_client_rejects_duplicate_sentinel_endpoints():
 def test_sentinel_client_closes_master_and_control_plane_clients(monkeypatch):
     client = create_broker_client(_settings())
     master = client.managed_client
-    sentinel_clients = list(client.sentinel_manager.sentinels)
+    sentinel_clients = list(client.sentinel_clients)
     assert len(sentinel_clients) == 3
     close_calls = []
 
