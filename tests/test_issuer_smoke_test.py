@@ -45,6 +45,7 @@ def test_issuer_smoke_report_checks_provenance_and_hides_feature_values():
         transaction_id="sandbox-transaction-1001",
         event_time="2027-01-02T09:00:00Z",
         schema_version="issuer-v1",
+        expected_schema_version="issuer-v1",
         expected_feature_columns=["amount", "mcc"],
     )
 
@@ -68,6 +69,7 @@ def test_issuer_smoke_report_rejects_feature_map_model_schema_mismatch():
             transaction_id="sandbox-transaction-1001",
             event_time="2027-01-02T09:00:00Z",
             schema_version="issuer-v1",
+            expected_schema_version="issuer-v1",
             expected_feature_columns=["amount", "unexpected"],
         )
     assert provider.request is None
@@ -83,6 +85,7 @@ def test_issuer_smoke_report_requires_signed_verified_provenance():
             transaction_id="sandbox-transaction-1001",
             event_time="2027-01-02T09:00:00Z",
             schema_version="issuer-v1",
+            expected_schema_version="issuer-v1",
             expected_feature_columns=["amount", "mcc"],
         )
 
@@ -107,3 +110,19 @@ def test_issuer_smoke_test_cli_requires_explicit_sandbox_record():
     assert args.command == "issuer-smoke-test"
     assert args.tenant_id == 12
     assert args.schema_version == "issuer-v1"
+
+
+def test_issuer_smoke_report_rejects_model_schema_version_mismatch_before_request():
+    provider = FakeSignedIssuerProvider()
+    with pytest.raises(ValueError, match="does not match the model bundle"):
+        build_issuer_smoke_report(
+            provider,
+            tenant_id=12,
+            producer_id="producer-public-id",
+            transaction_id="sandbox-transaction-1001",
+            event_time="2027-01-02T09:00:00Z",
+            schema_version="issuer-v2",
+            expected_schema_version="issuer-v1",
+            expected_feature_columns=["amount", "mcc"],
+        )
+    assert provider.request is None

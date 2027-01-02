@@ -275,6 +275,8 @@ The issuer must return HTTP 200 and a JSON envelope containing `key_id`, `source
 
 This is a provider contract, not a mock of a bank API. A real issuer must implement the route, protect the service credential, issue a client certificate, sign responses and publish its signing public key through a trusted channel. Do not reuse model-training benchmark fields as a claim about issuer data.
 
+For partner onboarding, see [the OpenAPI contract](docs/contracts/issuer-feature-provider.openapi.yaml) and [issuer sandbox integration guide](docs/ISSUER_SANDBOX_INTEGRATION.md). Before enabling ingestion, run the read-only `fraudlens issuer-smoke-test` against a synthetic sandbox transaction. The command requires the requested schema version to exactly match the version embedded in the model bundle and reports no raw feature values.
+
 ### Streaming API
 
 - GET /api/health — public liveness probe.

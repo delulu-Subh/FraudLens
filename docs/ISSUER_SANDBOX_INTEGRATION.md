@@ -58,10 +58,11 @@ The command performs one GET request. It does not score, persist, authorize, dec
 
 1. The configured model bundle loads; in production its Ed25519 signature is verified.
 2. The issuer feature-map names exactly match the model bundle feature schema.
-3. The HTTPS request uses the configured client certificate, private key and CA trust file, with redirects disabled and bounded timeouts.
-4. The issuer returns HTTP 200 with a bounded JSON response.
-5. The Ed25519 signature, key ID, source-system identity, tenant, producer, transaction, event timestamp, schema version and signature freshness all verify.
-6. The resulting feature vector is finite, numeric and complete, with verified source-lineage metadata.
+3. The requested issuer schema version exactly matches the version embedded in the model bundle.
+4. The HTTPS request uses the configured client certificate, private key and CA trust file, with redirects disabled and bounded timeouts.
+5. The issuer returns HTTP 200 with a bounded JSON response.
+6. The Ed25519 signature, key ID, source-system identity, tenant, producer, transaction, event timestamp, schema version and signature freshness all verify.
+7. The resulting feature vector is finite, numeric and complete, with verified source-lineage metadata.
 
 A successful report lists the source record reference, source version, signing key ID and feature names. It deliberately does not print feature values, the service token or certificate/private-key contents. The command exits non-zero on any failed check.
 

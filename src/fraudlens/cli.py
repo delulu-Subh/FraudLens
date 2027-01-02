@@ -27,6 +27,7 @@ def build_issuer_smoke_report(
     transaction_id: str,
     event_time: str,
     schema_version: str,
+    expected_schema_version: str,
     expected_feature_columns: list[str],
 ) -> dict:
     """Fetch one sandbox record and verify its signed features against the model schema.
@@ -40,9 +41,14 @@ def build_issuer_smoke_report(
         raise ValueError("Issuer smoke test requires a positive tenant ID.")
     if not all(
         isinstance(value, str) and value.strip()
-        for value in (producer_id, transaction_id, event_time, schema_version)
+        for value in (producer_id, transaction_id, event_time, schema_version, expected_schema_version)
     ):
         raise ValueError("Issuer smoke test request identifiers and schema values are required.")
+
+    if schema_version != expected_schema_version:
+        raise ValueError(
+            "Requested issuer schema version does not match the model bundle feature schema version."
+        )
 
     feature_map = getattr(provider, "feature_map", None)
     expected = list(expected_feature_columns)
@@ -72,6 +78,8 @@ def build_issuer_smoke_report(
     )
     if provenance is None:
         raise ValueError("Issuer smoke test did not return verified source provenance.")
+    if provenance["source_schema_version"] != expected_schema_version:
+        raise ValueError("Issuer source schema version does not match the model bundle.")
 
     return {
         "status": "PASS",
@@ -278,6 +286,7 @@ def main() -> None:
                 transaction_id=args.transaction_id,
                 event_time=args.event_time,
                 schema_version=args.schema_version,
+                expected_schema_version=bundle.get("feature_schema_version", ""),
                 expected_feature_columns=bundle["feature_columns"],
             )
         except (OSError, RuntimeError, ValueError) as exc:
