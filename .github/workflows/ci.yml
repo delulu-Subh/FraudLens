@@ -151,6 +151,67 @@ jobs:
       - name: Lint integration tests
         run: ruff check tests/integration
 
+
+  redis-sentinel-failover:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Start isolated Redis primary, replica and Sentinel
+        run: |
+          set -eu
+          docker network create fraudlens-sentinel-itg
+          docker run -d --name fraudlens-redis-primary \
+            --network fraudlens-sentinel-itg --network-alias redis-primary \
+            redis:7.4-alpine redis-server --appendonly yes --protected-mode no
+          docker run -d --name fraudlens-redis-replica \
+            --network fraudlens-sentinel-itg --network-alias redis-replica \
+            redis:7.4-alpine redis-server --appendonly yes --protected-mode no \
+            --replicaof redis-primary 6379 --replica-priority 100
+          cat > "$RUNNER_TEMP/fraudlens-sentinel.conf" <<'SENTINEL'
+          port 26379
+          bind 0.0.0.0
+          protected-mode no
+          sentinel resolve-hostnames yes
+          sentinel announce-hostnames yes
+          sentinel monitor fraudlens-master redis-primary 6379 1
+          sentinel down-after-milliseconds fraudlens-master 2000
+          sentinel failover-timeout fraudlens-master 20000
+          sentinel parallel-syncs fraudlens-master 1
+          SENTINEL
+          docker run -d --name fraudlens-redis-sentinel \
+            --network fraudlens-sentinel-itg --network-alias redis-sentinel \
+            -v "$RUNNER_TEMP/fraudlens-sentinel.conf:/etc/redis/sentinel.conf" \
+            redis:7.4-alpine redis-server /etc/redis/sentinel.conf --sentinel
+          for attempt in $(seq 1 30); do
+            if docker exec fraudlens-redis-sentinel \
+              redis-cli -p 26379 sentinel get-master-addr-by-name fraudlens-master >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs fraudlens-redis-primary
+          docker logs fraudlens-redis-replica
+          docker logs fraudlens-redis-sentinel
+          exit 1
+      - name: Prove primary-loss promotion and application recovery
+        run: |
+          docker run --rm --network fraudlens-sentinel-itg \
+            -v "$GITHUB_WORKSPACE:/workspace" -w /workspace \
+            -e FRAUDLENS_TEST_REDIS_SENTINEL_URL=redis://redis-sentinel:26379/0 \
+            -e FRAUDLENS_TEST_REDIS_PRIMARY_HOST=redis-primary \
+            -e FRAUDLENS_TEST_REDIS_REPLICA_HOST=redis-replica \
+            python:3.12-slim sh -euxc '
+              python -m pip install --disable-pip-version-check -e ".[dev,web]"
+              python -m pytest -q tests/integration/test_redis_sentinel_failover.py
+              ruff check tests/integration
+            '
+      - name: Stop isolated Redis HA topology
+        if: always()
+        run: |
+          docker rm -f fraudlens-redis-sentinel fraudlens-redis-replica fraudlens-redis-primary || true
+          docker network rm fraudlens-sentinel-itg || true
+
   container-security-sbom:
     runs-on: ubuntu-24.04
     permissions:

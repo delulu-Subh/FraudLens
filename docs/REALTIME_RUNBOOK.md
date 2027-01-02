@@ -51,6 +51,22 @@ python -m pytest -q tests/integration/test_redis_streams.py
 
 Use a disposable Redis database/instance only. The tests delete only their uniquely named CI stream keys and do not flush the configured Redis database.
 
+
+### Real Redis Sentinel primary-failover integration
+
+A separate CI job provisions an isolated Redis 7.4 topology with one primary, one replica and one Sentinel. The integration test waits for replication, writes a marker and stream entry, shuts down the actual primary process, confirms that the application write fails and opens the circuit breaker, waits for Sentinel to promote the replica, then verifies that a half-open write succeeds through the Sentinel-managed client and that replicated pre-failure data remains available.
+
+Run the focused test in an equivalent isolated topology with:
+
+~~~powershell
+$env:FRAUDLENS_TEST_REDIS_SENTINEL_URL = "redis://redis-sentinel:26379/0"
+$env:FRAUDLENS_TEST_REDIS_PRIMARY_HOST = "redis-primary"
+$env:FRAUDLENS_TEST_REDIS_REPLICA_HOST = "redis-replica"
+python -m pytest -q tests/integration/test_redis_sentinel_failover.py
+~~~
+
+The Sentinel test uses a disposable, unauthenticated Docker network and must never target a shared or production Redis deployment. Its single Sentinel and single replica validate the application failover path; they do not establish Sentinel quorum resilience, multi-AZ availability, network-partition behaviour, disk/AOF recovery, replica-loss tolerance, regional disaster recovery, production retention, or an RTO/RPO. Production must provision and test its own authenticated topology, Sentinel quorum across failure domains, persistence and backups, network policy, alerting and failover/restore objectives.
+
 ## Prerequisites
 
 - Python 3.11–3.13.

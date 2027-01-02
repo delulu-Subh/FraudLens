@@ -74,7 +74,8 @@ FraudLens is a prototype/research platform. Roadmap checkboxes represent impleme
 - [x] Bounded consumer-group pending-age sampling (messages idle for at least five minutes) and security-admin alert codes for outbox saturation, dead rows, broker failure, DLQ growth and stalled consumers.
 - [x] Guarded single-record replay from publisher and consumer DLQs, with envelope and persisted-outbox validation.
 - [x] Real Redis 7.4 CI integration for consumer-group pending/reclaim/ACK semantics, forced client-socket disconnect and reconnect through a half-open breaker, and outbox-to-consumer duplicate-delivery idempotency.
-- [ ] Broker failover and production retention automation.
+- [x] Isolated Redis Sentinel CI integration that shuts down a real primary, verifies replica promotion and replicated data, and proves the application circuit breaker recovers writes through the promoted primary.
+- [ ] Production broker failover/retention automation, Sentinel quorum and multi-failure-domain validation, persistence recovery, and deployment-specific RTO/RPO evidence.
 - [x] Reference monitoring webhook receiver with freshness-bounded HMAC verification, bounded JSON parsing, durable PostgreSQL/SQLite idempotency receipts and replay/conflict handling.
 - [ ] Provision the production monitoring schedule, webhook receiver and on-call routing; validate delivery, deduplication and response procedures.
 - [x] Documented operator-controlled single-record replay for publisher and consumer DLQs, including validation and duplicate-delivery caveats.
