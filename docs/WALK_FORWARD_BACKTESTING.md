@@ -52,7 +52,7 @@ The default walk-forward backtest is chronological but permits the same account/
 
     fraudlens backtest --data data/raw/transactions.csv --target-column is_fraud --entity-column account_id --entity-disjoint
 
-The entity identifier is excluded from model features. Within each fold, the splitter examines each entity's timestamp-group span and assigns it to one of training, calibration, validation or test only when its observed history does not cross a partition boundary. Entities spanning a boundary are purged from all four partitions for that fold. Test entities whose first observed group is in that fold's test block are evaluated only on rows inside the fold window; later source rows are outside that fold.
+The entity identifier is excluded from model features. Within each fold, the splitter examines each entity's timestamp-group span only inside that fold's training-through-test window and assigns it to one of training, calibration, validation or test only when its in-window history does not cross a partition boundary. Entities spanning a boundary are purged from all four partitions for that fold. Test entities whose first in-window group is in that fold's test block are evaluated only on rows inside the fold window. Records after the fold-specific test cutoff do not influence the fold's entity assignment or purge decision.
 
 The fold report records source/retained/purged row and entity counts, partition sizes, the timestamp cutoffs and pairwise entity-overlap counts. Pairwise overlaps must be zero. Raw entity IDs are not included. The backtest fails with a class-support error if purging leaves any required partition without both classes; do not weaken that check to force a result.
 
