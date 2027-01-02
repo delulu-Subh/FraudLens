@@ -9,8 +9,10 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import numpy as np
+import pandas as pd
 from sqlalchemy import select
 
+from fraudlens.data.sensitive import prohibited_sensitive_columns
 from fraudlens.storage import (
     ModelDeployment,
     ModelMonitoringAlert,
@@ -425,6 +427,244 @@ DRIFT_MINIMUM_LABEL_COVERAGE = 0.80
 DRIFT_AP_DROP_THRESHOLD = 0.05
 DRIFT_BRIER_INCREASE_THRESHOLD = 0.02
 DRIFT_PREVALENCE_RATIO_BOUNDS = (0.5, 2.0)
+DEFAULT_DRIFT_MINIMUM_FEATURE_EVENTS = 100
+FEATURE_DRIFT_WATCH_THRESHOLD = 0.10
+FEATURE_DRIFT_THRESHOLD = 0.25
+FEATURE_MISSINGNESS_DELTA_THRESHOLD = 0.05
+
+
+def _feature_population_frame(events: list[TransactionEvent]) -> dict:
+    """Build a numeric, privacy-minimized frame from immutable scored feature payloads."""
+    if not events:
+        return {"status": "NO_EVENTS", "frame": None, "feature_columns": []}
+
+    payloads = [event.payload if isinstance(event.payload, dict) else None for event in events]
+    if any(not isinstance(payload, dict) or not payload for payload in payloads):
+        return {"status": "FEATURE_PAYLOAD_UNAVAILABLE", "frame": None, "feature_columns": []}
+
+    key_sets = [frozenset(payload) for payload in payloads]
+    if any(keys != key_sets[0] for keys in key_sets[1:]):
+        return {"status": "FEATURE_SCHEMA_MISMATCH", "frame": None, "feature_columns": []}
+
+    feature_columns = sorted(key_sets[0])
+    if prohibited_sensitive_columns(feature_columns):
+        return {
+            "status": "PROHIBITED_FEATURE_NAMES",
+            "frame": None,
+            "feature_columns": [],
+        }
+
+    rows = []
+    for payload in payloads:
+        row = {}
+        for column in feature_columns:
+            try:
+                value = float(payload[column])
+            except (TypeError, ValueError, OverflowError):
+                value = float("nan")
+            row[column] = value if np.isfinite(value) else float("nan")
+        rows.append(row)
+
+    frame = pd.DataFrame(rows, columns=feature_columns)
+    if not feature_columns or not frame.notna().any(axis=None):
+        return {
+            "status": "NO_COMPARABLE_NUMERIC_FEATURES",
+            "frame": None,
+            "feature_columns": feature_columns,
+        }
+
+    event_payload_digest = hashlib.sha256(
+        json.dumps(
+            sorted(
+                (
+                    int(event.id),
+                    str(event.schema_version or ""),
+                    event.payload,
+                )
+                for event in events
+            ),
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
+    return {
+        "status": "OK",
+        "frame": frame,
+        "feature_columns": feature_columns,
+        "source_schema_versions": sorted(
+            {str(event.schema_version or "unspecified") for event in events}
+        ),
+        "event_payload_sha256": event_payload_digest,
+    }
+
+
+def _feature_psi(reference: np.ndarray, current: np.ndarray, bins: int = 10) -> float | None:
+    """Population stability index with an explicit new-support result for constants."""
+    reference = reference[np.isfinite(reference)]
+    current = current[np.isfinite(current)]
+    if not len(reference) or not len(current):
+        return None
+
+    unique_reference = np.unique(reference)
+    if len(unique_reference) == 1:
+        tolerance = max(abs(float(unique_reference[0])) * 1e-9, 1e-12)
+        return (
+            0.0
+            if np.all(np.abs(current - unique_reference[0]) <= tolerance)
+            else float("inf")
+        )
+
+    edges = np.unique(np.quantile(reference, np.linspace(0.0, 1.0, bins + 1)))
+    if len(edges) == 2:
+        midpoint = float(edges[0] + (edges[1] - edges[0]) / 2.0)
+        edges = np.asarray([-np.inf, midpoint, np.inf], dtype=float)
+    else:
+        edges[0], edges[-1] = -np.inf, np.inf
+
+    reference_counts = np.histogram(reference, bins=edges)[0].astype(float)
+    current_counts = np.histogram(current, bins=edges)[0].astype(float)
+    bin_count = len(reference_counts)
+    if bin_count == 0:
+        return None
+
+    # Additive smoothing keeps empty bins finite without hiding material shifts.
+    reference_pct = (reference_counts + 0.5) / (len(reference) + 0.5 * bin_count)
+    current_pct = (current_counts + 0.5) / (len(current) + 0.5 * bin_count)
+    return float(np.sum((current_pct - reference_pct) * np.log(current_pct / reference_pct)))
+
+
+def _compare_feature_populations(
+    reference_events: list[TransactionEvent],
+    current_events: list[TransactionEvent],
+    *,
+    minimum_events: int,
+) -> dict:
+    """Compare unlabelled baseline/current feature populations without exposing raw values."""
+    if len(reference_events) < minimum_events:
+        return {
+            "status": "INSUFFICIENT_BASELINE_EVENTS",
+            "reference_event_count": len(reference_events),
+            "current_event_count": len(current_events),
+            "features": [],
+            "interpretation": "Input drift cannot be estimated with the available baseline event volume.",
+        }
+    if len(current_events) < minimum_events:
+        return {
+            "status": "INSUFFICIENT_LATEST_EVENTS",
+            "reference_event_count": len(reference_events),
+            "current_event_count": len(current_events),
+            "features": [],
+            "interpretation": "Input drift cannot be estimated with the available latest-cohort event volume.",
+        }
+
+    reference = _feature_population_frame(reference_events)
+    current = _feature_population_frame(current_events)
+    if reference["status"] != "OK" or current["status"] != "OK":
+        return {
+            "status": (
+                reference["status"]
+                if reference["status"] != "OK"
+                else current["status"]
+            ),
+            "reference_event_count": len(reference_events),
+            "current_event_count": len(current_events),
+            "reference_payload_status": reference["status"],
+            "current_payload_status": current["status"],
+            "reference_feature_count": len(reference["feature_columns"]),
+            "current_feature_count": len(current["feature_columns"]),
+            "features": [],
+            "interpretation": "Feature populations were not compared because payload schema or numeric support was not reliable.",
+        }
+
+    if reference["feature_columns"] != current["feature_columns"]:
+        return {
+            "status": "FEATURE_SCHEMA_MISMATCH",
+            "reference_event_count": len(reference_events),
+            "current_event_count": len(current_events),
+            "reference_feature_count": len(reference["feature_columns"]),
+            "current_feature_count": len(current["feature_columns"]),
+            "features": [],
+            "interpretation": "Input feature schemas differ; PSI comparison is suppressed.",
+        }
+
+    results = []
+    for column in reference["feature_columns"]:
+        ref_values = reference["frame"][column].to_numpy(dtype=float)
+        cur_values = current["frame"][column].to_numpy(dtype=float)
+        ref_valid = ref_values[np.isfinite(ref_values)]
+        cur_valid = cur_values[np.isfinite(cur_values)]
+        if len(ref_valid) < minimum_events or len(cur_valid) < minimum_events:
+            continue
+
+        reference_missing_rate = float(1.0 - len(ref_valid) / len(ref_values))
+        current_missing_rate = float(1.0 - len(cur_valid) / len(cur_values))
+        missing_rate_delta = current_missing_rate - reference_missing_rate
+        psi = _feature_psi(ref_valid, cur_valid)
+        if psi is None:
+            feature_status = "not_comparable"
+        elif (
+            missing_rate_delta >= FEATURE_MISSINGNESS_DELTA_THRESHOLD
+            or psi >= FEATURE_DRIFT_THRESHOLD
+        ):
+            feature_status = "drift"
+        elif (
+            abs(missing_rate_delta) >= FEATURE_MISSINGNESS_DELTA_THRESHOLD / 2
+            or psi >= FEATURE_DRIFT_WATCH_THRESHOLD
+        ):
+            feature_status = "watch"
+        else:
+            feature_status = "stable"
+
+        results.append({
+            "feature": column,
+            "psi": psi,
+            "status": feature_status,
+            "reference_valid_count": int(len(ref_valid)),
+            "current_valid_count": int(len(cur_valid)),
+            "reference_missing_rate": reference_missing_rate,
+            "current_missing_rate": current_missing_rate,
+            "missing_rate_delta": float(missing_rate_delta),
+        })
+
+    results.sort(
+        key=lambda item: (
+            0 if item["status"] == "drift" else 1 if item["status"] == "watch" else 2,
+            -(item["psi"] if item["psi"] is not None and np.isfinite(item["psi"]) else 1e12),
+            item["feature"],
+        )
+    )
+    if not results:
+        status = "NO_COMPARABLE_NUMERIC_FEATURES"
+    elif any(item["status"] == "drift" for item in results):
+        status = "DRIFT_PRESENT"
+    elif any(item["status"] == "watch" for item in results):
+        status = "WATCH"
+    else:
+        status = "STABLE"
+
+    return {
+        "status": status,
+        "reference_event_count": len(reference_events),
+        "current_event_count": len(current_events),
+        "feature_count": len(results),
+        "drift_feature_count": sum(item["status"] == "drift" for item in results),
+        "watch_feature_count": sum(item["status"] == "watch" for item in results),
+        "reference_source_schema_versions": reference["source_schema_versions"],
+        "current_source_schema_versions": current["source_schema_versions"],
+        "reference_event_payload_sha256": reference["event_payload_sha256"],
+        "current_event_payload_sha256": current["event_payload_sha256"],
+        "features": results,
+        "thresholds": {
+            "psi_watch": FEATURE_DRIFT_WATCH_THRESHOLD,
+            "psi_drift": FEATURE_DRIFT_THRESHOLD,
+            "missing_rate_delta_drift": FEATURE_MISSINGNESS_DELTA_THRESHOLD,
+        },
+        "interpretation": (
+            "Input-feature distribution drift is independent of matured-label model-performance degradation. "
+            "PSI signals a population shift; it does not prove lower fraud-detection performance."
+        ),
+    }
 
 
 def _monitoring_utc(value: datetime) -> datetime:
@@ -445,6 +685,7 @@ def evaluate_matured_label_drift(
     maturation_hours: int = 24,
     minimum_labeled_events: int = DEFAULT_DRIFT_MINIMUM_LABELS,
     minimum_class_count: int = DEFAULT_DRIFT_MINIMUM_CLASS_COUNT,
+    minimum_feature_events: int = DEFAULT_DRIFT_MINIMUM_FEATURE_EVENTS,
     evaluated_at: datetime | None = None,
 ) -> dict:
     """Compare the active champion across non-overlapping, fully matured UTC cohorts.
@@ -476,6 +717,13 @@ def evaluate_matured_label_drift(
     if not isinstance(minimum_class_count, int) or not 1 <= minimum_class_count <= 10_000:
         raise ValueError("minimum_class_count must be between 1 and 10000.")
 
+    if (
+        not isinstance(minimum_feature_events, int)
+        or isinstance(minimum_feature_events, bool)
+        or not 20 <= minimum_feature_events <= 100_000
+    ):
+        raise ValueError("minimum_feature_events must be between 20 and 100000.")
+
     evaluated = _monitoring_utc(evaluated_at or datetime.now(UTC))
     matured_through = evaluated - timedelta(hours=maturation_hours)
     # Compare only complete UTC-day-aligned windows. This prevents the latest
@@ -505,6 +753,11 @@ def evaluate_matured_label_drift(
                 "cohorts": [],
                 "baseline": None,
                 "latest_cohort": None,
+                "feature_drift": {"status": "NO_ACTIVE_CHAMPION", "features": []},
+                "monitoring_domains": {
+                    "input_feature_drift": {"status": "NO_ACTIVE_CHAMPION"},
+                    "labelled_model_performance": {"status": "NO_ACTIVE_CHAMPION"},
+                },
                 "alerts": [],
                 "automatic_actions": False,
             }
@@ -631,6 +884,27 @@ def evaluate_matured_label_drift(
 
         latest = cohort_reports[-1]
         baseline_rows = cohort_reports[-(baseline_cohorts + 1):-1]
+        baseline_events = [
+            event
+            for bucket in event_buckets[-(baseline_cohorts + 1):-1]
+            for event in bucket
+        ]
+        latest_events = list(event_buckets[-1])
+        feature_drift = (
+            {
+                "status": "COHORT_TRUNCATED",
+                "reference_event_count": len(baseline_events),
+                "current_event_count": len(latest_events),
+                "features": [],
+                "interpretation": "Input drift comparison is suppressed because the event safety cap truncated the monitoring window.",
+            }
+            if truncated
+            else _compare_feature_populations(
+                baseline_events,
+                latest_events,
+                minimum_events=minimum_feature_events,
+            )
+        )
         baseline_ready = (
             len(baseline_rows) == baseline_cohorts
             and all(row["sufficient_evidence"] for row in baseline_rows)
@@ -645,6 +919,24 @@ def evaluate_matured_label_drift(
                 "The event safety cap was reached; partial cohorts are not used for alert comparisons."
             )
         else:
+            if feature_drift["status"] == "DRIFT_PRESENT":
+                alerts.append({
+                    "code": "FEATURE_DISTRIBUTION_DRIFT",
+                    "category": "input_drift",
+                    "severity": "warning",
+                    "observed": feature_drift["drift_feature_count"],
+                    "threshold": FEATURE_DRIFT_THRESHOLD,
+                    "message": "One or more input-feature populations shifted against the preceding matured-cohort baseline; this is not a model-performance degradation finding.",
+                })
+            elif feature_drift["status"] == "WATCH":
+                alerts.append({
+                    "code": "FEATURE_DISTRIBUTION_WATCH",
+                    "category": "input_drift",
+                    "severity": "info",
+                    "observed": feature_drift["watch_feature_count"],
+                    "threshold": FEATURE_DRIFT_WATCH_THRESHOLD,
+                    "message": "Input-feature distributions show an early shift; review data and source mix. No performance degradation is implied.",
+                })
             if (
                 latest["event_count"] >= minimum_labeled_events
                 and latest["label_coverage"] is not None
@@ -759,14 +1051,34 @@ def evaluate_matured_label_drift(
                             "message": "The matured-label fraud prevalence differs materially from the recent baseline; review cohort and source mix.",
                         })
 
+        performance_alert_codes = {
+            "AVERAGE_PRECISION_DEGRADATION",
+            "BRIER_SCORE_DEGRADATION",
+        }
+        performance_alerts = [
+            item for item in alerts if item.get("code") in performance_alert_codes
+        ]
+        if truncated:
+            performance_status = "COHORT_TRUNCATED"
+        elif not baseline_ready:
+            performance_status = "INSUFFICIENT_BASELINE_COHORTS"
+        elif not latest_ready:
+            performance_status = "INSUFFICIENT_LATEST_COHORT"
+        elif performance_alerts:
+            performance_status = "DEGRADATION_ALERT"
+        else:
+            performance_status = "NO_DEGRADATION_ALERT"
+
         if truncated:
             status = "COHORT_TRUNCATED"
+        elif alerts:
+            status = "ALERTS_PRESENT"
         elif not baseline_ready:
             status = "INSUFFICIENT_BASELINE_COHORTS"
         elif not latest_ready:
             status = "INSUFFICIENT_LATEST_COHORT"
         else:
-            status = "ALERTS_PRESENT" if alerts else "OK"
+            status = "OK"
 
         return {
             "status": status,
@@ -783,9 +1095,24 @@ def evaluate_matured_label_drift(
             "minimum_labeled_events": minimum_labeled_events,
             "minimum_class_count": minimum_class_count,
             "cohort_truncated": truncated,
+            "minimum_feature_events": minimum_feature_events,
             "cohorts": cohort_reports,
             "baseline": baseline,
             "latest_cohort": latest,
+            "feature_drift": feature_drift,
+            "monitoring_domains": {
+                "input_feature_drift": {
+                    "status": feature_drift["status"],
+                    "alert_codes": [
+                        item["code"] for item in alerts
+                        if item.get("category") == "input_drift"
+                    ],
+                },
+                "labelled_model_performance": {
+                    "status": performance_status,
+                    "alert_codes": [item["code"] for item in performance_alerts],
+                },
+            },
             "alerts": alerts,
             "warnings": warnings,
             "policy": {
