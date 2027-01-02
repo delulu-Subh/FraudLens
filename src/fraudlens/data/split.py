@@ -354,7 +354,7 @@ def rolling_origin_splits(
             entity_row_keys: list[tuple[str, object] | None] = [None] * len(ordered)
             entity_bounds: dict[tuple[str, object], list[int]] = {}
             for row_index in np.flatnonzero(in_fold_window):
-                raw_value = ordered.iloc[row_index][entity_column]
+                raw_value = ordered[entity_column].iloc[row_index]
                 value = raw_value.item() if isinstance(raw_value, np.generic) else raw_value
                 key = (type(value).__name__, value)
                 entity_row_keys[row_index] = key
