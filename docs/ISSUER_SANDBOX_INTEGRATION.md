@@ -35,7 +35,13 @@ FRAUDLENS_ISSUER_CLIENT_CERT_FILE=/run/secrets/fraudlens-client.crt
 FRAUDLENS_ISSUER_CLIENT_KEY_FILE=/run/secrets/fraudlens-client.key
 FRAUDLENS_ISSUER_CA_FILE=/run/secrets/issuer-ca.pem
 FRAUDLENS_ISSUER_API_TIMEOUT_SECONDS=5
+FRAUDLENS_ISSUER_CIRCUIT_FAILURE_THRESHOLD=5
+FRAUDLENS_ISSUER_CIRCUIT_RESET_TIMEOUT_SECONDS=30
 ```
+
+The issuer adapter includes a thread-safe, per-process circuit breaker. It opens after the configured number of transport failures, HTTP 429 responses or HTTP 5xx responses. After the reset timeout, one request is allowed as a half-open recovery probe. A successful HTTP response closes the breaker; another availability failure reopens it. Client-side HTTP 4xx responses do not count as availability failures. The breaker fails closed for feature enrichment: it does not substitute untrusted caller facts or stale cached features.
+
+The breaker is local to each application process. It is not a distributed circuit breaker, and each Gunicorn worker maintains independent state. Broker circuit breaking, cross-worker coordination and deployment-level outage/recovery testing remain outstanding.
 
 The feature-map keys must equal the deployed model bundle's feature schema exactly. Values must be safe dotted paths beneath `facts.`; values ultimately mapped into model inputs must be finite numbers. Do not map PAN, CVV, PIN, track data, authentication secrets or other prohibited sensitive fields.
 
