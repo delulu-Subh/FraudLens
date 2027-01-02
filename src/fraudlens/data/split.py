@@ -23,6 +23,8 @@ class DataSplit:
     strategy: str
     time_ranges: dict[str, dict[str, object]] | None = None
     split_metadata: dict[str, object] | None = None
+    time_test: pd.Series | None = None
+    entity_test: pd.Series | None = None
 
 
 def _time_value(value):
@@ -35,7 +37,7 @@ def _time_value(value):
 
 def _make_split(
     train, calibration, valid, test, feature_columns, target_column, strategy,
-    time_column=None, split_metadata=None,
+    time_column=None, split_metadata=None, entity_column=None,
 ):
     partitions = (("train", train), ("calibration", calibration), ("validation", valid), ("test", test))
     for label, part in partitions:
@@ -62,6 +64,8 @@ def _make_split(
         strategy=strategy,
         time_ranges=time_ranges,
         split_metadata=split_metadata,
+        time_test=test[time_column].copy() if time_column and time_column in test.columns else None,
+        entity_test=test[entity_column].copy() if entity_column and entity_column in test.columns else None,
     )
 
 
@@ -283,6 +287,7 @@ def rolling_origin_splits(
     time_column: str = "Time",
     n_splits: int = 3,
     min_train_fraction: float = 0.50,
+    entity_column: str | None = None,
 ) -> list[DataSplit]:
     """Create expanding-window folds with separate calibration, validation and test blocks."""
     if n_splits < 2:
@@ -296,6 +301,15 @@ def rolling_origin_splits(
         )
     if frame[time_column].isna().any():
         raise ValueError(f"Time column {time_column!r} contains missing values.")
+    if entity_column is not None:
+        if not isinstance(entity_column, str) or not entity_column.strip():
+            raise ValueError("entity_column must be a non-empty column name.")
+        if entity_column not in frame.columns:
+            raise ValueError(f"Entity column {entity_column!r} does not exist.")
+        if entity_column == target_column:
+            raise ValueError("entity_column cannot be the target column.")
+        if frame[entity_column].isna().any():
+            raise ValueError(f"Entity column {entity_column!r} contains missing values.")
 
     ordered = frame.sort_values(time_column, kind="mergesort").reset_index(drop=True)
     group_codes, unique_times = pd.factorize(ordered[time_column], sort=False)
@@ -331,7 +345,8 @@ def rolling_origin_splits(
         )
         folds.append(
             _make_split(
-                train, calibration, valid, test, feature_columns, target_column, strategy, time_column
+                train, calibration, valid, test, feature_columns, target_column, strategy, time_column,
+                entity_column=entity_column,
             )
         )
     return folds
