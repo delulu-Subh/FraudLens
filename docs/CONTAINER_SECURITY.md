@@ -1,67 +1,65 @@
 # Container image security and SBOM policy
 
-**Current status: container release gate blocked by an unresolved base-image finding set.** This document records the current evidence; it is not a risk acceptance, waiver or production approval.
+**Current CI status: the container release gate passed on the current feature-branch checkpoint.** This is evidence for one image build, not a permanent vulnerability-free guarantee or an independent production security certification.
 
 ## CI controls
 
 The CI workflow:
 
 1. Builds the production Dockerfile with `docker build --pull`.
-2. Generates a CycloneDX JSON SBOM using Syft.
-3. Scans the built image using Trivy for HIGH and CRITICAL vulnerabilities.
-4. Uploads the SBOM and raw Trivy JSON report even when the scan step fails.
+2. Smoke-tests required runtime imports and confirms the container runs as a non-root identity.
+3. Generates a CycloneDX JSON SBOM using Syft.
+4. Scans the built image using Trivy for HIGH and CRITICAL vulnerabilities.
+5. Uploads the SBOM and raw Trivy JSON report even when the scan step fails.
 
 The scanner gate uses `--severity HIGH,CRITICAL --exit-code 1`. No CVE suppression or `--ignore-unfixed` exception is configured. A finding without a vendor fixed version therefore remains visible and blocks the image gate. The generated SBOM is a separate artifact from the vulnerability report.
 
 The Python dependency audit (`pip-audit --skip-editable`) is a different control. A clean Python-package audit does not establish that the operating-system packages in the container are free of vulnerabilities.
 
-## Current scan evidence
+## Latest verified scan
+
+Workflow run #910, feature-branch commit `507fb4e8a7239e37f677233ee46448c19d33b676`:
+
+https://github.com/delulu-Subh/FraudLens/actions/runs/53253198226
+
+- Production image build: passed.
+- Minimal runtime import smoke test: passed.
+- Non-root runtime identity: passed.
+- CycloneDX SBOM generation: passed.
+- Trivy HIGH/CRITICAL gate: passed.
+- Trivy OS target: Wolfi.
+- Trivy Python package target: Python.
+- HIGH findings: 0.
+- CRITICAL findings: 0.
+- SBOM component count: 2,053.
+- SBOM generation timestamp: 2027-01-02T05:22:45Z.
+- Trivy image ID: `sha256:bed6d8930dc6e902bea51f90aaf163f1daaf17df59f2aac11d08d1409de04634`.
+
+The retained workflow artifact is `fraudlens-container-security` (artifact ID `18447722872`). It contains `fraudlens-sbom.cdx.json` and `fraudlens-trivy.json`. Artifact digest:
+
+`sha256:f805af1a59f6bdf2ea3570a56cc336311352c33c7abcf567034b9bc4327c013b`
+
+The image uses a multi-stage Chainguard Python build: `cgr.dev/chainguard/python:latest-dev` for the builder and `cgr.dev/chainguard/python:latest` for the runtime. The runtime image is configured to run as `nonroot`.
+
+A zero-finding result means that this Trivy version and vulnerability database did not identify HIGH or CRITICAL findings in the scanned image at that point in time. It does not prove absence of unknown vulnerabilities, application-level defects, configuration weaknesses, or vulnerabilities introduced by later base-image updates. The floating `latest` tags also mean that later builds can resolve to different image contents; each release candidate must be scanned and its exact image digest and reports retained.
+
+## Historical scan evidence
 
 Workflow run #875, commit `cf6740aa3259870677071fcfc35c2bd99984191c`:
 
 https://github.com/delulu-Subh/FraudLens/actions/runs/53204283010
 
-- Image build: passed.
-- CycloneDX SBOM generation: passed.
-- Trivy scan: failed.
-- Base OS identified by Trivy: Debian 13.8 (Trixie).
-- Distinct HIGH CVEs: 17.
-- CRITICAL CVEs: 0.
-- Trivy package-level HIGH finding records: 54.
-- Trivy reported no `FixedVersion` for these 17 CVEs in the scanned image.
+That earlier Debian 13.8 (Trixie) image scan found 17 distinct HIGH CVEs, zero CRITICAL CVEs, and 54 package-level HIGH finding records. Trivy reported no fixed version for those findings in the scanned image. The strict gate correctly failed.
 
-Affected package families include ncurses, SQLite, glibc, systemd/udev, libacl, util-linux, dpkg and perl-base. Multiple CVEs map to several binary packages from the same source package, so 54 package records are not 54 distinct CVEs.
+The subsequent switch to the Chainguard/Wolfi image was validated by the successful #910 build and scan above. The old Debian findings are retained here as historical evidence and must not be represented as findings in the current Wolfi image.
 
-| CVE | Affected package family in the image |
-|---|---|
-| CVE-2025-69720 | ncurses |
-| CVE-2026-119373 | SQLite |
-| CVE-2026-119374 | SQLite |
-| CVE-2026-119379 | SQLite |
-| CVE-2026-119586 | SQLite |
-| CVE-2026-146838 | glibc |
-| CVE-2026-154739 | SQLite |
-| CVE-2026-154740 | SQLite |
-| CVE-2026-159452 | SQLite |
-| CVE-2026-16742 | systemd / libudev |
-| CVE-2026-54369 | libacl |
-| CVE-2026-76642 | util-linux |
-| CVE-2026-78408 | util-linux |
-| CVE-2026-78409 | util-linux |
-| CVE-2026-78410 | util-linux |
-| CVE-2026-91094 | dpkg |
-| CVE-2026-9538 | perl-base |
+## Release policy
 
-The installed package versions and the full package/CVE mapping are preserved in the workflow artifact `fraudlens-container-security` (artifact ID `18427752038`). The artifact contains both the CycloneDX SBOM and raw Trivy JSON.
+1. Re-run the image build and scan for every release candidate and after base-image or dependency changes.
+2. Retain the exact image digest, SBOM and raw scanner report for each candidate.
+3. Review every new HIGH/CRITICAL finding against the vendor advisory, package status, runtime attack surface and actual configuration.
+4. Keep the strict CI gate enabled. Do not hide findings with blanket suppressions or `--ignore-unfixed`.
+5. Any exception must be explicit, time-bounded and approved by the security owner. No blanket exception is approved by this document.
+6. Pin base images by immutable digest for a production release, then schedule controlled digest updates and rebuilds.
 
-Severity and applicability need contextual review. Trivy's HIGH classification is not a substitute for reviewing the Debian package status, code path, attack preconditions, container capabilities, and actual runtime configuration. For example, the Debian tracker records some Trixie issues as vulnerable while marking them no-DSA/minor; it records the cited SQLite and glibc issues against the scanned Trixie package versions. See the [Debian tracker for CVE-2026-146838](https://security-tracker.debian.org/tracker/CVE-2026-146838), [CVE-2026-54369](https://security-tracker.debian.org/tracker/CVE-2026-54369), [CVE-2025-69720](https://security-tracker.debian.org/tracker/CVE-2025-69720) and [SQLite source-package status](https://security-tracker.debian.org/tracker/source-package/sqlite3).
-
-## Required remediation and release disposition
-
-1. Rebuild from an updated, supported base image after Debian publishes fixed package versions, or select an alternative supported base only after proving the FraudLens dependency stack and container scan on that base.
-2. Preserve the complete SBOM and raw scanner report for each candidate image.
-3. Review each finding against the official Debian tracker, upstream advisory and actual runtime attack surface. A no-DSA or low-exploitability assessment must be explicit and approved by the security owner; it must not be inferred from the absence of a fixed version.
-4. Keep the current strict CI gate until every HIGH/CRITICAL item is fixed or has a documented, owner-approved time-bounded exception. No exception has been approved in this repository.
-5. Re-run the image scan after each base-image or dependency change and retain the new SBOM/report.
-
-Do not convert this gate into a green result by silently ignoring unfixable findings. The latest image is **not cleared for production release** while the 17 HIGH Trivy findings remain unresolved or unaccepted.
+The #910 image passed the repository's configured CI container-security gate. Production release approval still requires deployment-specific configuration review, immutable base-image pinning, secret management, runtime hardening and operational acceptance.
