@@ -20,8 +20,11 @@ from fraudlens.simulator import run_simulator
 
 def parse_cost_sensitivity_ratios(value: str) -> list[float]:
     """Parse a comma-separated list of positive false-negative/false-positive cost ratios."""
+    raw_items = [item.strip() for item in value.split(",")]
+    if not raw_items or any(not item for item in raw_items):
+        raise argparse.ArgumentTypeError("Supply a comma-separated list of cost ratios without empty entries.")
     try:
-        ratios = [float(item.strip()) for item in value.split(",") if item.strip()]
+        ratios = [float(item) for item in raw_items]
     except ValueError as exc:
         raise argparse.ArgumentTypeError("Cost sensitivity ratios must be numeric.") from exc
     import math
