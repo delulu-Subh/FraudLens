@@ -1,0 +1,62 @@
+# Walk-forward model comparison
+
+## Purpose
+
+The walk-forward command evaluates whether supervised candidates remain useful across later chronological periods. It is not a substitute for a long external holdout, an issuer-specific pilot, or a formal model-risk review.
+
+Run it with:
+
+    fraudlens backtest --data data/raw/creditcard.csv --target-column Class --folds 3 --min-train-fraction 0.50 --models logistic_regression,random_forest,extra_trees,hist_gradient_boosting --random-seed 42
+
+The command requires a chronological column. It does not fall back to random splitting. Equal timestamps remain together. Every fold uses four ordered windows:
+
+1. Historical training rows fit the estimator.
+2. Later calibration rows fit that candidate's sigmoid probability calibrator.
+3. The following validation rows select the operating threshold and rank candidates.
+4. Still-later test rows provide held-out evaluation metrics.
+
+The rolling-origin training window expands from fold to fold. Fold test windows are chronological, but the fold experiments are not independent: later training windows contain periods observed by earlier folds.
+
+## Validation-only ranking
+
+Within each fold, candidates are ranked by:
+
+1. Lower validation estimated operating cost.
+2. Higher validation average precision when costs tie.
+3. Fewer validation alerts when the preceding values tie.
+4. Model name as a deterministic final tie-break.
+
+The cost uses the false-positive and false-negative cost assumptions supplied to the command. They are not empirically verified bank economics. The validation threshold is selected separately for each candidate and fold.
+
+The report's validation_leaderboard summarizes these fold-local ranks. Its overall ordering uses lower mean validation rank, more first-place validation finishes, lower mean validation cost, higher mean validation average precision, and then model name. The model_summary and fold rows also preserve validation metrics, rank standard deviation, median rank, top-rank counts and top-two counts.
+
+This is a model-stability view, not a single champion decision. Mean rank describes relative ordering across the selected folds; it does not establish that the top-ranked model will generalize to a different institution, time period, product or fraud typology.
+
+## Test metrics are reporting-only
+
+Each fold's test rows are scored only after the estimator, calibrator and threshold have been fitted or selected using earlier windows. Held-out metrics include average precision, ROC-AUC, calibrated Brier/log loss, operating-point precision/recall/F1, alert volume, confusion counts, cost and fixed-capacity capture metrics.
+
+Test metrics are reported in fold_results and summarized in model_summary. They do not influence validation ranks or the validation leaderboard. Do not reorder candidates by test average precision or test cost after inspecting results; doing so converts the test periods into model-selection data.
+
+The calibrator is fitted separately within each fold. The resulting fold probabilities are therefore not pooled into one synthetic probability series. Cross-fold means, standard deviations, minima, maxima and rank frequencies are descriptive stability summaries, not confidence intervals.
+
+## Output files
+
+The CLI writes:
+
+- walk_forward_backtest.json: dataset fingerprint, library versions, configuration, fold windows, class counts, validation metrics and ranks, held-out test metrics, model summaries, validation leaderboard and limitations.
+- walk_forward_backtest_summary.csv: one row per model with descriptive test and validation metrics, plus validation rank stability fields.
+
+Useful fields in validation_leaderboard include overall_validation_rank, mean_validation_rank, std_validation_rank, median_validation_rank, validation_top_rank_count, validation_top_2_count, validation_estimated_cost_mean and validation_average_precision_mean.
+
+## Interpretation limits
+
+- A few folds are not enough to characterize rare fraud regimes or seasonality.
+- Expanding-window folds share historical training observations and must not be treated as independent replications.
+- A low fold-to-fold standard deviation is not proof of robustness; it can arise from a narrow or unrepresentative dataset.
+- Per-fold calibration may differ as prevalence and score distributions change. Recheck calibration on independently matured labels.
+- The public ULB/Kaggle credit-card dataset covers only about two days and uses anonymized PCA features. It cannot establish long-term or production generalization.
+- Review capacity and error costs must be supplied and justified by the institution. Sensitivity analysis is required before operational interpretation.
+- Backtest scores do not establish causal explanations, criminality, intent, sanctions status or authority to decline a transaction.
+
+For the broader split, uncertainty, threshold, calibration and matured-label monitoring protocol, see EVALUATION_PROTOCOL.md.
