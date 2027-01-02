@@ -85,17 +85,30 @@ The bundled `fraudlens.webhook_handler:create_webhook_event_handler` adapter sig
 
 The production Dockerfile is built in CI, a CycloneDX SBOM is generated with Syft, and the image is scanned with Trivy at HIGH and CRITICAL severities. The scanner does not suppress findings without fixed versions, and the raw SBOM and Trivy JSON are retained as workflow artifacts.
 
-The latest completed container-security checkpoint, CI run #952 on commit `1a683dff2a690288f1e321b6e50ac84e8832dcd2`, passed the production image build, non-root runtime smoke test, CycloneDX SBOM generation and strict Trivy HIGH/CRITICAL gate. The retained `fraudlens-container-security` artifact is ID `18456378048`, digest `sha256:18b4c2d41dda8c920882d19a8fc94d077ffcc502a5c27b952b96bd032c98b671`; see [docs/CONTAINER_SECURITY.md](CONTAINER_SECURITY.md) for the record. Both Chainguard base-image manifest digests used in this build are now pinned in the production Dockerfile and enforced by CI. A passed gate is point-in-time evidence, not a production security certification.
+The latest completed container-security checkpoint is CI run #975 on commit fd9b84c34106a253192f72431f27f21532f03359: https://github.com/delulu-Subh/FraudLens/actions/runs/53282080236. The retained fraudlens-container-security artifact is ID 18458753429, digest sha256:9f83713cb210e7761536b922c9d603232faaf85e187dbd2bb6a34e4769e1256a. It contains the CycloneDX SBOM and raw Trivy JSON and expires 2027-01-16T10:09:26Z. Both Chainguard base-image manifest digests are pinned in the production Dockerfile and enforced by CI. 
 
 - Redis broker clients support direct endpoints and Sentinel-managed master discovery. Publisher, consumer and DLQ replay use the shared factory; production Sentinel mode requires independent authenticated TLS control-plane and data-plane URLs. CI #951 exercises the shared factory against a disposable three-Sentinel topology and a separate TLS-only/ACL-protected Redis and Sentinel topology, including hostname verification and rejection of unauthenticated clients. Production secret provisioning, network policy, independent failure domains and an external issuer/broker security review remain deployment tasks.
 
 ## Verification evidence
 
-The CI workflow for this branch runs the pytest suite under Python 3.11, 3.12 and 3.13, Ruff, Bandit and pip-audit. A PostgreSQL 16 service job applies migrations as a separate migration identity, tests RLS and privilege boundaries under a restricted runtime identity, performs a custom-format backup/restore and repeats tenant-isolation checks against the restored database.
+Latest fully green feature-branch CI checkpoint, run #975 on 2027-01-02, commit fd9b84c34106a253192f72431f27f21532f03359:
+https://github.com/delulu-Subh/FraudLens/actions/runs/53282080236
 
-Latest fully green CI checkpoint, run #952: https://github.com/delulu-Subh/FraudLens/actions/runs/53275302926. It includes Python 3.11–3.13 (304 passed, 7 skipped per version), Redis Streams, PostgreSQL migration/RLS/backup-restore, three-Sentinel 2-of-3 quorum failover with one Sentinel unavailable, application-breaker recovery through the production broker factory, former-primary rejoin and replication, live TLS/ACL Sentinel and Redis data-node handshakes with hostname verification, paced load-harness tests, pinned builder/runtime base-image digests, and the strict container-security gate.
+All 11 of 11 jobs completed successfully:
 
-CI evidence is not equivalent to a production penetration test, issuer security review, performance certification, failover exercise or compliance assessment.
+- Python 3.11, 3.12 and 3.13: 306 passed, 11 skipped per version. Ruff passed in each matrix. Bandit completed in each matrix; its output includes B105 nosec annotation notices in src/fraudlens/storage.py around lines 1415–1418, which should be reviewed as code-level suppressions. pip-audit --skip-editable reported no known Python-package vulnerabilities in each matrix.
+- PostgreSQL 16 migrations/RLS/backup: migration and restricted runtime identities, tenant RLS and privilege-boundary tests, logical backup/restore and restored-database tenant-isolation checks passed.
+- PostgreSQL physical PITR: physical base backup and archived-WAL recovery passed. The pre-target marker was restored once, the post-target marker was absent, and the restored cluster was promoted out of recovery. CI logged a local restore duration of one second; this is not a production RTO.
+- Redis Streams integration: publisher/consumer recovery, idempotent processing and process-crash windows passed.
+- Redis Sentinel failover: 2-of-3 quorum promotion, application-client recovery and former-primary rejoin/replication passed.
+- Redis Sentinel TLS/ACL: TLS server authentication, hostname verification and separate ACL identities passed. This is not mutual-TLS client authentication.
+- Redis live-primary network partition: min-replicas-to-write fencing rejected stale writes with NOREPLICAS, Sentinel promoted the replica, the cached Sentinel-managed client recovered, and the former primary rejoined and replicated after the partition healed. This is a single-runner/single-host fault-injection test, not multi-zone or independent-failure-domain evidence.
+- Redis AOF crash recovery: forced process termination and restart with the same durable volume passed.
+- Container security: production image build, non-root runtime smoke test, CycloneDX SBOM generation and strict Trivy HIGH/CRITICAL scan passed.
+
+The strict container-scan artifact is retained for 14 days, not permanently. Python pip-audit covers Python package advisories; it does not replace operating-system/container scanning. CI is pull-request verification, not a signed release attestation or an independent audit.
+
+CI evidence is not equivalent to a production penetration test, issuer security review, performance certification, multi-region failover exercise, or compliance assessment.
 
 ## Required pre-production security gates
 
@@ -106,7 +119,7 @@ CI evidence is not equivalent to a production penetration test, issuer security 
 - [ ] Restrict network egress to approved issuer, IdP, database and broker endpoints.
 - [x] Expose security-admin alert codes for outbox backpressure/dead rows, broker unavailability, publisher/consumer DLQ growth and sampled consumer messages idle for at least five minutes.
 - [ ] Route those alerts, plus auth failures, cross-tenant denials and issuer-provider failures, to an external monitoring/on-call system.
-- [ ] Define Redis persistence/retention, outbox and receipt cleanup, DLQ retention/replay, database backup retention, PITR and restore RPO/RTO.
+- [ ] Define and exercise production Redis persistence/retention, outbox and receipt cleanup, DLQ retention/replay, encrypted off-host/immutable database and WAL retention, archive-gap monitoring, scheduled restore drills, and deployment-specific RPO/RTO. CI has validated a local physical base-backup plus archived-WAL PITR mechanism only.
 - [ ] Pin the validated Wolfi base-image digests for a release candidate and retain a fresh Trivy report for that exact image; the current branch checkpoint passed the HIGH/CRITICAL gate.
 - [ ] Run staging concurrency, tail-latency, chaos/failure-recovery and independent penetration tests.
 - [ ] Obtain model-risk, privacy, data-retention and regulatory reviews before any regulated production deployment.

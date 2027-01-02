@@ -18,22 +18,22 @@ The Python dependency audit (`pip-audit --skip-editable`) is a different control
 
 ## Latest verified scan
 
-The latest fully green container-security job was CI run #952 on feature-branch commit \`1a683dff2a690288f1e321b6e50ac84e8832dcd2\`:
+The latest fully green container-security job was CI run #975 on feature-branch commit fd9b84c34106a253192f72431f27f21532f03359:
 
-https://github.com/delulu-Subh/FraudLens/actions/runs/53275302926
+https://github.com/delulu-Subh/FraudLens/actions/runs/53282080236
 
 - Production image build: passed.
 - Minimal runtime import smoke test: passed.
 - Non-root runtime identity: passed.
 - CycloneDX SBOM generation: passed.
-- Trivy HIGH/CRITICAL gate: passed.
-- The scanner targeted the Wolfi OS packages and Python dependencies with the configured strict gate; no suppression or \`--ignore-unfixed\` exception is configured.
+- Trivy HIGH/CRITICAL gate: passed with --exit-code 1 and no finding suppressions.
+- The scan used Trivy 0.77.0 and its vulnerability database downloaded during the run. A successful strict gate means no HIGH or CRITICAL findings blocked this image at that scan time; it does not prove the absence of unknown vulnerabilities.
 
-The retained workflow artifact is \`fraudlens-container-security\` (artifact ID \`18456378048\`, size 201,382 bytes, expiry 2027-01-16T09:04:45Z). It contains \`fraudlens-sbom.cdx.json\` and \`fraudlens-trivy.json\`. Artifact digest:
+The retained workflow artifact is fraudlens-container-security (artifact ID 18458753429, size 201,387 bytes, expiry 2027-01-16T10:09:26Z). It contains fraudlens-sbom.cdx.json and fraudlens-trivy.json. Artifact digest:
 
-\`sha256:18b4c2d41dda8c920882d19a8fc94d077ffcc502a5c27b952b96bd032c98b671\`
+sha256:9f83713cb210e7761536b922c9d603232faaf85e187dbd2bb6a34e4769e1256a
 
-This run supersedes the prior #951 checkpoint below; the #951 image metadata is kept as historical context. Every new release candidate must be built and scanned again, and its exact image digest and reports retained.
+The artifact is a GitHub Actions workflow artifact with 14-day retention. It is not a signed SBOM attestation, a provenance statement or a production release approval. Every release candidate must be built and scanned again, and its exact image digest and reports retained.
 
 ## Immutable base-image references
 
@@ -67,4 +67,4 @@ The subsequent switch to the Chainguard/Wolfi image was validated by the success
 5. Any exception must be explicit, time-bounded and approved by the security owner. No blanket exception is approved by this document.
 6. Pin base images by immutable digest for a production release, then schedule controlled digest updates and rebuilds.
 
-The #910 image passed the repository's configured CI container-security gate. Production release approval still requires deployment-specific configuration review, immutable base-image pinning, secret management, runtime hardening and operational acceptance.
+The #975 feature-branch image passed the repository's configured CI container-security gate. Production release approval still requires deployment-specific configuration review, immutable base-image pinning, secret management, runtime hardening, signed release provenance and operational acceptance.
