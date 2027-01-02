@@ -127,3 +127,73 @@ def test_sentinel_client_closes_master_and_control_plane_clients(monkeypatch):
     client.close()
 
     assert close_calls == ["master", "sentinel-0", "sentinel-1", "sentinel-2"]
+
+def test_sentinel_client_refreshes_cached_master_only_after_noreplicas():
+    from redis.exceptions import ResponseError
+
+    class FakePool:
+        def __init__(self):
+            self.disconnect_calls = []
+            self.reset_calls = 0
+
+        def disconnect(self, inuse_connections=False):
+            self.disconnect_calls.append(inuse_connections)
+
+        def reset(self):
+            self.reset_calls += 1
+
+    class FakeClient:
+        def __init__(self):
+            self.connection_pool = FakePool()
+            self.calls = 0
+
+        def xadd(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise ResponseError("NOREPLICAS Not enough good replicas to write.")
+            return "1700000000000-0"
+
+    raw = FakeClient()
+    client = ManagedSentinelRedis(raw, sentinel_manager=object(), sentinel_clients=[])
+    assert client.xadd("fraudlens:events", {"event_id": "stable-id"}) == "1700000000000-0"
+    assert raw.calls == 2
+    assert raw.connection_pool.disconnect_calls == [True]
+    assert raw.connection_pool.reset_calls == 1
+
+
+def test_sentinel_client_does_not_retry_ambiguous_or_unrelated_errors():
+    from redis.exceptions import ConnectionError, ResponseError
+
+    class FakePool:
+        def __init__(self):
+            self.disconnect_calls = 0
+            self.reset_calls = 0
+
+        def disconnect(self, inuse_connections=False):
+            self.disconnect_calls += 1
+
+        def reset(self):
+            self.reset_calls += 1
+
+    class FakeClient:
+        def __init__(self, error):
+            self.connection_pool = FakePool()
+            self.error = error
+            self.calls = 0
+
+        def xadd(self, *_args, **_kwargs):
+            self.calls += 1
+            raise self.error
+
+    for error in (
+        ConnectionError("connection reset after command dispatch"),
+        ResponseError("ERR wrong number of arguments"),
+    ):
+        raw = FakeClient(error)
+        client = ManagedSentinelRedis(raw, sentinel_manager=object(), sentinel_clients=[])
+        with pytest.raises(type(error)):
+            client.xadd("fraudlens:events", {"event_id": "stable-id"})
+        assert raw.calls == 1
+        assert raw.connection_pool.disconnect_calls == 0
+        assert raw.connection_pool.reset_calls == 0
+
