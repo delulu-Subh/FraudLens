@@ -104,6 +104,19 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--rows", type=int, default=12000)
     demo.add_argument("--fraud-rate", type=float, default=0.015)
 
+    intelligence_demo = sub.add_parser("intelligence-demo-data", help="Generate a synthetic multi-account financial-flow network")
+    intelligence_demo.add_argument("--output", default="data/raw/financial_flows_demo.csv")
+    intelligence_demo.add_argument("--rows", type=int, default=1200)
+    intelligence_demo.add_argument("--random-seed", type=int, default=42)
+
+    investigate = sub.add_parser("investigate", help="Run graph-aware screening on an authorised transaction ledger")
+    investigate.add_argument("--data", required=True)
+    investigate.add_argument("--output", default="reports/financial_crime_intelligence.json")
+    investigate.add_argument("--review-threshold", type=float, default=None)
+    investigate.add_argument("--contamination", type=float, default=0.02)
+    investigate.add_argument("--random-seed", type=int, default=42)
+    investigate.add_argument("--max-rows", type=int, default=100000)
+
     train = sub.add_parser("train", help="Train supervised and anomaly-detection baselines")
     train.add_argument("--data", required=True)
     train.add_argument("--target-column", default=None)
@@ -265,6 +278,56 @@ def main() -> None:
     args = build_parser().parse_args()
     settings = Settings.from_env()
     ensure_project_dirs(settings)
+
+    if args.command == "intelligence-demo-data":
+        from fraudlens.intelligence.demo_data import generate_demo_transactions
+
+        try:
+            frame = generate_demo_transactions(rows=args.rows, random_state=args.random_seed)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_csv(output, index=False)
+        print(json.dumps({
+            "status": "SYNTHETIC_DATA_CREATED",
+            "rows": len(frame),
+            "output": str(output),
+            "random_seed": args.random_seed,
+            "contains_seeded_patterns": ["rapid_fund_dispersal", "short_circular_flow"],
+        }, sort_keys=True))
+        return
+
+    if args.command == "investigate":
+        import pandas as pd
+        from fraudlens.intelligence import analyze_transactions
+
+        if args.max_rows < 1:
+            raise SystemExit("--max-rows must be positive.")
+        try:
+            frame = pd.read_csv(args.data, nrows=args.max_rows + 1)
+            if len(frame) > args.max_rows:
+                raise ValueError(f"Dataset exceeds the configured limit of {args.max_rows:,} rows.")
+            report = analyze_transactions(
+                frame,
+                review_threshold=args.review_threshold,
+                contamination=args.contamination,
+                random_state=args.random_seed,
+                max_rows=args.max_rows,
+            )
+        except (OSError, ValueError, pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError) as exc:
+            raise SystemExit(f"Financial-crime analysis failed: {exc}") from None
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+        print(json.dumps({
+            "status": "ANALYSIS_COMPLETED",
+            "output": str(output),
+            "dataset_fingerprint_sha256": report["dataset_fingerprint_sha256"],
+            "overview": report["overview"],
+            "model_evidence": report["model_evidence"],
+        }, indent=2, sort_keys=True))
+        return
 
     if args.command == "issuer-smoke-test":
         if settings.environment == "production":

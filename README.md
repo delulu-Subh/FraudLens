@@ -1,8 +1,32 @@
-# FraudLens — Credit Card Fraud Detection & Investigation Platform
+# FraudLens — Financial Crime Intelligence & Investigation Platform
 
-FraudLens is a portfolio-grade starter application for rare-event transaction monitoring. It trains supervised and anomaly-detection baselines, selects an operating threshold against explicit review costs, ranks incoming transactions, and gives investigators a queue in which to record review outcomes.
+FraudLens is an AI-assisted financial-crime intelligence prototype. It combines transaction-level fraud models with graph-aware behavioural screening to help authorised analysts examine suspicious transaction networks, rapid fund dispersal, unusual counterparty activity, short circular flows and other evidence-linked indicators. It is designed as an investigator-facing decision-support workspace—not merely a transaction classifier or analytics dashboard.
 
 > **Important:** FraudLens remains a prototype/research platform, not a production payment-control product. The repository includes tenant-scoped PostgreSQL RLS, a transactional outbox/Redis Streams publisher, consumer groups with database idempotency receipts and DLQ handling, OIDC investigator SSO, OAuth2 client-credentials producer access tokens, and a generic mTLS + Ed25519-signed issuer REST adapter. These are integration primitives, not evidence of a live issuer connection or production certification. A real issuer sandbox, a concrete downstream business handler, deployment credentials, independent security testing, disaster-recovery exercises and regulatory controls remain outstanding. Do not connect it to live cardholder data or automatically decline transactions. Human review is required.
+
+## Financial-crime intelligence workspace
+
+The first graph-aware investigation slice is available at `/intelligence` in development/testing. It builds a directed account graph, runs Isolation Forest and Local Outlier Factor, and displays evidence-linked indicators.
+
+Generate synthetic data with seeded rapid-dispersal and circular-flow patterns:
+
+```powershell
+fraudlens intelligence-demo-data --output data/raw/financial_flows_demo.csv --rows 1200 --random-seed 42
+```
+
+Run the investigation and write a JSON report:
+
+```powershell
+fraudlens investigate --data data/raw/financial_flows_demo.csv --output reports/financial_crime_intelligence.json
+```
+
+Install optional LightGBM and CatBoost candidates for supervised labelled-data experiments:
+
+```powershell
+pip install -e ".[boosting]"
+```
+
+The intelligence workspace screens rapid fund dispersal, high counterparty fan-out, unusual velocity, short chronological cycles, declared shared-entity links and cross-border context. An amount-proximity screen is disabled unless an organisation explicitly supplies its own review amount; this is not a statutory threshold. See [Financial Crime Intelligence](docs/FINANCIAL_CRIME_INTELLIGENCE.md) for the data contract, methodology and limitations.
 
 ## 1. What the project demonstrates
 

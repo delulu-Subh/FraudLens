@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from io import BytesIO
 import json
 import logging
 import secrets
@@ -21,6 +22,7 @@ from flask import (
     jsonify,
     redirect,
     render_template,
+    send_file,
     request,
     stream_with_context,
     url_for,
@@ -35,6 +37,8 @@ from werkzeug.security import check_password_hash
 
 from fraudlens.config import Settings, ensure_project_dirs
 from fraudlens.explain import explain_with_shap
+from fraudlens.intelligence import analyze_transactions
+from fraudlens.intelligence.demo_data import generate_demo_transactions
 from fraudlens.feature_provider import (
     DevelopmentFeatureVectorProvider,
     FeatureProviderError,
@@ -631,6 +635,67 @@ def create_app(settings: Settings | None = None, feature_provider=None) -> Flask
             batch_upload_enabled=cfg.environment != "production",
             stream_transport="polling" if cfg.environment == "production" else "sse",
             latest_event_id=latest_event_id,
+        )
+
+    @app.route("/intelligence", methods=["GET", "POST"])
+    @login_required
+    @require_roles(*BATCH_SCORE_ROLES)
+    def intelligence_workspace():
+        report = None
+        error = None
+        upload_enabled = cfg.environment != "production"
+        if request.method == "POST":
+            if not upload_enabled:
+                return render_template(
+                    "error.html",
+                    code=403,
+                    message="CSV investigation uploads are disabled in production. Use an approved institutional source integration.",
+                ), 403
+            upload = request.files.get("file")
+            if upload is None or not upload.filename:
+                error = "Choose a CSV transaction ledger."
+            elif Path(upload.filename).suffix.lower() != ".csv":
+                error = "Only CSV transaction ledgers are accepted."
+            else:
+                try:
+                    frame = pd.read_csv(upload.stream, nrows=cfg.max_upload_rows + 1)
+                    if len(frame) > cfg.max_upload_rows:
+                        raise ValueError(f"Dataset exceeds the configured limit of {cfg.max_upload_rows:,} rows.")
+                    if len(frame.columns) > cfg.max_upload_columns:
+                        raise ValueError(f"Dataset exceeds the configured limit of {cfg.max_upload_columns} columns.")
+                    threshold_text = request.form.get("review_threshold", "").strip()
+                    review_threshold = float(threshold_text) if threshold_text else None
+                    contamination = float(request.form.get("contamination", "0.02"))
+                    report = analyze_transactions(
+                        frame,
+                        review_threshold=review_threshold,
+                        contamination=contamination,
+                        max_rows=cfg.max_upload_rows,
+                    )
+                except ValueError as exc:
+                    error = str(exc)[:500]
+                except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError):
+                    error = "The uploaded file could not be parsed as a valid UTF-8 CSV ledger."
+        return render_template(
+            "intelligence.html",
+            report=report,
+            error=error,
+            upload_enabled=upload_enabled,
+        )
+
+    @app.get("/intelligence/demo-data.csv")
+    @login_required
+    @require_roles(*BATCH_SCORE_ROLES)
+    def intelligence_demo_data():
+        frame = generate_demo_transactions()
+        output = BytesIO(frame.to_csv(index=False).encode("utf-8"))
+        output.seek(0)
+        return send_file(
+            output,
+            mimetype="text/csv",
+            as_attachment=True,
+            download_name="fraudlens_synthetic_financial_flows.csv",
+            max_age=0,
         )
 
     @app.get("/model-monitoring")

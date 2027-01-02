@@ -60,6 +60,27 @@ def build_supervised_models(y_train, random_state: int = 42) -> dict[str, object
         )
     except ImportError:
         pass
+
+    try:
+        from lightgbm import LGBMClassifier
+        models["lightgbm"] = LGBMClassifier(
+            n_estimators=500, num_leaves=31, learning_rate=0.03,
+            subsample=0.85, colsample_bytree=0.85, class_weight="balanced",
+            n_jobs=-1, random_state=random_state, verbosity=-1,
+        )
+    except ImportError:
+        pass
+
+    try:
+        from catboost import CatBoostClassifier
+        models["catboost"] = CatBoostClassifier(
+            iterations=500, depth=6, learning_rate=0.04,
+            loss_function="Logloss", eval_metric="PRAUC",
+            auto_class_weights="Balanced", random_seed=random_state,
+            thread_count=-1, verbose=False, allow_writing_files=False,
+        )
+    except ImportError:
+        pass
     return models
 
 
