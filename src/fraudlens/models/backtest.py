@@ -129,7 +129,6 @@ def _cost_sensitivity_report(rows: list[dict]) -> dict:
         })
 
     stability = []
-    total_rank_observations = sum(len(values) for values in all_ranks.values())
     for model_name, values in sorted(all_ranks.items()):
         rank_values = np.asarray(values, dtype=float)
         top_count = all_top_ranks.get(model_name, 0)
@@ -139,7 +138,7 @@ def _cost_sensitivity_report(rows: list[dict]) -> dict:
             "mean_validation_rank_across_scenarios": float(rank_values.mean()),
             "validation_rank_std_across_scenarios": float(rank_values.std(ddof=1)) if len(values) > 1 else 0.0,
             "first_place_count_across_scenarios": int(top_count),
-            "first_place_rate_across_scenarios": float(top_count / total_rank_observations) if total_rank_observations else 0.0,
+            "first_place_rate_across_scenarios": float(top_count / len(values)) if values else 0.0,
         })
     stability.sort(
         key=lambda row: (
@@ -301,12 +300,22 @@ def run_walk_forward_backtest(
         raise ValueError("review_capacity must be non-negative.")
     if random_state < 0:
         raise ValueError("random_state must be non-negative.")
-    ratios = list(DEFAULT_COST_SENSITIVITY_RATIOS if cost_sensitivity_ratios is None else cost_sensitivity_ratios)
+    try:
+        ratios = [
+            float(value)
+            for value in (
+                DEFAULT_COST_SENSITIVITY_RATIOS
+                if cost_sensitivity_ratios is None
+                else cost_sensitivity_ratios
+            )
+        ]
+    except (TypeError, ValueError) as exc:
+        raise ValueError("cost_sensitivity_ratios must contain numeric values.") from exc
     if not ratios or any(not np.isfinite(value) or value <= 0 for value in ratios):
         raise ValueError("cost_sensitivity_ratios must contain positive finite numbers.")
-    if len(set(float(value) for value in ratios)) != len(ratios):
+    if len(set(ratios)) != len(ratios):
         raise ValueError("cost_sensitivity_ratios must be unique.")
-    ratios = sorted(float(value) for value in ratios)
+    ratios = sorted(ratios)
 
     clean, profile = validate_binary_dataset(
         frame,
