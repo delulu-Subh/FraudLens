@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import requests
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
@@ -215,3 +216,139 @@ def test_provider_result_rejects_incomplete_or_unverified_lineage():
     )
     with pytest.raises(FeatureProviderError, match="incomplete provenance"):
         validate_provider_result(result, ["Amount"], require_provenance=True)
+
+
+class RawIssuerResponse:
+    def __init__(self, content: bytes, *, status_code: int = 200):
+        self.content = content
+        self.status_code = status_code
+        self.closed = False
+
+    def raise_for_status(self):
+        return None
+
+    def iter_content(self, chunk_size):
+        for offset in range(0, len(self.content), chunk_size):
+            yield self.content[offset : offset + chunk_size]
+
+    def close(self):
+        self.closed = True
+
+
+def _invoke_provider(provider, envelope, *, event_time=None):
+    return provider.build_features(
+        tenant_id=12,
+        producer_id="a" * 16,
+        transaction_id="txn-10001",
+        facts=None,
+        event_time=event_time or envelope["event_time"],
+        schema_version="issuer-v1",
+    )
+
+
+def test_signed_issuer_adapter_rejects_untrusted_signing_key_id(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(
+        tmp_path,
+        mutate=lambda payload: payload.update({"key_id": "attacker-controlled-key"}),
+    )
+    with pytest.raises(FeatureProviderError, match="key ID is not trusted"):
+        _invoke_provider(provider, envelope)
+
+
+def test_signed_issuer_adapter_rejects_duplicate_json_keys_and_closes_response(tmp_path):
+    provider, envelope, signed, _calls = _signed_provider(tmp_path)
+    raw = json.dumps(signed, separators=(",", ":")).replace(
+        '"transaction_id":',
+        '"transaction_id":"ambiguous-duplicate","transaction_id":',
+        1,
+    ).encode("utf-8")
+    response = RawIssuerResponse(raw)
+    provider.request_get = lambda _url, **_kwargs: response
+
+    with pytest.raises(FeatureProviderError, match="duplicate JSON keys"):
+        _invoke_provider(provider, envelope)
+    assert response.closed is True
+
+
+def test_signed_issuer_adapter_rejects_oversized_response_and_closes_response(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(tmp_path)
+    response = RawIssuerResponse(b"x" * (1024 * 1024 + 1))
+    provider.request_get = lambda _url, **_kwargs: response
+
+    with pytest.raises(FeatureProviderError, match="1 MiB"):
+        _invoke_provider(provider, envelope)
+    assert response.closed is True
+
+
+def test_signed_issuer_adapter_rejects_non_200_status_without_following_redirect(tmp_path):
+    provider, envelope, _signed, calls = _signed_provider(tmp_path)
+    response = RawIssuerResponse(b"{}", status_code=302)
+    provider.request_get = lambda _url, **kwargs: (calls.append(kwargs) or response)
+
+    with pytest.raises(FeatureProviderError, match="unexpected HTTP status"):
+        _invoke_provider(provider, envelope)
+    assert calls[0]["allow_redirects"] is False
+    assert response.closed is True
+
+
+def test_signed_issuer_adapter_normalizes_transport_failures(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(tmp_path)
+
+    def timeout(_url, **_kwargs):
+        raise requests.Timeout("upstream timeout detail")
+
+    provider.request_get = timeout
+    with pytest.raises(FeatureProviderError, match="lookup failed"):
+        _invoke_provider(provider, envelope)
+
+
+def test_signed_issuer_adapter_rejects_event_timestamp_mismatch(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(tmp_path)
+    wrong_event_time = (
+        datetime.fromisoformat(envelope["event_time"].replace("Z", "+00:00"))
+        + timedelta(seconds=1)
+    ).isoformat()
+
+    with pytest.raises(FeatureProviderError, match="event time does not match"):
+        _invoke_provider(provider, envelope, event_time=wrong_event_time)
+
+
+def test_signed_issuer_adapter_rejects_future_signed_response(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(
+        tmp_path,
+        signed_at=datetime.now(UTC) + timedelta(minutes=2),
+    )
+    with pytest.raises(FeatureProviderError, match="freshness"):
+        _invoke_provider(provider, envelope)
+
+
+def test_signed_issuer_adapter_rejects_nested_payment_credentials(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(
+        tmp_path,
+        mutate=lambda payload: payload["facts"].update(
+            {"metadata": {"card_number": "4111111111111111"}}
+        ),
+    )
+    with pytest.raises(
+        FeatureProviderError,
+        match="prohibited payment or authentication fields",
+    ):
+        _invoke_provider(provider, envelope)
+
+
+def test_signed_issuer_adapter_rejects_non_finite_mapped_values(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(
+        tmp_path,
+        mutate=lambda payload: payload["facts"].update({"amount": "NaN"}),
+    )
+    with pytest.raises(FeatureProviderError, match="non-finite feature"):
+        _invoke_provider(provider, envelope)
+
+
+def test_signed_issuer_adapter_rejects_missing_mapped_feature(tmp_path):
+    provider, envelope, _signed, _calls = _signed_provider(
+        tmp_path,
+        mutate=lambda payload: payload["facts"].pop("amount"),
+    )
+    with pytest.raises(FeatureProviderError, match="missing a mapped feature"):
+        _invoke_provider(provider, envelope)

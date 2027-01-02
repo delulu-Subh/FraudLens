@@ -104,7 +104,12 @@ def _normalize_timestamp(value: str) -> str:
 
 def _reject_sensitive_nested(value: Any) -> None:
     if isinstance(value, dict):
-        reject_prohibited_sensitive_columns(value.keys())
+        try:
+            reject_prohibited_sensitive_columns(value.keys())
+        except ValueError:
+            raise FeatureProviderError(
+                "Issuer response contains prohibited payment or authentication fields."
+            ) from None
         for child in value.values():
             _reject_sensitive_nested(child)
     elif isinstance(value, list):
