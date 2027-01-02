@@ -63,6 +63,102 @@ def test_rolling_origin_rejects_missing_time_and_invalid_fold_count():
         rolling_origin_splits(frame, ["signal", "Time"], "Class", n_splits=1)
 
 
+
+def make_large_temporal_frame():
+    rng = np.random.default_rng(202)
+    time = np.repeat(np.arange(600), 20)
+    labels = rng.binomial(1, 0.12, size=len(time))
+    signal = np.clip(labels + rng.normal(0.0, 0.45, size=len(time)), 0.0, 1.0)
+    return pd.DataFrame(
+        {
+            "Time": time,
+            "signal": signal,
+            "amount": rng.lognormal(mean=3.0, sigma=0.7, size=len(time)),
+            "account_id": [f"acct-{value:03d}" for value in rng.integers(0, 80, size=len(time))],
+            "Class": labels,
+        }
+    )
+
+
+def test_rolling_origin_preserves_test_time_and_entity_metadata_without_feature_leakage():
+    frame = make_temporal_frame()
+    frame["account_id"] = [f"acct-{index % 20:02d}" for index in range(len(frame))]
+    folds = rolling_origin_splits(
+        frame,
+        ["signal", "amount"],
+        "Class",
+        n_splits=3,
+        min_train_fraction=0.50,
+        entity_column="account_id",
+    )
+    for fold in folds:
+        assert fold.time_test is not None
+        assert fold.entity_test is not None
+        assert len(fold.time_test) == len(fold.y_test)
+        assert len(fold.entity_test) == len(fold.y_test)
+        assert "account_id" not in fold.X_test.columns
+        assert fold.time_test.is_monotonic_increasing
+
+
+def test_walk_forward_reports_separate_time_block_and_entity_uncertainty(monkeypatch):
+    monkeypatch.setattr(
+        backtest_module,
+        "build_supervised_models",
+        lambda y, random_state=42: {"logistic_regression": TinyProbabilityModel()},
+    )
+    report = backtest_module.run_walk_forward_backtest(
+        make_large_temporal_frame(),
+        target_column="Class",
+        model_names=["logistic_regression"],
+        n_splits=2,
+        min_train_fraction=0.50,
+        random_state=59,
+        entity_column="account_id",
+        bootstrap_replicates=40,
+        time_block_size=5,
+    )
+
+    assert report["schema_version"] == 4
+    assert report["configuration"]["entity_column"] == "account_id"
+    assert report["configuration"]["bootstrap_replicates"] == 40
+    assert report["configuration"]["time_block_size"] == 5
+    assert "account_id" not in report["dataset_profile"]["feature_columns"]
+
+    for fold in report["fold_results"]:
+        uncertainty = fold["test_uncertainty"]
+        time_intervals = uncertainty["time_block_bootstrap"]
+        entity_intervals = uncertainty["entity_cluster_bootstrap"]
+        assert time_intervals["status"] == "available"
+        assert time_intervals["resampling_unit"] == "contiguous_timestamp_group_blocks"
+        assert time_intervals["time_block_size"] == 5
+        assert time_intervals["valid_replicates"] >= 32
+        assert "average_precision" in time_intervals["intervals"]
+        assert entity_intervals["status"] == "available"
+        assert entity_intervals["entity_count"] >= 10
+        assert entity_intervals["accounts_for_time_block_dependence"] is False
+        assert "average_precision" in entity_intervals["intervals"]
+        assert uncertainty["joint_time_entity_bootstrap"]["status"] == "not_estimated"
+
+
+def test_walk_forward_uncertainty_can_be_disabled(monkeypatch):
+    monkeypatch.setattr(
+        backtest_module,
+        "build_supervised_models",
+        lambda y, random_state=42: {"logistic_regression": TinyProbabilityModel()},
+    )
+    report = backtest_module.run_walk_forward_backtest(
+        make_temporal_frame(),
+        target_column="Class",
+        model_names=["logistic_regression"],
+        n_splits=3,
+        min_train_fraction=0.50,
+        bootstrap_replicates=0,
+    )
+    for fold in report["fold_results"]:
+        assert fold["test_uncertainty"]["time_block_bootstrap"]["status"] == "disabled"
+        assert fold["test_uncertainty"]["entity_cluster_bootstrap"]["status"] == "not_requested"
+
+
 def test_walk_forward_backtest_reports_fold_metrics_and_validation_stability(monkeypatch):
     monkeypatch.setattr(
         backtest_module,
@@ -79,7 +175,7 @@ def test_walk_forward_backtest_reports_fold_metrics_and_validation_stability(mon
         random_state=29,
     )
 
-    assert report["schema_version"] == 3
+    assert report["schema_version"] == 4
     assert report["configuration"]["method"] == "expanding_window_walk_forward"
     assert report["configuration"]["probability_calibration"] == "platt_sigmoid_on_separate_calibration_block"
     assert report["configuration"]["random_state"] == 29
