@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import importlib
 import json
+import logging
 import math
 import os
 import threading
@@ -417,9 +418,12 @@ class SignedIssuerRestFeatureProvider:
         for session in sessions:
             try:
                 session.close()
-            except Exception:
-                # Shutdown cleanup must not expose transport implementation details.
-                continue
+            except Exception as exc:
+                # Log only the exception class; transport details may contain sensitive data.
+                logging.getLogger(__name__).warning(
+                    "Issuer provider HTTP session shutdown failed (%s).",
+                    type(exc).__name__,
+                )
 
     def __enter__(self):
         with self._sessions_lock:
