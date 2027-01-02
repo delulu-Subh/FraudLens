@@ -166,10 +166,13 @@ def test_outbox_circuit_breaker_releases_unattempted_leases_without_burning_retr
     assert breaker.is_open is True
 
     with sessions() as session:
-        rows = session.scalars(select(OutboxEvent).order_by(OutboxEvent.id)).all()
-        assert [row.attempts for row in rows] == [1, 1, 0, 0, 0]
+        rows = session.scalars(select(OutboxEvent)).all()
+        attempted = [row for row in rows if row.attempts == 1]
+        not_attempted = [row for row in rows if row.attempts == 0]
+        assert len(attempted) == 2
+        assert len(not_attempted) == 3
         assert all(row.status == "pending" for row in rows)
         assert all(row.lease_token is None and row.lease_until is None for row in rows)
-        assert rows[0].available_at > datetime.now(UTC)
-        assert rows[1].available_at > datetime.now(UTC)
-        assert rows[2].available_at <= datetime.now(UTC)
+        now = datetime.now(UTC).replace(tzinfo=None)
+        assert all(row.available_at > now for row in attempted)
+        assert all(row.available_at <= now for row in not_attempted)
