@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-from io import BytesIO
 import json
 import logging
 import secrets
 import time
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -22,8 +22,8 @@ from flask import (
     jsonify,
     redirect,
     render_template,
-    send_file,
     request,
+    send_file,
     stream_with_context,
     url_for,
 )

@@ -1,9 +1,12 @@
 from __future__ import annotations
+
 from io import BytesIO
 from pathlib import Path
+
 import joblib
 import numpy as np
 import pytest
+
 from fraudlens.config import Settings
 
 class MinimalModel:

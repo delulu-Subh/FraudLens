@@ -1,6 +1,8 @@
 """Canonical, privacy-conscious transaction-network input validation."""
 from __future__ import annotations
+
 import re
+
 import numpy as np
 import pandas as pd
 

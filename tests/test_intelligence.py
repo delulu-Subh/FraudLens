@@ -1,6 +1,8 @@
 from __future__ import annotations
+
 import pandas as pd
 import pytest
+
 from fraudlens.intelligence import analyze_transactions, normalize_transactions
 from fraudlens.intelligence.demo_data import generate_demo_transactions
 
