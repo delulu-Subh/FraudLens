@@ -519,6 +519,17 @@ def train_and_evaluate(
     out.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(bundle, out)
 
+    entity_split_note = (
+        "The chronological training, calibration, validation and test partitions are entity-disjoint "
+        "after cross-boundary entities were purged."
+        if entity_disjoint
+        else "The split did not enforce entity-disjoint partitions."
+    )
+    bootstrap_dependence_note = (
+        "Whole-entity resampling reflects within-entity dependence but does not account for temporal dependence."
+        if entity_groups_test is not None
+        else "Stratified row resampling does not account for entity-level or temporal dependence."
+    )
     report = {
         "created_at": created_at,
         "training_run_id": training_manifest["training_run_id"],
@@ -537,8 +548,15 @@ def train_and_evaluate(
             "Models were fitted on the training partition; sigmoid calibrators were fitted on the separate "
             "calibration partition; operating thresholds were selected on validation data; and test metrics "
             "are a one-time final holdout estimate. Bootstrap uncertainty uses "
-            + ("whole-entity cluster resampling conditioned on test cluster label composition" if entity_groups_test is not None else "stratified row resampling conditioned on test class counts")
-            + ". It does not enforce entity-disjoint partitions or account for temporal dependence."
+            + (
+                "whole-entity cluster resampling conditioned on test cluster label composition"
+                if entity_groups_test is not None
+                else "stratified row resampling conditioned on test class counts"
+            )
+            + ". "
+            + entity_split_note
+            + " "
+            + bootstrap_dependence_note
         ),
     }
     report_path = out.with_name("training_report.json")
