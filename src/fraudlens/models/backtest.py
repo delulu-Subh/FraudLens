@@ -12,7 +12,13 @@ import pandas as pd
 
 from fraudlens.data.schema import validate_binary_dataset
 from fraudlens.data.split import rolling_origin_splits
-from fraudlens.metrics import choose_cost_threshold, evaluate_calibration, evaluate_scores
+from fraudlens.metrics import (
+    bootstrap_metric_intervals,
+    choose_cost_threshold,
+    evaluate_calibration,
+    evaluate_scores,
+    time_block_bootstrap_metric_intervals,
+)
 from fraudlens.models.calibration import apply_score_calibrator, fit_score_calibrator
 from fraudlens.models.factory import (
     DEFAULT_BACKTEST_MODELS,
@@ -285,6 +291,9 @@ def run_walk_forward_backtest(
     review_capacity: int | None = None,
     random_state: int = 42,
     cost_sensitivity_ratios: list[float] | None = None,
+    entity_column: str | None = None,
+    bootstrap_replicates: int = 200,
+    time_block_size: int | None = None,
 ) -> dict:
     """Fit, calibrate, threshold and evaluate on four separate chronological blocks.
 
@@ -300,6 +309,16 @@ def run_walk_forward_backtest(
         raise ValueError("review_capacity must be non-negative.")
     if random_state < 0:
         raise ValueError("random_state must be non-negative.")
+    if isinstance(bootstrap_replicates, bool) or not isinstance(bootstrap_replicates, int) or bootstrap_replicates < 0:
+        raise ValueError("bootstrap_replicates must be a non-negative integer.")
+    if bootstrap_replicates not in (0,) and bootstrap_replicates < 30:
+        raise ValueError("bootstrap_replicates must be 0 or at least 30.")
+    if time_block_size is not None and (
+        isinstance(time_block_size, bool)
+        or not isinstance(time_block_size, int)
+        or time_block_size < 1
+    ):
+        raise ValueError("time_block_size must be a positive integer or None.")
     try:
         ratios = [
             float(value)
@@ -317,11 +336,34 @@ def run_walk_forward_backtest(
         raise ValueError("cost_sensitivity_ratios must be unique.")
     ratios = sorted(ratios)
 
+    feature_exclusions = list(exclude_columns or [])
+    if entity_column is not None:
+        if not isinstance(entity_column, str) or not entity_column.strip():
+            raise ValueError("entity_column must be a non-empty column name.")
+        if entity_column not in frame.columns:
+            raise ValueError(f"Entity column {entity_column!r} does not exist.")
+        if entity_column == time_column:
+            raise ValueError("entity_column cannot be the chronological time column.")
+        if frame[entity_column].isna().any():
+            raise ValueError(f"Entity column {entity_column!r} contains missing values.")
+        for raw_value in frame[entity_column].to_numpy():
+            value = raw_value.item() if isinstance(raw_value, np.generic) else raw_value
+            if isinstance(value, bool) or not (
+                isinstance(value, (str, int, float))
+                and (not isinstance(value, str) or bool(value.strip()))
+                and (not isinstance(value, float) or np.isfinite(value))
+            ):
+                raise ValueError("Entity IDs must be non-empty strings or finite numeric values.")
+        if entity_column not in feature_exclusions:
+            feature_exclusions.append(entity_column)
+
     clean, profile = validate_binary_dataset(
         frame,
         target_column,
-        exclude_columns=exclude_columns,
+        exclude_columns=feature_exclusions,
     )
+    if entity_column == profile.target_column:
+        raise ValueError("entity_column cannot be the target column.")
     folds = rolling_origin_splits(
         clean,
         list(profile.feature_columns),
@@ -329,6 +371,7 @@ def run_walk_forward_backtest(
         time_column=time_column,
         n_splits=n_splits,
         min_train_fraction=min_train_fraction,
+        entity_column=entity_column,
     )
     requested_models = model_names or list(DEFAULT_BACKTEST_MODELS)
     if not requested_models or len(set(requested_models)) != len(requested_models):
@@ -367,7 +410,7 @@ def run_walk_forward_backtest(
                 random_state=random_state + fold_index,
             )
 
-        for model_name, model in fold_models.items():
+        for model_index, (model_name, model) in enumerate(fold_models.items()):
             if model_name == "isolation_forest":
                 model.fit(legitimate_train)
                 calibration_raw = -np.asarray(model.decision_function(split.X_calibration), dtype=float)
@@ -430,6 +473,82 @@ def run_walk_forward_backtest(
                 false_positive_cost,
                 false_negative_cost,
             )
+            if bootstrap_replicates == 0:
+                time_block_uncertainty = {
+                    "status": "disabled",
+                    "method": "moving_block_bootstrap_timestamp_groups",
+                    "intervals": {},
+                }
+                entity_uncertainty = {
+                    "status": "disabled" if entity_column else "not_requested",
+                    "method": "whole_entity_cluster_bootstrap",
+                    "intervals": {},
+                }
+            else:
+                time_block_uncertainty = time_block_bootstrap_metric_intervals(
+                    split.y_test,
+                    test_scores,
+                    threshold,
+                    split.time_test,
+                    false_positive_cost,
+                    false_negative_cost,
+                    n_bootstrap=bootstrap_replicates,
+                    random_state=random_state + 5000 + fold_index * 1000 + model_index,
+                    block_size=time_block_size,
+                ) if split.time_test is not None else {
+                    "status": "unavailable_no_test_timestamps",
+                    "method": "moving_block_bootstrap_timestamp_groups",
+                    "intervals": {},
+                }
+                if entity_column is None:
+                    entity_uncertainty = {
+                        "status": "not_requested",
+                        "method": "whole_entity_cluster_bootstrap",
+                        "intervals": {},
+                    }
+                elif split.entity_test is None:
+                    entity_uncertainty = {
+                        "status": "unavailable_no_test_entity_ids",
+                        "method": "whole_entity_cluster_bootstrap",
+                        "intervals": {},
+                    }
+                else:
+                    try:
+                        entity_intervals = bootstrap_metric_intervals(
+                            split.y_test,
+                            test_scores,
+                            threshold,
+                            false_positive_cost,
+                            false_negative_cost,
+                            n_bootstrap=bootstrap_replicates,
+                            random_state=random_state + 9000 + fold_index * 1000 + model_index,
+                            groups=split.entity_test.to_numpy(),
+                        )
+                        entity_uncertainty = {
+                            "status": "available",
+                            "method": "whole_entity_cluster_bootstrap_conditioned_on_cluster_label_composition",
+                            "entity_count": int(split.entity_test.nunique()),
+                            "accounts_for_time_block_dependence": False,
+                            "intervals": entity_intervals,
+                        }
+                    except ValueError as exc:
+                        if "at least 10 distinct entities" not in str(exc):
+                            raise
+                        entity_uncertainty = {
+                            "status": "insufficient_entities",
+                            "method": "whole_entity_cluster_bootstrap",
+                            "entity_count": int(split.entity_test.nunique()),
+                            "minimum_entity_count": 10,
+                            "intervals": {},
+                        }
+            test_uncertainty = {
+                "time_block_bootstrap": time_block_uncertainty,
+                "entity_cluster_bootstrap": entity_uncertainty,
+                "joint_time_entity_bootstrap": {
+                    "status": "not_estimated",
+                    "reason": "Separate marginal resampling diagnostics are reported; no joint two-way time/entity resampling estimator is implemented.",
+                },
+            }
             calibration_metrics = evaluate_calibration(split.y_test, test_scores)
             available_model_names.add(model_name)
             time_ranges = split.time_ranges or {}
@@ -473,6 +592,7 @@ def run_walk_forward_backtest(
                     "expected_calibration_error": calibration_metrics["expected_calibration_error"],
                     "max_calibration_error": calibration_metrics["max_calibration_error"],
                     "test_calibration": calibration_metrics,
+                    "test_uncertainty": test_uncertainty,
                     **test_metrics,
                 }
             )
@@ -485,7 +605,7 @@ def run_walk_forward_backtest(
     validation_leaderboard = _validation_leaderboard(summaries)
     cost_sensitivity = _cost_sensitivity_report(cost_sensitivity_rows)
     return {
-        "schema_version": 3,
+        "schema_version": 4,
         "created_at": datetime.now(UTC).isoformat(),
         "dataset_sha256": canonical_hash,
         "dataset_profile": profile.__dict__,
@@ -517,6 +637,11 @@ def run_walk_forward_backtest(
             ),
             "cost_sensitivity_ratios": ratios,
             "cost_sensitivity_cost_normalization": "false_positive_cost=1.0; false_negative_cost=ratio",
+            "entity_column": entity_column,
+            "bootstrap_replicates": int(bootstrap_replicates),
+            "time_block_size": time_block_size,
+            "time_block_size_policy": "ceil_cube_root_timestamp_groups" if time_block_size is None else "user_supplied_timestamp_groups",
+            "uncertainty_methods": ["moving_block_bootstrap_timestamp_groups"] + (["whole_entity_cluster_bootstrap"] if entity_column else []),
         },
         "fold_results": fold_results,
         "model_summary": summaries,
@@ -528,6 +653,9 @@ def run_walk_forward_backtest(
             "Fold windows are not independent; later training windows include previously observed periods.",
             "Cross-fold metric means, standard deviations and rank frequencies are descriptive stability summaries, not confidence intervals.",
             "Fold-local sigmoid calibrators can differ; probabilities are not pooled across folds.",
+            "Time-block intervals are conditional on each held-out fold, its fitted model and its validation-selected threshold; they do not include model-refit or threshold-selection uncertainty.",
+            "Moving-block intervals assume locally stable dependence within each held-out window and are suppressed when too few timestamp groups or successful class-support replicates exist.",
+            "Entity-cluster and time-block intervals are separate marginal diagnostics; neither accounts for the other dependence dimension, and no joint time/entity interval is claimed.",
             "Costs are user-supplied assumptions, not verified bank economics.",
             "Cost-sensitivity scenarios normalize false-positive cost to 1.0 and vary false-negative cost by the configured ratio; rankings are validation-only and scenario outputs are not verified bank economics.",
             "No model or threshold is selected using a fold's future test outcomes.",
