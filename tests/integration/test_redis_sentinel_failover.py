@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import os
 import time
+import urllib.parse
 import uuid
-from urllib.parse import urlsplit
 
 import pytest
 
@@ -36,7 +36,7 @@ def sentinel_manager():
 
     from redis.sentinel import Sentinel
 
-    parsed = urlsplit(sentinel_url)
+    parsed = urllib.parse.urlsplit(sentinel_url)
     if parsed.scheme != "redis" or not parsed.hostname:
         pytest.fail("FRAUDLENS_TEST_REDIS_SENTINEL_URL must be a redis://host:port URL.")
 

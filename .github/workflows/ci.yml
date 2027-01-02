@@ -207,6 +207,16 @@ jobs:
               python -m pytest -q tests/integration/test_redis_sentinel_failover.py
               ruff check tests/integration
             '
+      - name: Capture Redis Sentinel failover state
+        if: failure()
+        run: |
+          docker exec fraudlens-redis-sentinel redis-cli -p 26379 sentinel master fraudlens-master || true
+          docker exec fraudlens-redis-sentinel redis-cli -p 26379 sentinel replicas fraudlens-master || true
+          docker exec fraudlens-redis-sentinel redis-cli -p 26379 sentinel get-master-addr-by-name fraudlens-master || true
+          docker exec fraudlens-redis-sentinel redis-cli -p 26379 info sentinel || true
+          docker logs fraudlens-redis-sentinel || true
+          docker logs fraudlens-redis-replica || true
+          docker logs fraudlens-redis-primary || true
       - name: Stop isolated Redis HA topology
         if: always()
         run: |
