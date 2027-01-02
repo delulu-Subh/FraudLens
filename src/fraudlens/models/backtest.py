@@ -588,6 +588,7 @@ def run_walk_forward_backtest(
                     random_state=random_state + 13000 + fold_index * 1000 + model_index,
                     block_size=time_block_size,
                 )
+            joint_uncertainty["train_test_entity_disjointness_checked"] = bool(entity_disjoint)
             test_uncertainty = {
                 "time_block_bootstrap": time_block_uncertainty,
                 "entity_cluster_bootstrap": entity_uncertainty,
