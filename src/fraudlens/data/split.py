@@ -288,8 +288,9 @@ def rolling_origin_splits(
     n_splits: int = 3,
     min_train_fraction: float = 0.50,
     entity_column: str | None = None,
+    entity_disjoint: bool = False,
 ) -> list[DataSplit]:
-    """Create expanding-window folds with separate calibration, validation and test blocks."""
+    """Create expanding-window folds with optional purged entity-disjoint partitions."""
     if n_splits < 2:
         raise ValueError("n_splits must be at least 2 for a stability backtest.")
     if not 0.2 <= min_train_fraction < 0.8:
@@ -301,6 +302,10 @@ def rolling_origin_splits(
         )
     if frame[time_column].isna().any():
         raise ValueError(f"Time column {time_column!r} contains missing values.")
+    if not isinstance(entity_disjoint, bool):
+        raise ValueError("entity_disjoint must be a boolean.")
+    if entity_disjoint and entity_column is None:
+        raise ValueError("Entity-disjoint walk-forward splitting requires entity_column.")
     if entity_column is not None:
         if not isinstance(entity_column, str) or not entity_column.strip():
             raise ValueError("entity_column must be a non-empty column name.")
@@ -310,6 +315,15 @@ def rolling_origin_splits(
             raise ValueError("entity_column cannot be the target column.")
         if frame[entity_column].isna().any():
             raise ValueError(f"Entity column {entity_column!r} contains missing values.")
+        if entity_disjoint:
+            for raw_value in frame[entity_column].to_numpy():
+                value = raw_value.item() if isinstance(raw_value, np.generic) else raw_value
+                if isinstance(value, bool) or not (
+                    isinstance(value, (str, int, float))
+                    and (not isinstance(value, str) or bool(value.strip()))
+                    and (not isinstance(value, float) or np.isfinite(value))
+                ):
+                    raise ValueError("Entity IDs must be non-empty strings or finite numeric values.")
 
     ordered = frame.sort_values(time_column, kind="mergesort").reset_index(drop=True)
     group_codes, unique_times = pd.factorize(ordered[time_column], sort=False)
