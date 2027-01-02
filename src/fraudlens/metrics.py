@@ -394,17 +394,19 @@ def time_block_bootstrap_metric_intervals(
             invalid_reasons["metric_evaluation_error"] += 1
             continue
         row_count = int(len(sampled_indices))
-        sampled_row_counts.append(row_count)
+        replicate_values = {}
         for name in metric_names:
             if name == "estimated_operating_cost_per_1000_rows":
                 metric_value = float(metrics["estimated_operating_cost"]) / row_count * 1000.0
             else:
                 metric_value = float(metrics[name])
-            if np.isfinite(metric_value):
-                samples[name].append(metric_value)
-            else:
-                invalid_reasons["metric_evaluation_error"] += 1
-                break
+            replicate_values[name] = metric_value
+        if not all(np.isfinite(value) for value in replicate_values.values()):
+            invalid_reasons["metric_evaluation_error"] += 1
+            continue
+        sampled_row_counts.append(row_count)
+        for name, metric_value in replicate_values.items():
+            samples[name].append(metric_value)
 
     valid_replicates = min((len(values) for values in samples.values()), default=0)
     minimum_valid = int(np.ceil(int(n_bootstrap) * 0.80))
