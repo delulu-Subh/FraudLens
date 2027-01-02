@@ -352,11 +352,18 @@ def run_robustness_audit(
             item["feature"],
         )
     )
+    score_kind = (
+        "calibrated_fraud_probability"
+        if bundle.get("calibrators", {}).get(chosen) is not None
+        else "uncalibrated_model_score"
+    )
     return {
         "report_schema_version": 1,
         "status": "RESEARCH_DIAGNOSTIC_ONLY",
         "created_at": pd.Timestamp.now(tz="UTC").isoformat(),
         "model": chosen,
+        "model_score_kind": score_kind,
+        "feature_ablation_selection_policy": "descending_training_reference_iqr",
         "model_threshold": threshold,
         "threshold_source": "fixed_training_bundle_threshold",
         "decision_cost_assumptions": {
